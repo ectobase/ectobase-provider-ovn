@@ -55,7 +55,8 @@ A new program needs a line in `nix/lab/programs`, which says where it runs and w
 etcd, has to be in the packages of `nix/lab/default.nix` as well.
 
 `make test-ovn` runs the Go tests of `test/ovn` in a new VM, in a minute or two, and throws it away. It also checks that they fail when the
-OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. While you write a test,
+OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. `RUN=TestMeasureFlood`
+measures how many new flows a host manages, which no other run does. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
 ## With all of ectobase, but no OVN { #sim }
