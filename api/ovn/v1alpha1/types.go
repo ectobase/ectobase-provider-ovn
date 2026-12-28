@@ -18,11 +18,22 @@ const (
 	KindSubnet           = "Subnet"
 )
 
+// AnnotationMadeAgain is on a VPC, Subnet, NetworkInterface or IPAddress that the provider made
+// again after a restore, as a VM uses it and the backup did not have it. Its value is when that
+// was. Labels and other annotations are lost, and it stays until you delete it, also if the one
+// before was ephemeral.
+const AnnotationMadeAgain = "ovn.ectobase.dev/made-again"
+
 // KindMachine is the kind of the user of a NetworkInterface.
 const KindMachine = "Machine"
 
 // VPCStatus is what the provider says of a VPC.
 type VPCStatus struct {
+	// ID is what the hosts know the VPC by. It is the UID, but for one that was made again
+	// after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was
+	// lost. It never changes.
+	// +optional
+	ID types.UID `json:"id,omitempty"`
 	// Conditions has Ready: the VPC can have subnets with VMs.
 	// +optional
 	// +listType=map
@@ -73,6 +84,11 @@ type SubnetSpec struct {
 
 // SubnetStatus is what the provider says of a Subnet.
 type SubnetStatus struct {
+	// ID is what the hosts know the subnet by. It is the UID, but for one that was made again
+	// after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was
+	// lost. It never changes.
+	// +optional
+	ID types.UID `json:"id,omitempty"`
 	// Conditions has Ready: interfaces can join the subnet. Its reason says why not, for
 	// example that the range overlaps with that of another Subnet of the VPC.
 	// +optional
@@ -213,6 +229,11 @@ type InterfaceUser struct {
 
 // NetworkInterfaceStatus is what the provider says of a NetworkInterface.
 type NetworkInterfaceStatus struct {
+	// ID is what the hosts know the interface by. It is the UID, but for one that was made again
+	// after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was
+	// lost. It never changes.
+	// +optional
+	ID types.UID `json:"id,omitempty"`
 	// Addresses are its addresses, at most one of each family. One that is there never changes.
 	// +optional
 	// +listType=set

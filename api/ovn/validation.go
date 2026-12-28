@@ -12,6 +12,7 @@ import (
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -128,8 +129,18 @@ func validateRef(r LocalReference, path *field.Path) field.ErrorList {
 // Validate has nothing to check: a VPC has no spec.
 func (o *VPC) Validate(context.Context) field.ErrorList { return nil }
 
-// ValidateUpdate has nothing to check either.
-func (o *VPC) ValidateUpdate(context.Context, runtime.Object) field.ErrorList { return nil }
+// ValidateUpdate keeps its ID.
+func (o *VPC) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
+	return keepsID(o.Status.ID, old.(*VPC).Status.ID)
+}
+
+// keepsID checks that an ID that is there stays.
+func keepsID(now, was types.UID) field.ErrorList {
+	if was == "" {
+		return nil
+	}
+	return apivalidation.ValidateImmutableField(now, was, statusPath.Child("id"))
+}
 
 // PrepareForCreate drops a status: only the provider writes one.
 func (o *VPC) PrepareForCreate(context.Context) { o.Status = VPCStatus{} }
@@ -148,9 +159,10 @@ func (o *Subnet) Validate(context.Context) field.ErrorList {
 	return append(validateRef(o.Spec.VPCRef, specPath.Child("vpcRef")), ValidateRanges(o.Spec.IPv4, o.Spec.IPv6, specPath)...)
 }
 
-// ValidateUpdate keeps the spec as it is.
+// ValidateUpdate keeps the spec and the ID as they are.
 func (o *Subnet) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
-	return apivalidation.ValidateImmutableField(o.Spec, old.(*Subnet).Spec, specPath)
+	was := old.(*Subnet)
+	return append(apivalidation.ValidateImmutableField(o.Spec, was.Spec, specPath), keepsID(o.Status.ID, was.Status.ID)...)
 }
 
 // PrepareForCreate drops a status, and takes the family from the address.
@@ -253,6 +265,7 @@ func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object)
 	if o.Spec.Ephemeral && !was.Spec.Ephemeral {
 		errs = append(errs, field.Invalid(specPath.Child("ephemeral"), true, "an interface that is kept does not become ephemeral again. Delete it instead"))
 	}
+	errs = append(errs, keepsID(o.Status.ID, was.Status.ID)...)
 	p, families := statusPath.Child("addresses"), map[IPFamily]bool{}
 	for i, s := range o.Status.Addresses {
 		_, family, err := ParseAddress(s)

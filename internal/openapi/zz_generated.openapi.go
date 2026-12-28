@@ -1339,6 +1339,13 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceStatus(ref co
 				Description: "NetworkInterfaceStatus is what the provider says of a NetworkInterface.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ID is what the hosts know the interface by. It is the UID, but for one that was made again after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was lost. It never changes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"addresses": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1533,6 +1540,13 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetStatus(ref common.Refer
 				Description: "SubnetStatus is what the provider says of a Subnet.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ID is what the hosts know the subnet by. It is the UID, but for one that was made again after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was lost. It never changes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -1658,6 +1672,13 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref common.Referenc
 				Description: "VPCStatus is what the provider says of a VPC.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"id": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ID is what the hosts know the VPC by. It is the UID, but for one that was made again after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was lost. It never changes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{

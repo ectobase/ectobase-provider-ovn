@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -251,4 +252,30 @@ func TestNetworkInterfaceUpdate(t *testing.T) {
 	kept.Spec.Ephemeral, free.Status.UsedBy = false, nil
 	wants(t, old.ValidateUpdate(context.Background(), kept), "spec.ephemeral")
 	wants(t, old.ValidateUpdate(context.Background(), free), "")
+}
+
+// The hosts know a network by its ID, so another one would be another network.
+func TestTheIDNeverChanges(t *testing.T) {
+	ctx, meta := context.Background(), metav1.ObjectMeta{Name: "web", UID: "new"}
+	vpc := func(id types.UID) *VPC { return &VPC{ObjectMeta: meta, Status: VPCStatus{ID: id}} }
+	subnet := func(id types.UID) *Subnet { return &Subnet{ObjectMeta: meta, Status: SubnetStatus{ID: id}} }
+	nic := func(id types.UID) *NetworkInterface {
+		return &NetworkInterface{ObjectMeta: meta, Status: NetworkInterfaceStatus{ID: id}}
+	}
+	for _, c := range []struct {
+		old, now types.UID
+		field    string
+	}{{"", "", ""}, {"", "new", ""}, {"", "lost", ""}, {"lost", "lost", ""}, {"lost", "new", "status.id"}, {"lost", "", "status.id"}} {
+		wants(t, vpc(c.now).ValidateUpdate(ctx, vpc(c.old)), c.field)
+		wants(t, subnet(c.now).ValidateUpdate(ctx, subnet(c.old)), c.field)
+		wants(t, nic(c.now).ValidateUpdate(ctx, nic(c.old)), c.field)
+	}
+	// A user who names one could get into the network of somebody else.
+	v, s, n := vpc("lost"), subnet("lost"), nic("lost")
+	v.PrepareForCreate(ctx)
+	s.PrepareForCreate(ctx)
+	n.PrepareForCreate(ctx)
+	if v.Status.ID != "" || s.Status.ID != "" || n.Status.ID != "" {
+		t.Error("who makes one says which network it is")
+	}
 }
