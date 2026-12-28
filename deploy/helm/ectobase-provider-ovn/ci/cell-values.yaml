@@ -1,0 +1,12 @@
+# The part of a cell with two hosts.
+image: {tag: e2e}
+server: https://172.18.0.2:30643
+apiserver: {enabled: false}
+etcd: {enabled: false}
+controller: {enabled: false}
+node:
+  enabled: true
+  cell: cell-a
+  hosts:
+    - {name: host-1, node: kind-worker}
+    - {name: host-2, node: kind-worker2, tunnelAddress: "fd00:18::4"}

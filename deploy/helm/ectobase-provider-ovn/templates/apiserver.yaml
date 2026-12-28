@@ -1,0 +1,184 @@
+{{- if .Values.apiserver.enabled }}
+{{- $v := .Values.apiserver }}
+{{- $name := printf "%s-apiserver" .Release.Name }}
+{{- $etcd := include "ovn.etcdSecret" . }}
+{{- if not (or $v.etcdServers .Values.etcd.enabled) }}{{ fail "apiserver.etcdServers is required when etcd.enabled is false" }}{{ end }}
+{{- $service := list $name (printf "%s.ectobase-providers" $name) (printf "%s.ectobase-providers.svc" $name) }}
+{{- $labels := include "ectobase.labels" (list . "apiserver") }}
+{{- if .Values.certManager.enabled }}
+{{- $host := (urlParse (include "ovn.server" .)).hostname }}
+{{- $names := dict "dnsNames" $service "usages" (list "digital signature" "server auth") }}
+{{- if or (contains ":" $host) (regexMatch "^[0-9.]+$" $host) }}
+{{- $_ := set $names "ipAddresses" (list $host) }}
+{{- else }}
+{{- $_ := set $names "dnsNames" (append $service $host | uniq) }}
+{{- end }}
+{{ include "ovn.certificate" (list . "apiserver" "apiserver-tls" $names) }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+---
+# It looks whether the namespace of an object is there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: ectobase-providers
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  type: {{ $v.service.type }}
+  selector:
+    {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 4 }}
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      {{- if eq $v.service.type "NodePort" }}
+      nodePort: {{ $v.service.nodePort }}
+      {{- end }}
+---
+# Users come through central's API server, for these kinds and no others.
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.ovn.ectobase.dev
+  labels:
+    {{- $labels | nindent 4 }}
+  {{- if .Values.certManager.enabled }}
+  annotations:
+    cert-manager.io/inject-ca-from: ectobase-providers/{{ $name }}-tls
+  {{- end }}
+spec:
+  group: ovn.ectobase.dev
+  version: v1alpha1
+  service:
+    namespace: ectobase-providers
+    name: {{ $name }}
+    port: 443
+  {{- if not .Values.certManager.enabled }}
+  {{- with (lookup "v1" "Secret" "ectobase-providers" (printf "%s-tls" $name)).data }}
+  caBundle: {{ get . "ca.crt" }}
+  {{- end }}
+  {{- end }}
+  groupPriorityMinimum: 2000
+  versionPriority: 100
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 6 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ovn.where" $v | nindent 6 }}
+      {{- include "ovn.podSecurity" . | nindent 6 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 14 }}
+      containers:
+        - name: apiserver
+          image: {{ include "ectobase.image" (list . $v.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- include "ovn.etcdFlags" . | nindent 12 }}
+            - --secure-port={{ $v.securePort }}
+            - --tls-cert-file=/etc/ectobase/tls/tls.crt
+            - --tls-private-key-file=/etc/ectobase/tls/tls.key
+            - --controller-ca-file=/etc/ectobase/tls/ca.crt
+            {{- include "ectobase.flags" $v.flags | trim | nindent 12 }}
+            {{- with $v.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: {{ $v.securePort }}
+          readinessProbe:
+            httpGet: {path: /readyz, port: https, scheme: HTTPS}
+          livenessProbe:
+            httpGet: {path: /livez, port: https, scheme: HTTPS}
+            initialDelaySeconds: 15
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          {{- include "ovn.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/ectobase/tls
+              readOnly: true
+            {{- if $etcd }}
+            - name: etcd
+              mountPath: /etc/ectobase/etcd
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $name }}-tls
+            defaultMode: 0440
+        {{- if $etcd }}
+        - name: etcd
+          secret:
+            secretName: {{ $etcd }}
+            defaultMode: 0440
+        {{- end }}
+{{- end }}

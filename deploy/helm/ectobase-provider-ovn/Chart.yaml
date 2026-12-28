@@ -1,0 +1,7 @@
+apiVersion: v2
+name: ectobase-provider-ovn
+description: The OVN network provider of ectobase - its API server, its controller, and on each host the agent, OVN and Open vSwitch.
+type: application
+version: 0.1.0
+# The images' tag.
+appVersion: "dev"

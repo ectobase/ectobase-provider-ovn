@@ -69,6 +69,16 @@ dev-sh: ## A shell in the VM of make dev, or CMD='on h1 ovn-nbctl show'
 dev-stop: ## End the VM of make dev. Nothing of it is left
 	@nix/lab/dev.sh stop
 
+CHART := deploy/helm/ectobase-provider-ovn
+
+.PHONY: test-chart
+test-chart: ## Lint, render and validate the chart (kubeconform, Kubernetes 1.33), and compare its golden file
+	SKIP_DEFAULTS=1 hack/test-chart.sh $(CHART) ectobase-ovn-system cell
+
+.PHONY: chart-golden
+chart-golden: ## Rewrite the golden file of the chart from its render
+	SKIP_DEFAULTS=1 UPDATE_GOLDEN=1 hack/test-chart.sh $(CHART) ectobase-ovn-system cell
+
 .PHONY: test-ovn
 test-ovn: ## Run test/ovn in such a VM, and throw it away. RUN=TestPing for one, KEEP=1 keeps the log (4 GB of memory, no disk; needs /dev/kvm, no root)
 	@RUN='$(RUN)' KEEP='$(KEEP)' nix/lab/dev.sh test

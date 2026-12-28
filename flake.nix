@@ -47,6 +47,16 @@
 
         checks = {
           inherit (self.packages.${system}) docs ectobase-provider-ovn;
+          # hack/test-chart.sh, offline (make test-chart runs it in the dev shell).
+          chart = pkgs.callPackage ./nix/chart-check.nix {
+            k8sSchemas = pkgs.callPackage ./nix/k8s-schemas.nix { };
+            src = lib.cleanSource ./.;
+            chart = "deploy/helm/ectobase-provider-ovn";
+            namespace = "ectobase-ovn-system";
+            golden = "cell";
+            # `server` has no default.
+            skipDefaults = true;
+          };
           # make test-ovn runs it, with the binaries that it built.
           vm-ovn = ectobase.lib.vmtest.mkTest {
             inherit pkgs;
@@ -69,6 +79,8 @@
             golangci-lint
             gnumake
             git
+            kubernetes-helm
+            kubeconform
             # For make dev and make test-ovn.
             openssh
             util-linux # flock and setsid
@@ -76,6 +88,8 @@
             # TLC for models/tla. The package tlaplus is older, and lacks an option that check.sh uses.
             tlaplus18
           ];
+          # hack/test-chart.sh validates against these.
+          ECTOBASE_K8S_SCHEMAS = pkgs.callPackage ./nix/k8s-schemas.nix { };
         };
       });
 }

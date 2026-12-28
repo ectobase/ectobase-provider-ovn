@@ -1,0 +1,159 @@
+# The provider has two parts, and each is a release of this chart.
+#
+# In central's cluster: the API server with its etcd, and the controller. They go into the
+# namespace ectobase-providers, which core's central chart makes. Install the release in another
+# one, as a Job there registers the provider.
+#
+# In the cluster of each cell, in the namespace of the cell's own release: the agent, OVN and Open
+# vSwitch on each host. For this one set apiserver.enabled, etcd.enabled and controller.enabled to
+# false, and node.enabled to true.
+
+# Images: <registry>/<image>:<tag>; tag defaults to the chart's appVersion.
+image:
+  registry: ghcr.io/ectobase
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# The URL at which the hosts reach the provider's API server, for example
+# https://ovn.example.org:30643. Required in both parts: it is in the server's certificate.
+server: ""
+
+# Who issues the certificates of central's part. true: cert-manager, with the Issuer
+# ectobase-provider-ca that core's central chart makes. false: another PKI fills these Secrets
+# of ectobase-providers before the install (tls.crt, tls.key, ca.crt), all from the CA for providers:
+#
+#   <release>-apiserver-tls    the API server's: the host of `server`, and
+#                              <release>-apiserver.ectobase-providers.svc
+#   <release>-controller-api   the controller's for the API server: the name ectobase-ovn-controller
+#   <release>-controller-cells the controller's for the cells: the name
+#                              system:provider:ovn.ectobase.dev, the group ectobase:cell-providers
+#
+# The hosts need none of their own: the agent takes the host's certificate, and it knows the CA
+# for providers from the cell.
+certManager:
+  enabled: false
+
+apiserver:
+  enabled: true
+  image: ectobase-ovn-apiserver
+  # Three in production.
+  replicas: 2
+  nodeSelector: {}
+  tolerations: []
+  securePort: 8443
+  # The hosts are outside of central's cluster, so ClusterIP needs something in front that passes TLS
+  # through as it is.
+  service:
+    type: NodePort
+    nodePort: 30643
+  # The URLs of your own etcd, with --watch-progress-notify-interval=5s. Empty uses the chart's.
+  etcdServers: []
+  # Its client certificate: a Secret of ectobase-providers with tls.crt, tls.key and ca.crt.
+  etcdSecret: ""
+  # The flags of ectobase-ovn-apiserver, by name.
+  flags:
+    admin-groups: []
+  extraArgs: []
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 2Gi}
+
+# The etcd of the API server.
+etcd:
+  enabled: true
+  # The official image, by tag and digest. It does not follow the values of image.
+  image: registry.k8s.io/etcd:v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b
+  nodeSelector: {}
+  tolerations: []
+  persistence:
+    # false keeps the data in an emptyDir, which is for tests only: with it goes who has which address.
+    enabled: true
+    size: 4Gi
+    # Empty uses the default StorageClass of the cluster.
+    storageClassName: ""
+  # At the quota etcd refuses writes instead of filling its volume, so keep it below persistence.size.
+  quotaBackendBytes: 2147483648
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 2Gi}
+
+controller:
+  enabled: true
+  image: ectobase-ovn-controller
+  # One of them works, and another one takes over.
+  replicas: 2
+  nodeSelector: {}
+  tolerations: []
+  # The flags of ectobase-ovn-controller, by name, with its defaults.
+  flags:
+    # Requests a second to the API of each cell (cell-api-burst at once).
+    cell-api-burst: 100
+    cell-api-qps: 50
+    close-timeout: 30s
+    contact-timeout: 10s
+    health-probe-bind-address: ":8091"
+    log-level: info
+    metrics-bind-address: "0"
+    # The MTU of the VMs: that of the network between the hosts, less 58 for Geneve over IPv4 and 78 over IPv6.
+    mtu: 1422
+    # That of core's controller manager.
+    provider-lease-namespace: ectobase-system
+    resync-interval: 10s
+  extraArgs: []
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 1Gi}
+
+# On the hosts: Open vSwitch as a DaemonSet, and a Deployment for each host with OVN and the agent, as
+# each has its own certificate.
+node:
+  enabled: false
+  image: ectobase-ovn-node
+  ovnImage: ectobase-ovn-ovn
+  openvswitchImage: ectobase-ovn-openvswitch
+  # The name of the cell: cell.name of core's chart.
+  cell: ""
+  # The hosts, as in cell.hosts of core's chart. tunnelAddress is where the other hosts send the packets
+  # of the VMs to. Default: the IP of the node.
+  hosts: []
+  # - name: host-1
+  #   node: worker-1
+  #   tunnelAddress: 10.0.0.11
+  tolerations: []
+  # So that a full host does not evict them. The VMs have no network without Open vSwitch.
+  priorityClassName: system-node-critical
+  # An init container (privileged) loads those of the modules that are not there yet. false: the host does.
+  loadModules: true
+  modules: [openvswitch, geneve, tun]
+  # The host's module directory. NixOS: /run/booted-system/kernel-modules/lib/modules, with
+  # hostNixStore: true, as its files link there.
+  modulesPath: /lib/modules
+  hostNixStore: false
+  # The flags of ectobase-ovn-node, by name, with its defaults.
+  flags:
+    # Where the computelet looks for its plugins on the host: keep it there.
+    endpoint: unix:///run/ectobase/plugins/ovn-node.sock
+    log-level: info
+    ovn-timeout: 30s
+    # Well below controller.flags.contact-timeout.
+    renew-interval: 4s
+    state-dir: /var/lib/ectobase-ovn
+    # What a VM may send through each interface for each of its vCPUs, and at most: Mbit/s, and 1000
+    # packets a second. 0: no limit. The same on all hosts.
+    vm-bandwidth-max: 0
+    vm-bandwidth-per-vcpu: 0
+    vm-packets-max: 0
+    vm-packets-per-vcpu: 0
+  extraArgs: []
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 512Mi}
+  # Of ovs-vswitchd, of ovn-northd and of ovn-controller, each. docs/how-it-works/limits.md says how
+  # they grow with the number of VMs that a host knows.
+  ovnResources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 2Gi}
+  # Of each of the three databases.
+  databaseResources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 1Gi}

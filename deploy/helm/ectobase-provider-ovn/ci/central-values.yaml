@@ -1,0 +1,4 @@
+# Central's part.
+image: {tag: e2e}
+server: https://172.18.0.2:30643
+certManager: {enabled: true}

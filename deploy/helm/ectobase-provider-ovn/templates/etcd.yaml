@@ -1,0 +1,185 @@
+{{- if .Values.etcd.enabled }}
+{{- if .Values.apiserver.etcdServers }}{{ fail "etcd.enabled and apiserver.etcdServers exclude each other" }}{{ end }}
+{{- $serverSecret := printf "%s-etcd-tls" .Release.Name }}
+{{- $clientSecret := include "ovn.etcdSecret" . }}
+{{- /*
+etcd's CA, its serving certificate and the apiserver's client
+certificate, generated once and kept: an upgrade reads them back (lookup).
+*/}}
+{{- $server := lookup "v1" "Secret" "ectobase-providers" $serverSecret }}
+{{- $client := lookup "v1" "Secret" "ectobase-providers" $clientSecret }}
+{{- $serverData := dict }}
+{{- $clientData := dict }}
+{{- if and $server $client }}
+{{- $serverData = $server.data }}
+{{- $clientData = $client.data }}
+{{- else }}
+{{- $svc := printf "%s-etcd" .Release.Name }}
+{{- $ca := genCA "ectobase-ovn-etcd-ca" 3650 }}
+{{- $names := list (printf "%s-0.%s.%s.svc" $svc $svc "ectobase-providers") $svc (printf "%s.%s" $svc "ectobase-providers") (printf "%s.%s.svc" $svc "ectobase-providers") "localhost" }}
+{{- $serverCert := genSignedCert $svc (list "127.0.0.1") $names 3650 $ca }}
+{{- $clientCert := genSignedCert "ectobase-ovn-apiserver" nil nil 3650 $ca }}
+{{- $serverData = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($serverCert.Cert | b64enc) "tls.key" ($serverCert.Key | b64enc) }}
+{{- $clientData = dict "ca.crt" ($ca.Cert | b64enc) "tls.crt" ($clientCert.Cert | b64enc) "tls.key" ($clientCert.Key | b64enc) }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $serverSecret }}
+  namespace: ectobase-providers
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  {{- toYaml $serverData | nindent 2 }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $clientSecret }}
+  namespace: ectobase-providers
+  labels:
+    {{- include "ectobase.labels" (list . "apiserver") | nindent 4 }}
+type: kubernetes.io/tls
+data:
+  {{- toYaml $clientData | nindent 2 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-etcd
+  namespace: ectobase-providers
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ectobase.selectorLabels" (list . "etcd") | nindent 4 }}
+  # Resolvable before the member is ready: the apiserver waits for it.
+  publishNotReadyAddresses: true
+  ports:
+    - name: client
+      port: 2379
+---
+# Only the apiserver reaches etcd's clients' port; the probes' port (2381:
+# health and metrics, no data) stays open to the kubelet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-etcd
+  namespace: ectobase-providers
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "etcd") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 14 }}
+      ports:
+        - port: 2379
+    - ports:
+        - port: 2381
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-etcd
+  namespace: ectobase-providers
+  labels:
+    {{- include "ectobase.labels" (list . "etcd") | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-etcd
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "etcd") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ectobase.labels" (list . "etcd") | nindent 8 }}
+    spec:
+      # etcd uses no Kubernetes API.
+      automountServiceAccountToken: false
+      {{- include "ovn.where" .Values.etcd | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: etcd
+          image: {{ .Values.etcd.image }}
+          command: [/usr/local/bin/etcd]
+          imagePullPolicy: IfNotPresent
+          args:
+            - --name=etcd
+            - --data-dir=/var/lib/etcd
+            - --listen-client-urls=https://0.0.0.0:2379
+            - --advertise-client-urls=https://{{ .Release.Name }}-etcd-0.{{ .Release.Name }}-etcd.ectobase-providers.svc:2379
+            - --client-cert-auth
+            - --trusted-ca-file=/etc/etcd/tls/ca.crt
+            - --cert-file=/etc/etcd/tls/tls.crt
+            - --key-file=/etc/etcd/tls/tls.key
+            # The API server answers a watch only from this on, when nothing happens: a drop of a host waits for it.
+            - --watch-progress-notify-interval=5s
+            - --quota-backend-bytes={{ int64 .Values.etcd.quotaBackendBytes }}
+            - --listen-metrics-urls=http://0.0.0.0:2381
+            - --listen-peer-urls=http://127.0.0.1:2380
+            - --initial-advertise-peer-urls=http://127.0.0.1:2380
+            - --initial-cluster=etcd=http://127.0.0.1:2380
+          ports:
+            - name: client
+              containerPort: 2379
+            - name: probes
+              containerPort: 2381
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: probes
+            initialDelaySeconds: 15
+          resources:
+            {{- toYaml .Values.etcd.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/etcd
+            - name: tls
+              mountPath: /etc/etcd/tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $serverSecret }}
+            defaultMode: 0440
+        {{- if not .Values.etcd.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+  {{- if .Values.etcd.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.etcd.persistence.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.etcd.persistence.size }}
+  {{- end }}
+{{- end }}

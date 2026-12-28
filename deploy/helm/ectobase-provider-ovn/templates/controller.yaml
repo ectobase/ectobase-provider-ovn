@@ -1,0 +1,154 @@
+{{- if .Values.controller.enabled }}
+{{- $v := .Values.controller }}
+{{- $name := printf "%s-controller" .Release.Name }}
+{{- $labels := include "ectobase.labels" (list . "controller") }}
+{{- $flags := deepCopy $v.flags }}
+{{- include "ectobase.cellFlags" (list . $flags) }}
+{{- $_ := set $flags "api-kubeconfig" "/etc/ectobase/api/kubeconfig" }}
+{{- $cells := printf "%s-cells" $name }}
+{{- $probes := toString (get $flags "health-probe-bind-address") }}
+{{- include "ectobase.cellCertificateIsThere" (list . $cells "ovn.ectobase.dev") }}
+{{- if include "ectobase.bool" (list .Values.certManager.enabled "certManager.enabled") }}
+{{ include "ectobase.cellCertificate" (list . "controller" $cells "ovn.ectobase.dev") }}
+---
+{{ include "ovn.certificate" (list . "controller" "controller-api" (dict "commonName" "ectobase-ovn-controller" "usages" (list "digital signature" "client auth"))) }}
+---
+{{- end }}
+# How the controller reaches the provider's API server: not through central, which may be away.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-api
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+data:
+  kubeconfig: |
+    apiVersion: v1
+    kind: Config
+    current-context: ovn
+    contexts:
+      - name: ovn
+        context: {cluster: ovn, user: ovn}
+    clusters:
+      - name: ovn
+        cluster:
+          server: https://{{ .Release.Name }}-apiserver.ectobase-providers.svc
+          certificate-authority: /etc/ectobase/api-certificate/ca.crt
+    users:
+      - name: ovn
+        user:
+          client-certificate: /etc/ectobase/api-certificate/tls.crt
+          client-key: /etc/ectobase/api-certificate/tls.key
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels:
+      {{- include "ectobase.selectorLabels" (list . "controller") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ovn.where" $v | nindent 6 }}
+      {{- include "ovn.podSecurity" . | nindent 6 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ectobase.selectorLabels" (list . "controller") | nindent 14 }}
+      containers:
+        - name: controller
+          image: {{ include "ectobase.image" (list . $v.image) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- include "ectobase.flags" $flags | trim | nindent 12 }}
+            {{- with $v.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if contains ":" $probes }}
+          ports:
+            - name: probes
+              containerPort: {{ splitList ":" $probes | last | int }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: probes}
+          readinessProbe:
+            httpGet: {path: /readyz, port: probes}
+          {{- end }}
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          {{- include "ovn.containerSecurity" . | nindent 10 }}
+          volumeMounts:
+            - name: api
+              mountPath: /etc/ectobase/api
+              readOnly: true
+            - name: api-certificate
+              mountPath: /etc/ectobase/api-certificate
+              readOnly: true
+            {{- include "ectobase.cellMounts" . | nindent 12 }}
+      volumes:
+        - name: api
+          configMap:
+            name: {{ $name }}-api
+        - name: api-certificate
+          secret:
+            secretName: {{ $name }}-api
+            defaultMode: 0440
+        {{- include "ectobase.cellVolumes" (list . $cells) | nindent 8 }}
+---
+# After a backup was put into the etcd: kubectl create job --from=cronjob/{{ .Release.Name }}-restored
+# docs/operate says when. It never runs by itself.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-restored
+  namespace: ectobase-providers
+  labels:
+    {{- include "ectobase.labels" (list . "restored") | nindent 4 }}
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            {{- include "ectobase.labels" (list . "restored") | nindent 12 }}
+        spec:
+          restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          {{- include "ovn.where" $v | nindent 10 }}
+          {{- include "ovn.podSecurity" . | nindent 10 }}
+          containers:
+            - name: restored
+              image: {{ include "ectobase.image" (list . $v.image) }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args:
+                - restored
+                {{- include "ovn.etcdFlags" . | nindent 16 }}
+              resources:
+                {{- toYaml $v.resources | nindent 16 }}
+              {{- include "ovn.containerSecurity" . | nindent 14 }}
+              {{- with include "ovn.etcdSecret" . }}
+              volumeMounts:
+                - name: etcd
+                  mountPath: /etc/ectobase/etcd
+                  readOnly: true
+          volumes:
+            - name: etcd
+              secret:
+                secretName: {{ . }}
+                defaultMode: 0440
+              {{- end }}
+{{- end }}

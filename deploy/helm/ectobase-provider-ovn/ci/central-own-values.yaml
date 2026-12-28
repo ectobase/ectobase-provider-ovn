@@ -1,0 +1,8 @@
+# Central's part with certificates and an etcd of the operator's own.
+image: {tag: e2e}
+server: https://ovn.example.org
+apiserver:
+  service: {type: LoadBalancer}
+  etcdServers: [https://etcd.example.org:2379]
+  etcdSecret: ovn-etcd
+etcd: {enabled: false}

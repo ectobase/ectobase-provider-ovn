@@ -1,0 +1,71 @@
+{{- if .Values.controller.enabled }}
+{{- $name := printf "%s-controller" .Release.Name }}
+{{- $labels := include "ectobase.labels" (list . "controller") }}
+{{- $leases := index .Values.controller.flags "provider-lease-namespace" }}
+{{- $kinds := list
+  (dict "role" "ClusterRole" "name" "ectobase-network-provider" "binding" (printf "%s-core" $name) "why" "What core's part of the controller does.")
+  (dict "role" "ClusterRole" "name" $name "binding" $name "why" "What ours does beside it.")
+  (dict "role" "Role" "name" $name "binding" $name "namespace" $leases "why" "The Lease by which core sees that the provider is there.")
+  (dict "role" "Role" "name" "extension-apiserver-authentication-reader" "binding" $name "namespace" "kube-system" "why" "The CA of central's API server, which our API server takes users from.")
+}}
+# The rights of the controller in central. In the provider's own API it may do everything, by its
+# certificate. test/sim gives it the same ones.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: ectobase-providers
+  labels:
+    {{- $labels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["compute.ectobase.dev"]
+    resources: ["machines"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $leases }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["network-plugin.ovn.ectobase.dev"]
+    verbs: ["get", "update", "patch"]
+  # By any name, as RBAC cannot tell: core's admission policy lets only who may update that name create it.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+{{- range $kinds }}
+---
+# {{ .why }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ .role }}Binding
+metadata:
+  name: {{ .binding }}
+  {{- with .namespace }}
+  namespace: {{ . }}
+  {{- end }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: {{ .role }}
+  name: {{ .name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: ectobase-providers
+{{- end }}
+---
+{{ include "ectobase.knownCells" (list . "controller" (list $name)) }}
+{{- end }}
