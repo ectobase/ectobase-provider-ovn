@@ -1,0 +1,50 @@
+# Copyright ectobase contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The VM for local work: several hosts as network namespaces, each with a complete OVN and Open
+# vSwitch, and our programs. `make dev` starts it and lets it run, `make test-ovn` throws it away.
+# Everything in it is done by lab.sh. It has no disk.
+{ pkgs, modulesPath, ... }:
+let
+  lab = pkgs.writeShellApplication {
+    name = "lab";
+    runtimeInputs = with pkgs; [ iproute2 jq openvswitch ovn procps systemd ];
+    runtimeEnv = {
+      OVS_SCHEMA = "${pkgs.openvswitch}/share/openvswitch/vswitch.ovsschema";
+      OVN_SCHEMAS = "${pkgs.ovn}/share/ovn";
+    };
+    text = builtins.readFile ./lab.sh;
+  };
+in
+{
+  imports = [ "${modulesPath}/virtualisation/qemu-vm.nix" ];
+
+  virtualisation = {
+    memorySize = 4096;
+    cores = 4;
+    graphics = false;
+    diskImage = null;
+    writableStore = false;
+  };
+  boot.kernelModules = [ "bridge" "geneve" "nf_conntrack" "openvswitch" "veth" ];
+  networking.firewall.enable = false;
+  documentation.enable = false;
+
+  environment.systemPackages = [
+    lab
+    (pkgs.writeShellScriptBin "on" ''exec lab on "$@"'')
+  ] ++ (with pkgs; [
+    # Programs of other people that ./programs may name go here, such as etcd.
+    conntrack-tools
+    curl
+    ethtool
+    iproute2
+    iputils
+    jq
+    openvswitch
+    ovn
+    tcpdump
+  ]);
+  # Where `lab load` links our programs to.
+  environment.extraInit = ''export PATH="/run/lab/bin:$PATH"'';
+}

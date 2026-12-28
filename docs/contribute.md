@@ -27,7 +27,35 @@ for review.
 | You changed | Run |
 |---|---|
 | `go.mod` | `make generated` |
+| what talks to OVN, or `nix/lab` | `make test-ovn` |
 | a page | `nix run .#docs-serve` to see it, and `nix build .#docs` to check the links |
+
+## Work with a real OVN { #dev }
+
+OVN and Open vSwitch run in a VM, never on your machine. The VM has several hosts as network namespaces, each with an OVN and an Open
+vSwitch of its own, as in production. It needs `/dev/kvm` and 4 GB of memory, but no root, disk or cluster.
+
+```sh
+nix develop
+make dev                                  # half a minute. HOSTS=3 for a third host
+make dev-load                             # after a change: seconds. PROG=<name> for one program
+make dev-sh CMD='on h1 ovn-nbctl show'    # without CMD: a shell
+make dev-stop                             # nothing is left
+```
+
+`make dev-load` builds the programs of `cmd/` and `test/ovn/` from your checkout and starts them again, while OVN goes on. If one does not
+build, the VM keeps what it has. If one ends at once, you see its log. A change to `nix/lab` itself needs a new VM, except for
+`nix/lab/programs`.
+
+In the VM, `on <host> <command>` runs a command on a host, and `lab` lists the rest: what runs, a guest on a host, and how to stop one
+program. Each program is a unit of systemd, so `journalctl -u h1-ovn-controller` has its log.
+
+A new program needs a line in `nix/lab/programs`, which says where it runs and with which arguments. A program from nixpkgs, such as
+etcd, has to be in the packages of `nix/lab/default.nix` as well.
+
+`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in a minute or two, and throws it away. It also checks that they fail when the
+OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. While you write a test,
+`make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
 ## Follow core { #follow-core }
 

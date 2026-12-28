@@ -1,0 +1,11 @@
+# Our programs in the VM of `make dev` and `make test-ovn`. `make dev-load` builds each main package of
+# cmd/ and test/ovn/, and starts what is listed here, in this order.
+#
+#   NAME  hosts|central  ARGUMENTS
+#
+# hosts: one on each host, in its network, with OVN's tools set to its databases. central: one, beside
+# the hosts, at 10.9.0.254 and fd09::fe. In the arguments, %H is the name of the host and %D a directory
+# of its own in memory, which stays when the program starts again. A NAME that we do not build is taken
+# from the VM, where nix/lab/default.nix puts it.
+
+lab-hello  hosts  --host=%H --dir=%D

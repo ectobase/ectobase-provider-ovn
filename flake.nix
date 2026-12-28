@@ -34,9 +34,23 @@
               fileset = lib.fileset.unions [ ./zensical.toml ./docs ];
             };
           };
+          # The VM of make dev.
+          dev-vm = (nixpkgs.lib.nixosSystem {
+            modules = [ ./nix/lab ./nix/lab/dev-vm.nix { nixpkgs.pkgs = pkgs; } ];
+          }).config.system.build.vm;
         };
 
-        checks = { inherit (self.packages.${system}) docs ectobase-provider-ovn; };
+        checks = {
+          inherit (self.packages.${system}) docs ectobase-provider-ovn;
+          # make test-ovn runs it, with the binaries that it built.
+          vm-ovn = ectobase.lib.vmtest.mkTest {
+            inherit pkgs;
+            name = "ovn";
+            machines.lab = ./nix/lab;
+            needsVMs = "Open vSwitch must not get into the kernel of the machine under them";
+            testScript = builtins.readFile ./test/ovn/test-ovn.py;
+          };
+        };
 
         # Serves the site while you edit it.
         apps.docs-serve = {
@@ -50,6 +64,10 @@
             golangci-lint
             gnumake
             git
+            # For make dev and make test-ovn.
+            openssh
+            util-linux # flock and setsid
+            (ectobase.lib.vmtest.program { inherit pkgs; })
             # TLC for models/tla. The package tlaplus is older, and lacks an option that check.sh uses.
             tlaplus18
           ];

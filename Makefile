@@ -47,6 +47,30 @@ envtest-assets:
 test: ## Run every test
 	$(GO) test -timeout $(TEST_TIMEOUT) ./... $(testargs)
 
+# The VM of nix/lab: hosts as network namespaces, each with an OVN and an Open vSwitch of its own.
+HOSTS ?= 2
+
+.PHONY: dev
+dev: ## Start a VM with HOSTS=2 hosts and our programs, and let it run (4 GB of memory, no disk; needs /dev/kvm, no root)
+	@HOSTS=$(HOSTS) nix/lab/dev.sh start
+
+.PHONY: dev-load
+dev-load: ## Build our programs again and restart them in the VM of make dev, or only PROG=NAME
+	@nix/lab/dev.sh load $(PROG)
+
+.PHONY: dev-sh
+dev-sh: override export CMD := $(value CMD)
+dev-sh: ## A shell in the VM of make dev, or CMD='on h1 ovn-nbctl show'
+	@nix/lab/dev.sh sh
+
+.PHONY: dev-stop
+dev-stop: ## End the VM of make dev. Nothing of it is left
+	@nix/lab/dev.sh stop
+
+.PHONY: test-ovn
+test-ovn: ## Run test/ovn in such a VM, and throw it away. RUN=TestPing for one, KEEP=1 keeps the log (4 GB of memory, no disk; needs /dev/kvm, no root)
+	@RUN='$(RUN)' KEEP='$(KEEP)' nix/lab/dev.sh test
+
 .PHONY: models
 models: ## Check the quick models of models/tla (seconds)
 	models/tla/check.sh quick
