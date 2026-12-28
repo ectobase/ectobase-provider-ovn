@@ -77,6 +77,8 @@ func run(m *testing.M) (code int) {
 		s.stop()
 	}()
 	s.start()
+	s.asController()
+	s.register(context.Background())
 	return m.Run()
 }
 
@@ -132,9 +134,11 @@ func (s *site) start() {
 	s.etcd.Configure().Set("experimental-watch-progress-notify-interval", "5s")
 	check(s.etcd.Start())
 	s.server = s.serve(t, s.etcd.URL.String(), "central.kubeconfig")
+}
 
-	// What the controller will do.
-	c := s.controller(t)
+// asController does what the controller does, but in TestController.
+func (s *site) asController() {
+	c := s.controller(&panics{})
 	ctx := context.Background()
 	for _, o := range []client.Object{
 		&recordv1alpha1.History{ObjectMeta: metav1.ObjectMeta{Name: "history"}, Spec: recordv1alpha1.HistorySpec{ID: "one", Served: true}},
@@ -143,7 +147,6 @@ func (s *site) start() {
 	} {
 		check(c.Create(ctx, o))
 	}
-	s.register(ctx)
 }
 
 func cellCA(cell string, ca *pkitest.CA) *recordv1alpha1.ClientCA {
@@ -215,8 +218,14 @@ func (s *site) serve(t testing.TB, etcd, kubeconfig string) *server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &server{port: l.Addr().(*net.TCPAddr).Port}
+	port := l.Addr().(*net.TCPAddr).Port
 	_ = l.Close()
+	return s.serveAt(t, port, etcd, kubeconfig)
+}
+
+func (s *site) serveAt(t testing.TB, port int, etcd, kubeconfig string) *server {
+	r := &server{port: port}
+	var err error
 	r.url = "https://127.0.0.1:" + strconv.Itoa(r.port)
 	if r.log, err = os.Create(filepath.Join(s.dir, fmt.Sprintf("server-%d.log", r.port))); err != nil {
 		t.Fatal(err)
