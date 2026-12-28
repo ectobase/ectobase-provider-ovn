@@ -16,6 +16,7 @@ import (
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/computelet"
+	"github.com/ectobase/ectobase/pkg/networkprovider"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
@@ -90,14 +91,19 @@ func (n *network) Prepare(ctx context.Context, g *runtimev1alpha1.NetworkAttachm
 }
 
 // told leaves of an error only what the user of the VM should know, if there is something: a why. It
-// names the object that is in the way, and stays the same as long as the cause does. Any other
-// error is internal. core only logs both today; what it shows to the user one day starts here.
+// names the object that is in the way, and stays the same as long as the cause does. core shows it on
+// the grant and the Machine as it is. Any other error is internal, and core only logs it.
 func told(err error) error {
 	if w := (why{}); errors.As(err, &w) {
-		return w
+		return notPrepared{w}
 	}
 	return err
 }
+
+// notPrepared is a networkprovider.ErrNotPrepared that says nothing more than the why.
+type notPrepared struct{ why }
+
+func (notPrepared) Unwrap() error { return networkprovider.ErrNotPrepared }
 
 // usable says of what a VM or an object wants to join that it is not there, or takes nobody new.
 func usable(kind, name string, there, leaves bool) error {

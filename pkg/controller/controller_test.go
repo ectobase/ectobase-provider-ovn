@@ -13,10 +13,13 @@ import (
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
+	"github.com/ectobase/ectobase/pkg/networkprovider"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
@@ -54,21 +57,24 @@ func (w *world) says(o client.Object, word string) {
 	})
 }
 
-// waits says that the grant of v is not given, and that it says why.
-// asks answers Prepare as the controller does. core only logs what it says.
+// asks answers Prepare as the controller does.
 func (w *world) asks() *network {
 	return &network{c: w.own, live: w.own, central: w.central, grants: newGrants(), plugin: plugin, claims: claims.New(claims.Config{Client: w.own, Live: w.own})}
 }
 
+// waits says that the grant of v is not given, and that it says why.
 func (v *vm) waits(word string) {
 	v.w.Helper()
-	n := v.w.asks()
 	eventually(v.w, v.m.Name+" waits and is told why", func() error {
 		if err := v.delegated(); err == nil {
 			v.w.Fatalf("%s got it", v.m.Name)
 		}
-		if _, err := n.Prepare(v.w.Context(), v.base); !errors.As(err, new(why)) || !strings.Contains(err.Error(), word) {
-			return fmt.Errorf("it is told: %w", err)
+		// What Prepare says, and nothing before or after it.
+		_, says := v.w.asks().Prepare(v.w.Context(), v.base)
+		c := meta.FindStatusCondition(v.base.Status.Conditions, runtimev1alpha1.ConditionReady)
+		if !errors.Is(says, networkprovider.ErrNotPrepared) || !strings.Contains(says.Error(), word) ||
+			c == nil || c.Status != metav1.ConditionFalse || c.Reason != runtimev1alpha1.ReasonAttachmentNotPrepared || c.Message != says.Error() {
+			return fmt.Errorf("the grant shows %+v, and Prepare says: %w", c, says)
 		}
 		return nil
 	})
