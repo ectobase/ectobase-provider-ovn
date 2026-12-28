@@ -66,3 +66,44 @@ func TestSettledWithoutFlows(t *testing.T) {
 		t.Errorf("%d packets came to the old place after Settled", n)
 	}
 }
+
+// TestSettledWhileFlowsAreKept: after a restart ovs-vswitchd keeps the old flows of the kernel until
+// nix/images/start.sh says that OVN has filled it again. Meanwhile they may still be there.
+func TestSettledWhileFlowsAreKept(t *testing.T) {
+	w := newWorld(t)
+	x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2")
+	x.place()
+	y.place()
+	w.apply()
+	flow := x.sendTo(y)
+	flow.starts(t)
+
+	run(t, "lab", "stop", "h1", "ovs-vswitchd")
+	run(t, "lab", "on", "h1", "ovs-vsctl", "--no-wait", "set", "Open_vSwitch", ".", "other_config:flow-restore-wait=true")
+	run(t, "lab", "on", "h1", "ovs-vswitchd", "--pidfile", "--detach", "-vfile:off", "-vsyslog:off")
+	defer func() {
+		run(t, "lab", "on", "h1", "ovs-appctl", "-t", "ovs-vswitchd", "exit")
+		run(t, "lab", "start", "h1", "ovs-vswitchd")
+	}()
+	delete(w.vpcs["a"].Endpoints, "a2")
+	if _, err := w.locals["h1"].Apply(w.ctx(), w.state("h1")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err, said := w.locals["h1"].Settled(ctx), time.Now()
+	time.Sleep(300 * time.Millisecond)
+	n := flow.after(said)
+	t.Logf("Settled: %v, and %d packets since", err, n)
+	if err == nil {
+		t.Error("Settled does not wait")
+	}
+
+	run(t, "lab", "on", "h1", "ovs-vsctl", "--no-wait", "remove", "Open_vSwitch", ".", "other_config", "flow-restore-wait")
+	must(t, w.locals["h1"].Settled(w.ctx()))
+	said = time.Now()
+	time.Sleep(300 * time.Millisecond)
+	if n := flow.after(said); n > 0 {
+		t.Errorf("%d packets came to the old place after Settled", n)
+	}
+}

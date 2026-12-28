@@ -382,8 +382,8 @@ func TestRestarts(t *testing.T) {
 		{"ovsdb-nb", 100 * time.Millisecond, restart("ovsdb-nb")},
 		{"ovsdb-sb", 100 * time.Millisecond, restart("ovsdb-sb")},
 		{"ovsdb-ovs", 100 * time.Millisecond, restart("ovsdb-ovs")},
-		// Whoever restarts it has to hold its flows meanwhile (other_config:flow-restore-wait). Here nobody does.
-		{"ovs-vswitchd", 10 * time.Second, restart("ovs-vswitchd")},
+		// nix/images/start.sh keeps the flows of the kernel until ovn-controller has filled it again.
+		{"ovs-vswitchd", time.Second, restart("ovs-vswitchd")},
 	} {
 		began := time.Now()
 		c.do()

@@ -32,6 +32,7 @@ in
 
   environment.systemPackages = [
     lab
+    (pkgs.writeShellScriptBin "start-container" (builtins.readFile ../images/start.sh))
     (pkgs.writeShellScriptBin "on" ''exec lab on "$@"'')
   ] ++ (with pkgs; [
     # Programs of other people that ./programs may name go here.

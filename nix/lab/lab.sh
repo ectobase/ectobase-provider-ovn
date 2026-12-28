@@ -78,7 +78,8 @@ host_up() {
   on "$h" ovs-vsctl --no-wait init -- set Open_vSwitch . "external_ids:system-id=$h" "external_ids:hostname=$h" \
     "external_ids:ovn-remote=unix:$d/sb.sock" external_ids:ovn-encap-type=geneve "external_ids:ovn-encap-ip=10.9.0.$i" \
     external_ids:ovn-is-interconn=true
-  unit "$h" ovs-vswitchd ovs-vswitchd "${quiet[@]}" --pidfile
+  # As its container starts it.
+  unit "$h" ovs-vswitchd start-container vswitchd
   unit "$h" ovn-northd ovn-northd "${quiet[@]}" --pidfile
   unit "$h" ovn-controller ovn-controller "${quiet[@]}" --pidfile
   # The host is there when a change goes all the way to Open vSwitch.
