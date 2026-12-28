@@ -56,8 +56,9 @@ handler` then. To find the VM, look for the port with the most received packets 
 
 **What helps:**
 
-- **`ovs-vswitchd` has no limit for memory and CPU** in the chart, and should not get one. It needs more memory during a flood. If it were
-  killed for that, all VMs of the host would lose their new connections, again and again.
+- **`ovs-vswitchd` has no limit for memory and CPU** in the chart, and should not get one. A flood makes it grow: in a VM with
+  4 CPUs from 8 to 390 MB in the first minute and to 630 MB in the second, and it kept most of that. If it were killed for its memory, all
+  VMs of the host would have no new connections until it runs again, and the flood would go on.
 - **A limit for packets**, `--vm-packets-per-vcpu` and `--vm-packets-max` of `ectobase-ovn-node`. It is off by default. One that is low enough to
   protect the host, about 10,000 a second for each VM in our measurement, also slows down a normal busy VM. Within the limit, a VM may
   still send every packet to a new address.
