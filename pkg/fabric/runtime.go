@@ -225,7 +225,10 @@ func (b *Backend) Commit(ctx context.Context, req *networkruntimev1alpha1.Commit
 	return &networkruntimev1alpha1.CommitResponse{}, nil
 }
 
-// checkHost checks that the host of a new run was assessed for that cell, and takes part.
+// checkHost checks that the host of a new run was assessed for that cell, takes part, and is not
+// behind. The host sees the Endpoint of the run only after all that changed in that VPC before.
+// But the number of a VPC that is gone may be that of another one by now, and a host that has
+// both would mix them.
 func (b *Backend) checkHost(ctx context.Context, req *networkruntimev1alpha1.CommitRequest, name string) error {
 	h := req.GetHost()
 	b.mu.Lock()
@@ -242,6 +245,12 @@ func (b *Backend) checkHost(ctx context.Context, req *networkruntimev1alpha1.Com
 		return err
 	} else if apierrors.IsNotFound(err) || len(th.Spec.DroppedFor) > 0 {
 		return status.Errorf(codes.Unavailable, "host %s does not take part in the network, or not yet again", h.GetName())
+	}
+	hs := &dataplanev1alpha1.HostState{}
+	if err := b.cfg.Live.Get(ctx, client.ObjectKey{Name: name}, hs); client.IgnoreNotFound(err) != nil {
+		return err
+	} else if apierrors.IsNotFound(err) || behind(hs) {
+		return status.Errorf(codes.Unavailable, "host %s has not yet applied what changed while it was away", h.GetName())
 	}
 	return nil
 }

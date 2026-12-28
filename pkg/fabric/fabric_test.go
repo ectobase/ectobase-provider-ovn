@@ -350,6 +350,21 @@ func TestAHostThatIsDeletedAndComesBack(t *testing.T) {
 	}
 }
 
+// Mutation countsAtOnce: a host that is behind gets no VM, also if the cell learned before that it
+// is ready. It may still have the number of a VPC that is gone, and another VPC has it by now.
+func TestAHostThatIsBehindGetsNoVM(t *testing.T) {
+	w := newWorld(t, "h1")
+	v := w.vm("v", "n")
+	hs := w.hosts["h1"].state()
+	hs.Spec.VPCs = append(hs.Spec.VPCs, "vpc")
+	must(t, w.c.Update(t.Context(), hs))
+	hs.Spec.CatchUp = &dataplanev1alpha1.Version{History: "first", ResourceVersion: hs.ResourceVersion}
+	must(t, w.c.Update(t.Context(), hs))
+	later(t, v.commit(2, "h1", active), "a Commit on a host that is behind")
+	w.settle()
+	must(t, v.commit(2, "h1", active))
+}
+
 // between calls fn after each object that was deleted.
 type between struct {
 	client.Client

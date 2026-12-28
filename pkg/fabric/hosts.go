@@ -408,6 +408,12 @@ func reached(history, version string, has *dataplanev1alpha1.Version) bool {
 	return dataplane.Version{History: history, ResourceVersion: version}.ReachedBy(&dataplane.Version{History: has.History, ResourceVersion: has.ResourceVersion})
 }
 
+// behind says whether the host still has to catch up before it gets a VM.
+func behind(hs *dataplanev1alpha1.HostState) bool {
+	up := hs.Spec.CatchUp
+	return up != nil && !reached(up.History, up.ResourceVersion, hs.Status.Applied)
+}
+
 // history is the History; nil if there is none.
 func (b *Backend) history(ctx context.Context) (*recordv1alpha1.History, error) {
 	h := &recordv1alpha1.History{}
@@ -538,14 +544,14 @@ func (b *Backend) readiness(ctx context.Context, cell, host string) (reason, mes
 	if err := b.cfg.Client.Get(ctx, key, th); client.IgnoreNotFound(err) != nil {
 		return "", "", err
 	}
-	switch up := hs.Spec.CatchUp; {
+	switch {
 	case th.Name == "":
 		return ReasonNotReady, "the host has no tunnel address that is its own: " + hs.Status.Message, nil
 	case len(th.Spec.DroppedFor) > 0:
 		return ReasonDropped, "the other hosts do not talk to it until it has closed its old ports and is up to date", nil
 	case !hs.Status.Ready:
 		return ReasonNotReady, hs.Status.Message, nil
-	case up != nil && !reached(up.History, up.ResourceVersion, hs.Status.Applied):
+	case behind(hs):
 		return ReasonBehind, "the host has not yet applied what changed while it was away", nil
 	}
 	return "", "", nil
