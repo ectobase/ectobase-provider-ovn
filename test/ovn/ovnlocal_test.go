@@ -431,15 +431,24 @@ func TestDHCP(t *testing.T) {
 	x.place()
 	y.place()
 	w.apply()
+	x.lease()
+	x.reaches(y, y.ns)
+}
+
+// lease takes the addresses away from a guest, and waits until it has all of them again, and its routes,
+// from router advertisements and DHCP.
+func (g *vm) lease() {
+	x, t := g, g.w.t
+	t.Helper()
 	run(t, "ip", "-n", x.ns, "addr", "flush", "dev", "eth0", "scope", "global")
 	run(t, "ip", "-n", x.ns, "route", "flush", "default")
-	client := exec.CommandContext(t.Context(), "ip", "netns", "exec", x.ns, "unshare", "-m", "sh", "-c",
+	client := exec.Command("ip", "netns", "exec", x.ns, "unshare", "-m", "sh", "-c",
 		"mkdir -p /run/dhcpcd /var/db/dhcpcd; mount -t tmpfs t /run/dhcpcd; mount -t tmpfs t /var/db/dhcpcd; exec dhcpcd -f /dev/null -B -d --noarp eth0")
 	log, err := os.CreateTemp(t.TempDir(), "")
 	must(t, err)
 	client.Stdout, client.Stderr = log, log
 	must(t, client.Start())
-	defer func() { _ = client.Process.Signal(unix.SIGTERM); _ = client.Wait() }()
+	t.Cleanup(func() { _ = client.Process.Signal(unix.SIGTERM); _ = client.Wait() }) // it gives everything back
 	want := []string{x.v4.String() + "/24", x.v6.String() + "/", "mtu 1500", "default via 10.0.1.1", "default via fe80::"}
 	var got string
 	for range 100 {
@@ -451,13 +460,12 @@ func TestDHCP(t *testing.T) {
 			}
 		}
 		if missing == 0 {
-			x.reaches(y, y.ns)
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	said, _ := os.ReadFile(log.Name())
-	t.Errorf("not all of %q in:\n%s\n%s", want, got, said)
+	t.Fatalf("not all of %q in:\n%s\n%s", want, got, said)
 }
 
 // What a VM sends to all reaches nobody, neither on another host nor on its own.

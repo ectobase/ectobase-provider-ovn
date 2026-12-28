@@ -55,7 +55,7 @@ func rowsOf(host string, uid types.UID, v VPC) (*vpcRows, error) {
 	r := &vpcRows{
 		router: &logicalRouter{
 			Name: string(uid), ExternalIDs: ids,
-			Options: map[string]string{"requested-tnl-key": strconv.Itoa(int(v.Number))},
+			Options: map[string]string{"requested-tnl-key": strconv.Itoa(int(v.Number)), "mac_binding_age_threshold": learnedFor},
 		},
 		routerPorts: map[string]*logicalRouterPort{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
 	}
@@ -150,6 +150,10 @@ func endpointPort(host, name string, e v1alpha1.EndpointSpec, s subnet) *logical
 			p.Dhcpv4Options = dhcpKey(s.UID, "IPv4")
 		} else {
 			p.Dhcpv6Options = dhcpKey(s.UID, "IPv6")
+			// The guest chooses its link-local address, and without one it gets no IPv6. So it can claim
+			// that of another VM in its subnet too: OVN lets router and neighbour messages through before it
+			// comes to any rule. They do not leave the subnet.
+			p.PortSecurity[0] += " fe80::/64"
 		}
 	}
 	return p
@@ -158,7 +162,7 @@ func endpointPort(host, name string, e v1alpha1.EndpointSpec, s subnet) *logical
 // The columns of a row are those that we set, but for the references to its parts. Its key is what is in
 // them.
 
-func (r *logicalRouter) columns() []any     { return []any{&r.Options, &r.ExternalIDs} }
+func (r *logicalRouter) columns() []any     { return []any{&r.Copp, &r.Options, &r.ExternalIDs} }
 func (r *logicalRouterPort) columns() []any { return []any{&r.MAC, &r.Networks, &r.Ipv6RaConfigs} }
 func (r *logicalSwitch) columns() []any     { return []any{&r.OtherConfig, &r.ExternalIDs} }
 func (r *dhcpOptions) columns() []any       { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
@@ -167,7 +171,9 @@ func (r *logicalSwitchPort) columns() []any {
 	return []any{&r.Type, &r.Addresses, &r.PortSecurity, &r.Options, &r.Dhcpv4Options, &r.Dhcpv6Options}
 }
 
-func (r *logicalRouter) key() string { return fmt.Sprintf("%q %q", r.Options, r.ExternalIDs) }
+func (r *logicalRouter) key() string {
+	return fmt.Sprintf("%q %q %q", text(r.Copp), r.Options, r.ExternalIDs)
+}
 func (r *logicalRouterPort) key() string {
 	return fmt.Sprintf("%q %q %q", r.MAC, slices.Sorted(slices.Values(r.Networks)), r.Ipv6RaConfigs)
 }
@@ -187,9 +193,67 @@ func text(s *string) string {
 	return *s
 }
 
+// A router of OVN learns each address that a neighbour advertisement names, though it needs none of them,
+// as it knows all addresses of the subnets. A guest may name any link-local address, and OVN sets no
+// limit: one VM could fill the databases and the flows of the whole host. OVN has no switch for it. So a router
+// takes one a second, and forgets them after a minute.
+const (
+	learningLimit = "ectobase-learning"
+	learnedFor    = "60"
+)
+
+// learning returns the UUID of the limit that the routers refer to. Empty: it is not there, or not as it
+// has to be.
+func (l *Local) learning(ctx context.Context) (string, error) {
+	limits, err1 := list[copp](ctx, l.nb)
+	meters, err2 := list[meter](ctx, l.nb)
+	bands, err3 := byUUID(ctx, l.nb, func(b meterBand) string { return b.UUID })
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return "", err
+	}
+	right := slices.ContainsFunc(meters, func(m meter) bool {
+		return m.Name == learningLimit && m.Unit == "pktps" && m.Fair != nil && *m.Fair && len(m.Bands) == 1 && bands[m.Bands[0]].Rate == 1
+	})
+	for _, c := range limits {
+		if right && c.Name == learningLimit && c.Meters["nd-na"] == learningLimit {
+			return c.UUID, nil
+		}
+	}
+	return "", nil
+}
+
+// limitLearning returns the same, and makes it if it has to.
+func (l *Local) limitLearning(ctx context.Context) (string, error) {
+	if limit, err := l.learning(ctx); err != nil || limit != "" {
+		return limit, err
+	}
+	t := changes{c: l.nb}
+	named := []ovsdb.Condition{ovsdb.NewCondition("name", ovsdb.ConditionEqual, learningLimit)}
+	for _, table := range []string{"Copp", "Meter"} {
+		t.ops = append(t.ops, ovsdb.Operation{Op: ovsdb.OperationDelete, Table: table, Where: named})
+	}
+	each := true // router, and not all of them together
+	band := &meterBand{UUID: t.name(), Action: "drop", Rate: 1}
+	t.create(band)
+	t.create(&meter{UUID: t.name(), Name: learningLimit, Unit: "pktps", Fair: &each, Bands: []string{band.UUID}})
+	t.create(&copp{UUID: t.name(), Name: learningLimit, Meters: map[string]string{"nd-na": learningLimit}})
+	if t.err != nil {
+		return "", t.err
+	}
+	results, err := transact(ctx, l.nb, t.ops)
+	if err != nil {
+		return "", fmt.Errorf("the limit for what routers learn: %w", err)
+	}
+	return results[len(results)-1].UUID.GoUUID, nil
+}
+
 // applyVPCs brings the northbound database to want, with one transaction for each VPC that differs.
 func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC) error {
-	all, err := l.vpcChanges(ctx, want)
+	limit, err := l.limitLearning(ctx)
+	if err != nil {
+		return err
+	}
+	all, err := l.vpcChanges(ctx, want, limit)
 	errs := []error{err}
 	// Those that have to wait for ovn-controller come last.
 	slices.SortStableFunc(all, func(a, b vpcChange) int { return cmp.Compare(len(a.left), len(b.left)) })
@@ -241,7 +305,7 @@ type vpcChange struct {
 
 // vpcChanges returns what is to do for each VPC that differs. Those that go come first, as another may
 // have got their number. A VPC with a mistake in it is left as it is, and is in the error.
-func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC) ([]vpcChange, error) {
+func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit string) ([]vpcChange, error) {
 	have, err := l.readVPCs(ctx)
 	if err != nil {
 		return nil, err
@@ -268,6 +332,7 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC) ([]vpcCh
 			errs = append(errs, fmt.Errorf("VPC %s: %w", uid, err))
 			continue
 		}
+		rows.router.Copp = &limit
 		t := changes{c: l.nb}
 		t.vpc(cmp.Or(have[uid], &vpcRows{}), rows)
 		done(uid, t)

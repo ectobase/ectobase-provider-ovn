@@ -76,7 +76,7 @@ func TestRows(t *testing.T) {
 	}{
 		{"here", web, v1alpha1.EndpointSpec{Addresses: both, Place: at("h1", "x")}, &logicalSwitchPort{
 			Addresses:     []string{"02:0f:42:41:00:02 10.0.1.2 fd00:0:0:1::2"},
-			PortSecurity:  []string{"02:0f:42:41:00:02 10.0.1.2 fd00:0:0:1::2"},
+			PortSecurity:  []string{"02:0f:42:41:00:02 10.0.1.2 fd00:0:0:1::2 fe80::/64"},
 			Options:       map[string]string{"requested-tnl-key": "2", "requested-chassis": "h1", "iface-id-ver": "x"},
 			Dhcpv4Options: dhcpKey("web", "IPv4"), Dhcpv6Options: dhcpKey("web", "IPv6"),
 		}},

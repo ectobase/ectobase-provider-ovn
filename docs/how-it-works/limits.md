@@ -33,6 +33,12 @@ Measured on one host, with IPv4, IPv6 and 20 security groups:
 The other hosts existed only as entries in its database. At 5,000 VMs, another host that is dropped took 1 to 3 seconds, and one
 that is taken in 3 to 8 seconds.
 
+## Inside a subnet { #subnet }
+
+**VMs in one subnet trust each other's IPv6 router and neighbour messages.** A VM can say that it is the router, or that another VM's
+link-local address is its own, and the others may believe it. It cannot claim an address that another VM was given, and nothing of this
+reaches another subnet or another VPC. Put VMs that do not trust each other into different subnets.
+
 ## What a live move ends { #live-move }
 
 In the experiment, the network was away for less than 0.1 seconds. Most open connections go on, but not all:

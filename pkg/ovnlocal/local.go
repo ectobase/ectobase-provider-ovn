@@ -203,7 +203,11 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vpcs, err := l.vpcChanges(ctx, l.want.VPCs)
+	limit, err := l.learning(ctx)
+	if err != nil {
+		return err
+	}
+	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, limit)
 	if err != nil {
 		return err
 	}
@@ -220,7 +224,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have) > 0 {
+	if len(hosts)+len(vpcs)+len(have) > 0 || limit == "" {
 		return errors.New("the databases were changed since")
 	}
 	return nil

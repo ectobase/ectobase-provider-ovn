@@ -32,6 +32,7 @@ type (
 		UUID        string            `ovsdb:"_uuid"`
 		Name        string            `ovsdb:"name"`
 		Ports       []string          `ovsdb:"ports"`
+		Copp        *string           `ovsdb:"copp"`
 		Options     map[string]string `ovsdb:"options"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
@@ -72,6 +73,24 @@ type (
 		Priority  int    `ovsdb:"priority"`
 		Match     string `ovsdb:"match"`
 		Action    string `ovsdb:"action"`
+	}
+	// copp says how many messages of a kind ovn-controller takes.
+	copp struct {
+		UUID   string            `ovsdb:"_uuid"`
+		Name   string            `ovsdb:"name"`
+		Meters map[string]string `ovsdb:"meters"`
+	}
+	meter struct {
+		UUID  string   `ovsdb:"_uuid"`
+		Name  string   `ovsdb:"name"`
+		Unit  string   `ovsdb:"unit"`
+		Fair  *bool    `ovsdb:"fair"`
+		Bands []string `ovsdb:"bands"`
+	}
+	meterBand struct {
+		UUID   string `ovsdb:"_uuid"`
+		Action string `ovsdb:"action"`
+		Rate   int    `ovsdb:"rate"`
 	}
 
 	chassis struct {
@@ -114,7 +133,7 @@ var (
 	northbound = map[string]model.Model{
 		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{},
 		"Logical_Switch": &logicalSwitch{}, "Logical_Switch_Port": &logicalSwitchPort{},
-		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{},
+		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
 	}
 	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}}
 	openVSwitch = map[string]model.Model{
