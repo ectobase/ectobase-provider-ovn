@@ -1,0 +1,309 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/api/record"
+	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+)
+
+// after says what comes after a pass: what only has to wait is no error, and is looked at again.
+func after(at time.Duration, err error) (reconcile.Result, error) {
+	soon := func(d time.Duration) {
+		if at == 0 || d < at {
+			at = d
+		}
+	}
+	var failed []error
+	var sort func(error)
+	sort = func(err error) {
+		//nolint:errorlint // the joined ones, one by one
+		if all, joined := err.(interface{ Unwrap() []error }); joined {
+			for _, e := range all.Unwrap() {
+				sort(e)
+			}
+			return
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, errUnready):
+			soon(unready)
+		case errors.Is(err, errNotYet):
+			soon(time.Second)
+		case apierrors.IsConflict(err):
+			soon(look)
+		default:
+			failed = append(failed, err)
+		}
+	}
+	sort(err)
+	if err := errors.Join(failed...); err != nil {
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{RequeueAfter: at}, nil
+}
+
+func options(workers int) controller.Options {
+	return controller.Options{MaxConcurrentReconciles: workers,
+		RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](50*time.Millisecond, 30*time.Second)}
+}
+
+// shows are the changes of a user's object that others look at. A message is not one.
+func shows() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		a, b := shown(e.ObjectOld), shown(e.ObjectNew)
+		return a != b
+	}}
+}
+
+type what struct {
+	id, user  types.UID
+	reason    string
+	addresses string
+	gone      bool
+}
+
+func shown(o client.Object) (w what) {
+	w.gone = gone(o)
+	c := func(all []metav1.Condition) {
+		if c := meta.FindStatusCondition(all, ovnv1alpha1.ConditionReady); c != nil {
+			w.reason = c.Reason
+		}
+	}
+	switch o := o.(type) {
+	case *ovnv1alpha1.VPC:
+		w.id = o.Status.ID
+		c(o.Status.Conditions)
+	case *ovnv1alpha1.Subnet:
+		w.id = o.Status.ID
+		c(o.Status.Conditions)
+	case *ovnv1alpha1.IPAddress:
+		w.addresses = o.Status.Address
+		if o.Status.UsedBy != nil {
+			w.user = o.Status.UsedBy.UID
+		}
+		c(o.Status.Conditions)
+	case *ovnv1alpha1.NetworkInterface:
+		w.id, w.addresses = o.Status.ID, strings.Join(o.Status.Addresses, ",")
+		if o.Status.UsedBy != nil {
+			w.user = o.Status.UsedBy.UID
+		}
+		c(o.Status.Conditions)
+	}
+	return w
+}
+
+// controllers adds those that work once the state is served.
+func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) error {
+	c := m.GetClient()
+	list := func(ctx context.Context, l client.ObjectList, opts ...client.ListOption) (rs []reconcile.Request) {
+		if err := c.List(ctx, l, append(opts, client.UnsafeDisableDeepCopy)...); err != nil {
+			n.log.Error("reading the cache", "error", err)
+			return nil
+		}
+		_ = meta.EachListItem(l, func(o runtime.Object) error {
+			rs = append(rs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(o.(client.Object))})
+			return nil
+		})
+		return rs
+	}
+	of := func(f func(ctx context.Context, o client.Object) []reconcile.Request) handler.EventHandler {
+		return handler.EnqueueRequestsFromMapFunc(f)
+	}
+	named := func(ns string, names ...string) (rs []reconcile.Request) {
+		for _, name := range names {
+			rs = append(rs, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: name}})
+		}
+		return rs
+	}
+	run := func(b *builder.Builder, workers int, f func(context.Context, client.ObjectKey) (time.Duration, error)) error {
+		return b.WithOptions(options(workers)).Complete(reconcile.Func(func(ctx context.Context, r reconcile.Request) (reconcile.Result, error) {
+			return after(f(ctx, r.NamespacedName))
+		}))
+	}
+	plain := func(f func(context.Context, client.ObjectKey) error) func(context.Context, client.ObjectKey) (time.Duration, error) {
+		return func(ctx context.Context, k client.ObjectKey) (time.Duration, error) { return 0, f(ctx, k) }
+	}
+	add := func(name string) *builder.Builder { return ctrl.NewControllerManagedBy(m).Named(name) }
+
+	// vpcOf is the VPC of what is in a Subnet. What is in one matters to the VPC only for the
+	// gateways, and once the Subnet has to go.
+	vpcOf := func(ctx context.Context, ns, subnet string, gateway bool) []reconcile.Request {
+		s := &ovnv1alpha1.Subnet{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: subnet}, s); err != nil || !gateway && !gone(s) {
+			return nil
+		}
+		return named(ns, s.Spec.VPCRef.Name)
+	}
+	return errors.Join(
+		run(add("vpcs").For(&ovnv1alpha1.VPC{}).
+			Watches(&ovnv1alpha1.Subnet{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				return named(o.GetNamespace(), o.(*ovnv1alpha1.Subnet).Spec.VPCRef.Name)
+			})).
+			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return vpcOf(ctx, o.GetNamespace(), o.(*ovnv1alpha1.IPAddress).Spec.SubnetRef.Name, strings.Contains(o.GetName(), ofGateway))
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.NetworkInterface{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return vpcOf(ctx, o.GetNamespace(), o.(*ovnv1alpha1.NetworkInterface).Spec.SubnetRef.Name, false)
+			}), builder.WithPredicates(shows())).
+			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.VPCList{}, client.MatchingFields{byID: o.GetName()})
+			})).
+			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindVPC))), 4, plain(n.reconcileVPC)),
+
+		run(add("vpcstates").For(&dataplanev1alpha1.VPCState{}).
+			Watches(&ovnv1alpha1.VPC{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				return named("", string(o.(*ovnv1alpha1.VPC).Status.ID))
+			})).
+			Watches(&dataplanev1alpha1.Endpoint{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				return named("", string(o.(*dataplanev1alpha1.Endpoint).Spec.VPC))
+			}), builder.WithPredicates(deletions())).
+			WatchesRawSource(n.grants.events(n.grants.all, func(key string) []reconcile.Request {
+				if id, ok := strings.CutPrefix(key, "id/"); ok {
+					return named("", id)
+				}
+				return nil
+			})), 1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileState(ctx, k.Name) })),
+
+		run(add("addresses").For(&ovnv1alpha1.IPAddress{}).
+			Watches(&ovnv1alpha1.Subnet{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.IPAddressList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{bySubnet: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.NetworkInterface{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				i := o.(*ovnv1alpha1.NetworkInterface)
+				return append(list(ctx, &ovnv1alpha1.IPAddressList{}, client.InNamespace(i.Namespace), client.MatchingFields{byUser: string(i.UID)}), named(i.Namespace, i.Name+ipv4, i.Name+ipv6)...)
+			}), builder.WithPredicates(shows())).
+			// Somebody waits for an address that is free now.
+			Watches(&recordv1alpha1.Claim{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				subnet, ok := strings.CutPrefix(o.(*recordv1alpha1.Claim).Spec.Scope, record.AddressScope(""))
+				if !ok {
+					return nil
+				}
+				for _, s := range list(ctx, &ovnv1alpha1.SubnetList{}, client.MatchingFields{byID: subnet}) {
+					l := &ovnv1alpha1.IPAddressList{}
+					_ = list(ctx, l, client.InNamespace(s.Namespace), client.MatchingFields{bySubnet: s.Name})
+					for i := range l.Items {
+						if r := shown(&l.Items[i]).reason; r == reasonTaken || r == reasonFull {
+							rs = append(rs, named(s.Namespace, l.Items[i].Name)...)
+						}
+					}
+				}
+				return rs
+			}), builder.WithPredicates(deletions())).
+			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindAddress))), 8, plain(n.reconcileAddress)),
+
+		run(add("interfaces").For(&ovnv1alpha1.NetworkInterface{}).
+			Watches(&ovnv1alpha1.Subnet{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{bySubnet: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byName: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{byID: o.GetName()})
+			})).
+			WatchesRawSource(n.machines.events(func() []string { return nil }, func(uid string) []reconcile.Request {
+				return list(context.Background(), &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{byUser: uid})
+			})).
+			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindInterface))), 8, plain(n.reconcileInterface)),
+
+		run(add("claims").For(&recordv1alpha1.Claim{}).
+			Watches(&ovnv1alpha1.VPC{}, of(claimsOf(list, kindVPC)), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.Subnet{}, of(claimsOf(list, kindSubnet)), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.IPAddress{}, of(claimsOf(list, kindAddress)), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.NetworkInterface{}, of(claimsOf(list, kindInterface)), builder.WithPredicates(deletions())).
+			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(types.UID(o.GetName()))})
+			}), builder.WithPredicates(deletions())).
+			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				e := o.(*dataplanev1alpha1.Endpoint)
+				rs := list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(types.UID(e.Name))})
+				for _, a := range e.Spec.Addresses {
+					rs = append(rs, named("", record.ClaimName(record.AddressScope(e.Spec.Subnet), a))...)
+				}
+				return rs
+			}), builder.WithPredicates(deletions())).
+			WatchesRawSource(n.grants.events(n.grants.all, func(key string) []reconcile.Request {
+				return list(context.Background(), &recordv1alpha1.ClaimList{}, client.MatchingFields{about: key})
+			})), 4, plain(func(ctx context.Context, k client.ObjectKey) error { return n.claims.Look(ctx, k.Name) })),
+
+		run(add("made-again").
+			Watches(&ovnv1alpha1.VPC{}, of(n.usersOf(kindVPC)), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.Subnet{}, of(n.usersOf(kindSubnet)), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.IPAddress{}, of(n.usersOf(kindAddress)), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.NetworkInterface{}, of(n.usersOf(kindInterface)), builder.WithPredicates(shows())).
+			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindGrant))), 4, n.makeAgain),
+
+		run(add("host-vpcs").For(&dataplanev1alpha1.HostState{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			WatchesRawSource(h.grants.events(n.grants.all, func(key string) []reconcile.Request {
+				if host, ok := strings.CutPrefix(key, "host/"); ok {
+					return named("", host)
+				}
+				uid, ok := strings.CutPrefix(key, "source/")
+				if !ok || uid == central {
+					return nil
+				}
+				return list(context.Background(), &dataplanev1alpha1.HostStateList{}, client.MatchingFields{byCell: h.cellName(types.UID(uid))})
+			})), 4, plain(func(ctx context.Context, k client.ObjectKey) error { return h.reconcileVPCs(ctx, k.Name) })),
+
+		run(add("cells").
+			Watches(&dataplanev1alpha1.HostState{}, of(func(_ context.Context, o client.Object) []reconcile.Request { return named("", cellOf(o)...) }),
+				builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			Watches(&recordv1alpha1.ClientCA{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				if cell := o.(*recordv1alpha1.ClientCA).Spec.Cell; cell != "" {
+					return named("", cell)
+				}
+				return nil
+			})).
+			WatchesRawSource(cells.events(cells.names, func(name string) []reconcile.Request { return named("", name) })), 1,
+			func(ctx context.Context, k client.ObjectKey) (time.Duration, error) {
+				return h.reconcileCell(ctx, k.Name)
+			}),
+	)
+}
+
+func deletions() predicate.Predicate {
+	return predicate.Funcs{CreateFunc: func(event.CreateEvent) bool { return false }, UpdateFunc: func(event.UpdateEvent) bool { return false }}
+}
+
+func claimsOf(list func(context.Context, client.ObjectList, ...client.ListOption) []reconcile.Request, kind string) func(context.Context, client.Object) []reconcile.Request {
+	return func(ctx context.Context, o client.Object) []reconcile.Request {
+		return list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: objectKey(kind, client.ObjectKeyFromObject(o))})
+	}
+}
+
+// usersOf are central's grants that name an object.
+func (n *network) usersOf(kind string) func(context.Context, client.Object) []reconcile.Request {
+	return func(_ context.Context, o client.Object) (rs []reconcile.Request) {
+		for _, g := range n.grants.using(objectKey(kind, client.ObjectKeyFromObject(o))) {
+			if n.grants.get(g.ObjectKey) == g {
+				rs = append(rs, reconcile.Request{NamespacedName: g.ObjectKey})
+			}
+		}
+		return rs
+	}
+}
