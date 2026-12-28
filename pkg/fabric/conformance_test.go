@@ -30,6 +30,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/internal/storetest"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 )
 
@@ -73,7 +74,7 @@ func TestNetworkRuntimeConformance(t *testing.T) {
 func serveBackend(t *testing.T, ctx context.Context, live client.Client) grpc.ClientConnInterface {
 	t.Helper()
 	unique := true
-	m, err := ctrl.NewManager(server, ctrl.Options{Scheme: scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: &unique}})
+	m, err := ctrl.NewManager(storetest.Config, ctrl.Options{Scheme: storetest.Scheme, Metrics: metricsserver.Options{BindAddress: "0"}, Controller: config.Controller{SkipNameValidation: &unique}})
 	must(t, err)
 	b, err := New(Config{Client: m.GetClient(), Live: live, Wait: 5 * time.Second, CellName: func(uid string) (string, bool) { return cellName(uid), true }})
 	must(t, err)
