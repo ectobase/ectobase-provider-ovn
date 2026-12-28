@@ -56,8 +56,9 @@ type VPCStateList struct {
 	Items []VPCState `json:"items"`
 }
 
-// EndpointSpec is an interface of a VM, for every host that has a VM in the same VPC. Its MAC
-// follows from the numbers of the subnet and the interface (MAC).
+// EndpointSpec is a network interface, for every host that has a VM in the same VPC. Its MAC
+// follows from the numbers of the subnet and the interface (MAC), so a VM that gets the
+// interface of another one has the same number, MAC and addresses.
 type EndpointSpec struct {
 	// VPC is the UID of its VPC. A host lists and watches by it (the field selector
 	// spec.vpc).
@@ -65,11 +66,14 @@ type EndpointSpec struct {
 	// Subnet is the UID of its Subnet.
 	Subnet types.UID `json:"subnet"`
 	// Number is that of the interface in the tunnels. It is unique in the subnet, and stays
-	// the same wherever the VM is.
+	// the same wherever the interface is, and whichever VM has it.
 	Number int32 `json:"number"`
 	// Addresses are its addresses, at most one of each family.
 	// +listType=set
 	Addresses []string `json:"addresses"`
+	// Holder is the interface of a Machine that has it (HolderName). It passes on only once
+	// each run of the holder is closed or cut off. The hosts need not know it.
+	Holder string `json:"holder"`
 	// Place is where the interface is on the network. Without one it is nowhere: not yet, or
 	// not any more.
 	// +optional
@@ -87,7 +91,8 @@ type Place struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Endpoint is an interface of a VM. Its name is that of the interface (EndpointName).
+// Endpoint is a network interface that a VM uses. Its name is the UID of the NetworkInterface.
+// There is one for each, with one place, so the interface is in one place at a time.
 type Endpoint struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -107,11 +112,13 @@ type EndpointList struct {
 
 // TunnelHostSpec is what the other hosts need to know of a host.
 type TunnelHostSpec struct {
-	// Address is the one that the host sends from, and gets tunnels at.
+	// Address is the one that the host sends from, and gets tunnels at. It does not change
+	// while the host is dropped.
 	Address string `json:"address"`
 	// DroppedFor are the attachments that the host is dropped for: it did not say in time
 	// that it closed them. While there is one, no other host sends to it or takes a packet
 	// from it. They go all at once, when the host has closed them all and is up to date.
+	// A new host begins with one entry, the UID of its HostState, and gets in the same way.
 	// +optional
 	// +listType=set
 	DroppedFor []string `json:"droppedFor,omitempty"`
@@ -159,6 +166,10 @@ type HostStateSpec struct {
 	// +optional
 	// +listType=set
 	Close []string `json:"close,omitempty"`
+	// CatchUp is the version that the host has to apply before it gets a VM: an address or a
+	// number got another owner without its word, as it had no contact or was not ready.
+	// +optional
+	CatchUp *Version `json:"catchUp,omitempty"`
 }
 
 // HostStateStatus is what the host says of itself. It writes it every few seconds as a sign

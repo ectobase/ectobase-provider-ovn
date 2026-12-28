@@ -23,27 +23,28 @@ func wants(t *testing.T, errs field.ErrorList, want string) {
 	}
 }
 
-func record(token int64, runs ...Run) *InterfaceRecord {
-	r := &InterfaceRecord{Spec: InterfaceRecordSpec{MachineID: "m", Interface: "eth0", Runs: runs, LeaderToken: token}}
+func record(runs ...Run) *InterfaceRecord {
+	r := &InterfaceRecord{Spec: InterfaceRecordSpec{MachineID: "m", Interface: "eth0", Runs: runs}}
 	r.Name = "m.eth0"
 	return r
 }
 
 func run(id string, epoch int64, s RunState) Run {
-	return Run{Attachment: id, Epoch: epoch, Host: "c.h", State: s}
+	return Run{Attachment: id, Epoch: epoch, Host: "c.h", NetworkInterface: "n", State: s}
 }
 
 func TestInterfaceRecord(t *testing.T) {
 	ctx := context.Background()
-	wants(t, record(1).Validate(ctx), "")
-	wants(t, record(1, run("a", 1, RunPlaced), run("b", 2, RunTarget), run("z", 0, RunClosing)).Validate(ctx), "")
-	wants(t, record(1, run("a", 1, RunPlaced), run("b", 2, RunPlaced)).Validate(ctx), "two are Placed")
-	wants(t, record(1, run("a", 1, RunTarget), run("b", 2, RunTarget)).Validate(ctx), "two are Target")
-	wants(t, record(1, run("a", 1, RunPlaced), run("a", 2, RunTarget)).Validate(ctx), "Duplicate")
-	wants(t, record(1, run("a", 1, "Closed")).Validate(ctx), "Unsupported")
-	wants(t, record(1, run("", 1, RunPlaced)).Validate(ctx), "attachment: Required")
-	wants(t, record(1, Run{Attachment: "a", Host: "h", State: RunPlaced}).Validate(ctx), "host")
-	bad := record(1)
+	wants(t, record().Validate(ctx), "")
+	wants(t, record(run("a", 1, RunPlaced), run("b", 2, RunTarget), run("z", 0, RunClosing)).Validate(ctx), "")
+	wants(t, record(run("a", 1, RunPlaced), run("b", 2, RunPlaced)).Validate(ctx), "two are Placed")
+	wants(t, record(run("a", 1, RunTarget), run("b", 2, RunTarget)).Validate(ctx), "two are Target")
+	wants(t, record(run("a", 1, RunPlaced), run("a", 2, RunTarget)).Validate(ctx), "Duplicate")
+	wants(t, record(run("a", 1, "Closed")).Validate(ctx), "Unsupported")
+	wants(t, record(run("", 1, RunPlaced)).Validate(ctx), "attachment: Required")
+	wants(t, record(Run{Attachment: "a", Host: "h", State: RunPlaced}).Validate(ctx), "host")
+	wants(t, record(Run{Attachment: "a", Host: "c.h", State: RunPlaced}).Validate(ctx), "networkInterface: Required")
+	bad := record()
 	bad.Name = "m"
 	wants(t, bad.Validate(ctx), "metadata.name")
 }
@@ -54,18 +55,17 @@ func TestInterfaceRecordUpdate(t *testing.T) {
 		old, now *InterfaceRecord
 		want     string
 	}{
-		"a commit":                   {record(1), record(1, run("a", 1, RunPlaced)), ""},
-		"a move":                     {record(1, run("a", 1, RunPlaced)), record(1, run("a", 1, RunPlaced), run("b", 2, RunTarget)), ""},
-		"its promotion":              {record(1, run("a", 1, RunPlaced), run("b", 2, RunTarget)), record(1, run("a", 1, RunClosing), run("b", 2, RunPlaced)), ""},
-		"the host closed it":         {record(1, run("a", 1, RunClosing), run("b", 2, RunPlaced)), record(1, run("b", 2, RunPlaced)), ""},
-		"a new leader":               {record(1), record(2), ""},
-		"the source is forgotten":    {record(1, run("a", 1, RunPlaced), run("b", 2, RunTarget)), record(1, run("b", 2, RunPlaced)), "is not Closing"},
-		"a target is forgotten":      {record(1, run("b", 2, RunTarget)), record(1), "is not Closing"},
-		"a run is back":              {record(1, run("a", 1, RunClosing)), record(1, run("a", 1, RunPlaced)), "from Closing to Placed"},
-		"a placed one is a target":   {record(1, run("a", 1, RunPlaced)), record(1, run("a", 1, RunTarget)), "from Placed to Target"},
-		"it changes its host":        {record(1, run("a", 1, RunPlaced)), record(1, Run{Attachment: "a", Epoch: 1, Host: "c.x", State: RunPlaced}), "immutable"},
-		"it changes its epoch":       {record(1, run("a", 1, RunPlaced)), record(1, run("a", 2, RunPlaced)), "immutable"},
-		"a leader that was replaced": {record(2), record(1), "spec.leaderToken"},
+		"a commit":                 {record(), record(run("a", 1, RunPlaced)), ""},
+		"a move":                   {record(run("a", 1, RunPlaced)), record(run("a", 1, RunPlaced), run("b", 2, RunTarget)), ""},
+		"its promotion":            {record(run("a", 1, RunPlaced), run("b", 2, RunTarget)), record(run("a", 1, RunClosing), run("b", 2, RunPlaced)), ""},
+		"the host closed it":       {record(run("a", 1, RunClosing), run("b", 2, RunPlaced)), record(run("b", 2, RunPlaced)), ""},
+		"the source is forgotten":  {record(run("a", 1, RunPlaced), run("b", 2, RunTarget)), record(run("b", 2, RunPlaced)), "is Placed"},
+		"a target that is over":    {record(run("b", 2, RunTarget)), record(), ""},
+		"a run is back":            {record(run("a", 1, RunClosing)), record(run("a", 1, RunPlaced)), "from Closing to Placed"},
+		"a placed one is a target": {record(run("a", 1, RunPlaced)), record(run("a", 1, RunTarget)), "from Placed to Target"},
+		"it changes its host":      {record(run("a", 1, RunPlaced)), record(Run{Attachment: "a", Epoch: 1, Host: "c.x", State: RunPlaced}), "immutable"},
+		"it changes its epoch":     {record(run("a", 1, RunPlaced)), record(run("a", 2, RunPlaced)), "immutable"},
+		"it changes its interface": {record(run("a", 1, RunPlaced)), record(Run{Attachment: "a", Epoch: 1, Host: "c.h", NetworkInterface: "o", State: RunPlaced}), "immutable"},
 	} {
 		t.Run(name, func(t *testing.T) { wants(t, c.now.ValidateUpdate(context.Background(), c.old), c.want) })
 	}
@@ -111,18 +111,17 @@ func TestClaim(t *testing.T) {
 
 func TestHistory(t *testing.T) {
 	ctx := context.Background()
-	h := func(id string, served bool, token int64) *History {
-		h := &History{Spec: HistorySpec{ID: id, Served: served, LeaderToken: token}}
+	h := func(id string, served bool) *History {
+		h := &History{Spec: HistorySpec{ID: id, Served: served}}
 		h.Name = HistoryName
 		return h
 	}
-	wants(t, h("x", true, 1).Validate(ctx), "")
-	wants(t, h("", true, 1).Validate(ctx), "spec.id: Required")
-	other := h("x", true, 1)
+	wants(t, h("x", true).Validate(ctx), "")
+	wants(t, h("", true).Validate(ctx), "spec.id: Required")
+	other := h("x", true)
 	other.Name = "y"
 	wants(t, other.Validate(ctx), "metadata.name")
-	wants(t, h("x", true, 2).ValidateUpdate(ctx, h("x", false, 1)), "")
-	wants(t, h("x", true, 1).ValidateUpdate(ctx, h("x", true, 2)), "spec.leaderToken")
-	wants(t, h("y", false, 1).ValidateUpdate(ctx, h("x", true, 1)), "")
-	wants(t, h("y", true, 1).ValidateUpdate(ctx, h("x", true, 1)), "spec.served")
+	wants(t, h("x", true).ValidateUpdate(ctx, h("x", false)), "")
+	wants(t, h("y", false).ValidateUpdate(ctx, h("x", true)), "")
+	wants(t, h("y", true).ValidateUpdate(ctx, h("x", true)), "spec.served")
 }

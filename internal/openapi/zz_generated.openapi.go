@@ -135,7 +135,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Endpoint(ref common.Ref
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Endpoint is an interface of a VM. Its name is that of the interface (EndpointName).",
+				Description: "Endpoint is a network interface that a VM uses. Its name is the UID of the NetworkInterface. There is one for each, with one place, so the interface is in one place at a time.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -225,7 +225,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref common
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "EndpointSpec is an interface of a VM, for every host that has a VM in the same VPC. Its MAC follows from the numbers of the subnet and the interface (MAC).",
+				Description: "EndpointSpec is a network interface, for every host that has a VM in the same VPC. Its MAC follows from the numbers of the subnet and the interface (MAC), so a VM that gets the interface of another one has the same number, MAC and addresses.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"vpc": {
@@ -246,7 +246,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref common
 					},
 					"number": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Number is that of the interface in the tunnels. It is unique in the subnet, and stays the same wherever the VM is.",
+							Description: "Number is that of the interface in the tunnels. It is unique in the subnet, and stays the same wherever the interface is, and whichever VM has it.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int32",
@@ -271,6 +271,14 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref common
 							},
 						},
 					},
+					"holder": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Holder is the interface of a Machine that has it (HolderName). It passes on only once each run of the holder is closed or cut off. The hosts need not know it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"place": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Place is where the interface is on the network. Without one it is nowhere: not yet, or not any more.",
@@ -278,7 +286,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref common
 						},
 					},
 				},
-				Required: []string{"vpc", "subnet", "number", "addresses"},
+				Required: []string{"vpc", "subnet", "number", "addresses", "holder"},
 			},
 		},
 		Dependencies: []string{
@@ -426,9 +434,17 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateSpec(ref commo
 							},
 						},
 					},
+					"catchUp": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CatchUp is the version that the host has to apply before it gets a VM: an address or a number got another owner without its word, as it had no contact or was not ready.",
+							Ref:         ref(v1alpha1.Version{}.OpenAPIModelName()),
+						},
+					},
 				},
 			},
 		},
+		Dependencies: []string{
+			v1alpha1.Version{}.OpenAPIModelName()},
 	}
 }
 
@@ -672,7 +688,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostSpec(ref comm
 				Properties: map[string]spec.Schema{
 					"address": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Address is the one that the host sends from, and gets tunnels at.",
+							Description: "Address is the one that the host sends from, and gets tunnels at. It does not change while the host is dropped.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -685,7 +701,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostSpec(ref comm
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "DroppedFor are the attachments that the host is dropped for: it did not say in time that it closed them. While there is one, no other host sends to it or takes a packet from it. They go all at once, when the host has closed them all and is up to date.",
+							Description: "DroppedFor are the attachments that the host is dropped for: it did not say in time that it closed them. While there is one, no other host sends to it or takes a packet from it. They go all at once, when the host has closed them all and is up to date. A new host begins with one entry, the UID of its HostState, and gets in the same way.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1786,7 +1802,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref common.Refer
 					},
 					"owner": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Owner is who has it: the UID of a VPC, Subnet or IPAddress, or the name of an Endpoint.",
+							Description: "Owner is who has it: the UID of a VPC, Subnet, NetworkInterface or IPAddress.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2056,13 +2072,6 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_HistorySpec(ref common.Ref
 							Format:      "",
 						},
 					},
-					"leaderToken": {
-						SchemaProps: spec.SchemaProps{
-							Description: "LeaderToken is the last one that a leader took. Each takes the next one.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
 				},
 				Required: []string{"id"},
 			},
@@ -2074,7 +2083,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_InterfaceRecord(ref common
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "InterfaceRecord is the provider's own record of an interface. Its name is that of the Endpoint.",
+				Description: "InterfaceRecord is the provider's own record of an interface. Its name is that of the interface (dataplane.HolderName).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2209,13 +2218,6 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_InterfaceRecordSpec(ref co
 							},
 						},
 					},
-					"leaderToken": {
-						SchemaProps: spec.SchemaProps{
-							Description: "LeaderToken is that of the leader that wrote it last. It never gets lower, so a leader that was replaced can no longer write.",
-							Type:        []string{"integer"},
-							Format:      "int64",
-						},
-					},
 				},
 				Required: []string{"machineID", "interface"},
 			},
@@ -2256,6 +2258,14 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_Run(ref common.ReferenceCa
 							Format:      "",
 						},
 					},
+					"networkInterface": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NetworkInterface is the UID of the one that it has: the name of its Endpoint.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"state": {
 						SchemaProps: spec.SchemaProps{
 							Description: "State is Target, Placed or Closing.",
@@ -2265,7 +2275,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_Run(ref common.ReferenceCa
 						},
 					},
 				},
-				Required: []string{"attachment", "epoch", "host", "state"},
+				Required: []string{"attachment", "epoch", "host", "networkInterface", "state"},
 			},
 		},
 	}

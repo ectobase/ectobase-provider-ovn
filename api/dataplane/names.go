@@ -27,8 +27,9 @@ func MAC(subnet, port int32) string {
 	return fmt.Sprintf("02:%02x:%02x:%02x:%02x:%02x", byte(subnet>>16), byte(subnet>>8), byte(subnet), byte(port>>8), byte(port))
 }
 
-// EndpointName is the name of an interface: of the UID of its Machine and its name there.
-func EndpointName(machineID, iface string) string { return machineID + "." + iface }
+// HolderName is the name of a Machine's interface: of the UID of the Machine and its name
+// there. Its InterfaceRecord has it too.
+func HolderName(machineID, iface string) string { return machineID + "." + iface }
 
 // HostName is the name of a host: of its cell, a DNS label, and its name there.
 func HostName(cell, host string) string { return cell + "." + host }

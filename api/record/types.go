@@ -6,6 +6,7 @@ package record
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 )
@@ -31,6 +32,8 @@ type Run struct {
 	Epoch int64
 	// Host is the name of its TunnelHost.
 	Host string
+	// NetworkInterface is the UID of the one that it has: the name of its Endpoint.
+	NetworkInterface types.UID
 	// State is Target, Placed or Closing.
 	State RunState
 }
@@ -45,15 +48,12 @@ type InterfaceRecordSpec struct {
 	Subject *runtime.RawExtension
 	// Runs are the attachments that may be on the network.
 	Runs []Run
-	// LeaderToken is that of the leader that wrote it last. It never gets lower, so a leader
-	// that was replaced can no longer write.
-	LeaderToken int64
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // InterfaceRecord is the provider's own record of an interface. Its name is that of the
-// Endpoint.
+// interface (dataplane.HolderName).
 type InterfaceRecord struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -79,7 +79,7 @@ type ClaimSpec struct {
 	Scope string
 	// Value is the address or the number.
 	Value string
-	// Owner is who has it: the UID of a VPC, Subnet or IPAddress, or the name of an Endpoint.
+	// Owner is who has it: the UID of a VPC, Subnet, NetworkInterface or IPAddress.
 	Owner string
 	// FreedAt is the version from which on the owner has it no more. The claim goes once
 	// every host with contact applied that version. Until then nobody else gets the value.
@@ -117,8 +117,6 @@ type HistorySpec struct {
 	// Served: the hosts get the state, and calls are answered. After a restore it is false
 	// until the cells said which VMs run.
 	Served bool
-	// LeaderToken is the last one that a leader took. Each takes the next one.
-	LeaderToken int64
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

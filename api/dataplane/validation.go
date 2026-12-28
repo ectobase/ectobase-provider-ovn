@@ -155,6 +155,9 @@ func (o *Endpoint) Validate(context.Context) field.ErrorList {
 	errs = append(errs, required(o.Spec.Subnet, specPath.Child("subnet"))...)
 	errs = append(errs, ValidatePort(o.Spec.Number, specPath.Child("number"))...)
 	errs = append(errs, ValidateAddresses(o.Spec.Addresses, specPath.Child("addresses"))...)
+	if o.Spec.Holder == "" {
+		errs = append(errs, field.Required(specPath.Child("holder"), ""))
+	}
 	if pl := o.Spec.Place; pl != nil {
 		p := specPath.Child("place")
 		errs = append(errs, ValidateHostName(pl.Host, p.Child("host"))...)
@@ -165,11 +168,16 @@ func (o *Endpoint) Validate(context.Context) field.ErrorList {
 	return errs
 }
 
-// ValidateUpdate lets the place change, and nothing else.
+// ValidateUpdate lets the place change, and the holder of one that is nowhere.
 func (o *Endpoint) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	spec, before := o.Spec, old.(*Endpoint).Spec
+	errs := o.Validate(ctx)
+	if spec.Holder != before.Holder && before.Place != nil {
+		errs = append(errs, field.Forbidden(specPath.Child("holder"), before.Holder+" still has a place"))
+	}
 	spec.Place, before.Place = nil, nil
-	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(spec, before, specPath)...)
+	spec.Holder, before.Holder = "", ""
+	return append(errs, apivalidation.ValidateImmutableField(spec, before, specPath)...)
 }
 
 // Validate checks a TunnelHost.
@@ -182,13 +190,16 @@ func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 }
 
 // ValidateUpdate lets a host be dropped for more, or be taken back in. It cannot be taken
-// back for some of them: whoever clears the list has to know all that is in it.
+// back for some of them: whoever clears the list has to know all that is in it. Its
+// address changes only while it takes part, or in the write that takes it back in.
 func (o *TunnelHost) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	errs := o.Validate(ctx)
 	if len(o.Spec.DroppedFor) == 0 {
 		return errs
 	}
-	for _, a := range old.(*TunnelHost).Spec.DroppedFor {
+	was := old.(*TunnelHost).Spec
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Address, was.Address, specPath.Child("address"))...)
+	for _, a := range was.DroppedFor {
 		if !slices.Contains(o.Spec.DroppedFor, a) {
 			errs = append(errs, field.Invalid(specPath.Child("droppedFor"), o.Spec.DroppedFor, fmt.Sprintf("%s is missing: they go all at once", a)))
 		}
@@ -201,6 +212,9 @@ func (o *HostState) Validate(context.Context) field.ErrorList {
 	errs := ValidateHostName(o.Name, field.NewPath("metadata", "name"))
 	errs = append(errs, validateSet(o.Spec.VPCs, specPath.Child("vpcs"))...)
 	errs = append(errs, validateSet(o.Spec.Close, specPath.Child("close"))...)
+	if v := o.Spec.CatchUp; v != nil {
+		errs = append(errs, ValidateVersion(*v, specPath.Child("catchUp"))...)
+	}
 	errs = append(errs, validateSet(o.Status.Closed, statusPath.Child("closed"))...)
 	if a := o.Status.TunnelAddress; a != "" {
 		if _, _, err := ovn.ParseAddress(a); err != nil {

@@ -29,7 +29,7 @@ func newHost(t *testing.T, name string, vpcs ...types.UID) *dataplanev1alpha1.Ho
 
 func endpoint(name string, vpc types.UID, address, host string) *dataplanev1alpha1.Endpoint {
 	return &dataplanev1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: dataplanev1alpha1.EndpointSpec{VPC: vpc, Subnet: "s", Number: 2,
-		Addresses: []string{address}, Place: &dataplanev1alpha1.Place{Host: host, Attachment: "att"}}}
+		Addresses: []string{address}, Holder: "m.eth0", Place: &dataplanev1alpha1.Place{Host: host, Attachment: "att"}}}
 }
 
 // Who gets in at the one port, and to what. The first table is that of the prototype.

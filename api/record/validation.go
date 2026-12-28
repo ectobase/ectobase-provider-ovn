@@ -96,7 +96,7 @@ func (o *Claim) ValidateUpdate(ctx context.Context, old runtime.Object) field.Er
 // Validate checks an InterfaceRecord.
 func (o *InterfaceRecord) Validate(context.Context) field.ErrorList {
 	var errs field.ErrorList
-	if want := dataplane.EndpointName(o.Spec.MachineID, o.Spec.Interface); o.Name != want || o.Spec.MachineID == "" || o.Spec.Interface == "" {
+	if want := dataplane.HolderName(o.Spec.MachineID, o.Spec.Interface); o.Name != want || o.Spec.MachineID == "" || o.Spec.Interface == "" {
 		errs = append(errs, field.Invalid(namePath, o.Name, "must be <machineID>.<interface>"))
 	}
 	states, ids := map[RunState]bool{}, map[string]bool{}
@@ -109,6 +109,9 @@ func (o *InterfaceRecord) Validate(context.Context) field.ErrorList {
 			errs = append(errs, field.Duplicate(p.Child("attachment"), r.Attachment))
 		}
 		errs = append(errs, dataplane.ValidateHostName(r.Host, p.Child("host"))...)
+		if r.NetworkInterface == "" {
+			errs = append(errs, field.Required(p.Child("networkInterface"), ""))
+		}
 		switch r.State {
 		case RunTarget, RunPlaced:
 			if states[r.State] {
@@ -131,11 +134,11 @@ var next = map[RunState]map[RunState]bool{
 }
 
 // ValidateUpdate keeps every place that a run had until its host closed the port: a run goes
-// from the record only when it was Closing, and Closing is never taken back.
+// from the record only when it was Closing, and Closing is never taken back. A Target may go at
+// once, as its port was never open.
 func (o *InterfaceRecord) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	was := old.(*InterfaceRecord)
 	errs := o.Validate(ctx)
-	errs = append(errs, validateToken(o.Spec.LeaderToken, was.Spec.LeaderToken)...)
 	now := map[string]int{}
 	for i, r := range o.Spec.Runs {
 		now[r.Attachment] = i
@@ -143,8 +146,8 @@ func (o *InterfaceRecord) ValidateUpdate(ctx context.Context, old runtime.Object
 	for _, w := range was.Spec.Runs {
 		i, ok := now[w.Attachment]
 		if !ok {
-			if w.State != RunClosing {
-				errs = append(errs, field.Forbidden(specPath.Child("runs"), fmt.Sprintf("%s is not Closing, so it cannot go", w.Attachment)))
+			if w.State == RunPlaced {
+				errs = append(errs, field.Forbidden(specPath.Child("runs"), fmt.Sprintf("%s is Placed, so it cannot go: its port may be open", w.Attachment)))
 			}
 			continue
 		}
@@ -154,15 +157,9 @@ func (o *InterfaceRecord) ValidateUpdate(ctx context.Context, old runtime.Object
 		}
 		errs = append(errs, apivalidation.ValidateImmutableField(r.Host, w.Host, p.Child("host"))...)
 		errs = append(errs, apivalidation.ValidateImmutableField(r.Epoch, w.Epoch, p.Child("epoch"))...)
+		errs = append(errs, apivalidation.ValidateImmutableField(r.NetworkInterface, w.NetworkInterface, p.Child("networkInterface"))...)
 	}
 	return errs
-}
-
-func validateToken(now, was int64) field.ErrorList {
-	if now < was {
-		return field.ErrorList{field.Invalid(specPath.Child("leaderToken"), now, fmt.Sprintf("another leader took over with %d", was))}
-	}
-	return nil
 }
 
 // Validate checks the History.
@@ -180,7 +177,7 @@ func (o *History) Validate(context.Context) field.ErrorList {
 // ValidateUpdate keeps a new history from being served at once.
 func (o *History) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	was := old.(*History)
-	errs := append(o.Validate(ctx), validateToken(o.Spec.LeaderToken, was.Spec.LeaderToken)...)
+	errs := o.Validate(ctx)
 	if o.Spec.ID != was.Spec.ID && o.Spec.Served {
 		errs = append(errs, field.Invalid(specPath.Child("served"), true, "a new history is served only after the cells were asked"))
 	}

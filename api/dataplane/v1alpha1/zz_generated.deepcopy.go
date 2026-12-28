@@ -173,6 +173,11 @@ func (in *HostStateSpec) DeepCopyInto(out *HostStateSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.CatchUp != nil {
+		in, out := &in.CatchUp, &out.CatchUp
+		*out = new(Version)
+		**out = **in
+	}
 	return
 }
 

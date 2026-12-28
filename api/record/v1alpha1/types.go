@@ -6,6 +6,7 @@ package v1alpha1
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 )
@@ -31,6 +32,8 @@ type Run struct {
 	Epoch int64 `json:"epoch"`
 	// Host is the name of its TunnelHost.
 	Host string `json:"host"`
+	// NetworkInterface is the UID of the one that it has: the name of its Endpoint.
+	NetworkInterface types.UID `json:"networkInterface"`
 	// State is Target, Placed or Closing.
 	State RunState `json:"state"`
 }
@@ -49,16 +52,12 @@ type InterfaceRecordSpec struct {
 	// +listType=map
 	// +listMapKey=attachment
 	Runs []Run `json:"runs,omitempty"`
-	// LeaderToken is that of the leader that wrote it last. It never gets lower, so a leader
-	// that was replaced can no longer write.
-	// +optional
-	LeaderToken int64 `json:"leaderToken,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // InterfaceRecord is the provider's own record of an interface. Its name is that of the
-// Endpoint.
+// interface (dataplane.HolderName).
 type InterfaceRecord struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -84,7 +83,7 @@ type ClaimSpec struct {
 	Scope string `json:"scope"`
 	// Value is the address or the number.
 	Value string `json:"value"`
-	// Owner is who has it: the UID of a VPC, Subnet or IPAddress, or the name of an Endpoint.
+	// Owner is who has it: the UID of a VPC, Subnet, NetworkInterface or IPAddress.
 	Owner string `json:"owner"`
 	// FreedAt is the version from which on the owner has it no more. The claim goes once
 	// every host with contact applied that version. Until then nobody else gets the value.
@@ -124,9 +123,6 @@ type HistorySpec struct {
 	// until the cells said which VMs run.
 	// +optional
 	Served bool `json:"served,omitempty"`
-	// LeaderToken is the last one that a leader took. Each takes the next one.
-	// +optional
-	LeaderToken int64 `json:"leaderToken,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

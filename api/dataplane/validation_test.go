@@ -92,7 +92,7 @@ func TestVPCState(t *testing.T) {
 }
 
 func TestEndpoint(t *testing.T) {
-	good := &Endpoint{Spec: EndpointSpec{VPC: "v", Subnet: "s", Number: FirstPort, Addresses: []string{"10.0.1.5", "fd00::5"}}}
+	good := &Endpoint{Spec: EndpointSpec{VPC: "v", Subnet: "s", Number: FirstPort, Holder: "m.eth0", Addresses: []string{"10.0.1.5", "fd00::5"}}}
 	for name, c := range map[string]struct {
 		change func(*EndpointSpec)
 		want   string
@@ -103,6 +103,7 @@ func TestEndpoint(t *testing.T) {
 		"no subnet":           {func(s *EndpointSpec) { s.Subnet = "" }, "spec.subnet: Required"},
 		"the router's number": {func(s *EndpointSpec) { s.Number = RouterPort }, "spec.number"},
 		"a number for groups": {func(s *EndpointSpec) { s.Number = LastPort + 1 }, "spec.number"},
+		"nobody's":            {func(s *EndpointSpec) { s.Holder = "" }, "spec.holder: Required"},
 		"no address":          {func(s *EndpointSpec) { s.Addresses = nil }, "spec.addresses: Required"},
 		"two of a family":     {func(s *EndpointSpec) { s.Addresses[1] = "10.0.1.6" }, "spec.addresses[1]"},
 		"no address in there": {func(s *EndpointSpec) { s.Addresses[0] = "x" }, "spec.addresses[0]"},
@@ -119,11 +120,13 @@ func TestEndpoint(t *testing.T) {
 		change func(*EndpointSpec)
 		want   string
 	}{
-		"it moves":        {func(s *EndpointSpec) { s.Place = &Place{Host: "c.h2", Attachment: "b"} }, ""},
-		"another VPC":     {func(s *EndpointSpec) { s.VPC = "w" }, "immutable"},
-		"another subnet":  {func(s *EndpointSpec) { s.Subnet = "w" }, "immutable"},
-		"another number":  {func(s *EndpointSpec) { s.Number++ }, "immutable"},
-		"another address": {func(s *EndpointSpec) { s.Addresses[0] = "10.0.1.9" }, "immutable"},
+		"it moves":          {func(s *EndpointSpec) { s.Place = &Place{Host: "c.h2", Attachment: "b"} }, ""},
+		"nobody's any more": {func(s *EndpointSpec) { s.Holder = "" }, "spec.holder: Required"},
+		"it passes on":      {func(s *EndpointSpec) { s.Holder = "n.eth0"; s.Place = &Place{Host: "c.h2", Attachment: "b"} }, ""},
+		"another VPC":       {func(s *EndpointSpec) { s.VPC = "w" }, "immutable"},
+		"another subnet":    {func(s *EndpointSpec) { s.Subnet = "w" }, "immutable"},
+		"another number":    {func(s *EndpointSpec) { s.Number++ }, "immutable"},
+		"another address":   {func(s *EndpointSpec) { s.Addresses[0] = "10.0.1.9" }, "immutable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := good.DeepCopy()
@@ -131,6 +134,12 @@ func TestEndpoint(t *testing.T) {
 			wants(t, e.ValidateUpdate(context.Background(), good), c.want)
 		})
 	}
+	// It passes on only from nowhere: the place of the holder before goes first.
+	placed := good.DeepCopy()
+	placed.Spec.Place = &Place{Host: "c.h", Attachment: "a"}
+	next := good.DeepCopy()
+	next.Spec.Holder = "n.eth0"
+	wants(t, next.ValidateUpdate(context.Background(), placed), "spec.holder")
 	if got := good.SelectableFields().Get("spec.vpc"); got != "v" {
 		t.Errorf("spec.vpc = %q", got)
 	}
@@ -158,6 +167,12 @@ func TestTunnelHost(t *testing.T) {
 	// A host that is dropped for two is not taken back in by halves.
 	wants(t, host("192.0.2.1", "b").ValidateUpdate(ctx, host("192.0.2.1", "a", "b")), "spec.droppedFor")
 	wants(t, host("192.0.2.1", "c").ValidateUpdate(ctx, host("192.0.2.1", "a")), "spec.droppedFor")
+	// The address belongs to what the others drop, so it changes only while the host takes part,
+	// or in the write that takes it back in.
+	wants(t, host("192.0.2.2").ValidateUpdate(ctx, host("192.0.2.1")), "")
+	wants(t, host("192.0.2.2").ValidateUpdate(ctx, host("192.0.2.1", "a")), "")
+	wants(t, host("192.0.2.2", "a").ValidateUpdate(ctx, host("192.0.2.1", "a")), "spec.address")
+	wants(t, host("192.0.2.2", "a").ValidateUpdate(ctx, host("192.0.2.1")), "spec.address")
 }
 
 func TestHostState(t *testing.T) {
@@ -172,11 +187,12 @@ func TestHostState(t *testing.T) {
 		change func(*HostState)
 		want   string
 	}{
-		"a VPC twice":          {func(h *HostState) { h.Spec.VPCs[1] = "v" }, "spec.vpcs[1]: Duplicate"},
-		"an order for nothing": {func(h *HostState) { h.Spec.Close[0] = "" }, "spec.close[0]: Required"},
-		"no address":           {func(h *HostState) { h.Status.TunnelAddress = "x" }, "status.tunnelAddress"},
-		"no history":           {func(h *HostState) { h.Status.Applied.History = "" }, "status.applied.history: Required"},
-		"no version":           {func(h *HostState) { h.Status.Applied.ResourceVersion = "new" }, "status.applied.resourceVersion"},
+		"a VPC twice":            {func(h *HostState) { h.Spec.VPCs[1] = "v" }, "spec.vpcs[1]: Duplicate"},
+		"no version to catch up": {func(h *HostState) { h.Spec.CatchUp = &Version{History: "x", ResourceVersion: "new"} }, "spec.catchUp.resourceVersion"},
+		"an order for nothing":   {func(h *HostState) { h.Spec.Close[0] = "" }, "spec.close[0]: Required"},
+		"no address":             {func(h *HostState) { h.Status.TunnelAddress = "x" }, "status.tunnelAddress"},
+		"no history":             {func(h *HostState) { h.Status.Applied.History = "" }, "status.applied.history: Required"},
+		"no version":             {func(h *HostState) { h.Status.Applied.ResourceVersion = "new" }, "status.applied.resourceVersion"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := said.DeepCopy()

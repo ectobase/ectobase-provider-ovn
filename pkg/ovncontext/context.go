@@ -21,32 +21,34 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 )
 
-// Numbered is a VPC or a Subnet, with its number in the tunnels.
+// Numbered is a VPC, a Subnet or a NetworkInterface, with its number in the tunnels.
 type Numbered struct {
 	UID    types.UID `json:"uid"`
 	Number int32     `json:"number"`
 }
 
-// Context is the network of an interface. Its MAC follows from the numbers (dataplane.MAC).
+// Context is the network of an interface of a VM. Its MAC follows from the numbers (dataplane.MAC).
 type Context struct {
 	VPC    Numbered `json:"vpc"`
 	Subnet Numbered `json:"subnet"`
-	// Number is that of the interface in the subnet.
-	Number int32 `json:"number"`
+	// Interface is the NetworkInterface, with its number in the subnet.
+	Interface Numbered `json:"interface"`
 	// Addresses are its addresses, at most one of each family.
 	Addresses []string `json:"addresses"`
 }
 
 func (c Context) validate() error {
 	var errs field.ErrorList
-	for name, n := range map[string]Numbered{"vpc": c.VPC, "subnet": c.Subnet} {
+	check := func(name string, n Numbered, number func(int32, *field.Path) field.ErrorList) {
 		p := field.NewPath(name)
 		if n.UID == "" {
 			errs = append(errs, field.Required(p.Child("uid"), ""))
 		}
-		errs = append(errs, dataplane.ValidateNumber(n.Number, p.Child("number"))...)
+		errs = append(errs, number(n.Number, p.Child("number"))...)
 	}
-	errs = append(errs, dataplane.ValidatePort(c.Number, field.NewPath("number"))...)
+	check("vpc", c.VPC, dataplane.ValidateNumber)
+	check("subnet", c.Subnet, dataplane.ValidateNumber)
+	check("interface", c.Interface, dataplane.ValidatePort)
 	errs = append(errs, dataplane.ValidateAddresses(c.Addresses, field.NewPath("addresses"))...)
 	return errs.ToAggregate()
 }
