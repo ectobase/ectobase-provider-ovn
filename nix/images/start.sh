@@ -29,6 +29,11 @@ database() {
 }
 
 case ${1:?what to start} in
+--help)
+  sed -n "s/^#   //p" "$0"
+  ovs-vswitchd --version
+  if command -v ovn-controller; then ovn-controller --version; fi
+  ;;
 openvswitch-db)
   database /var/lib/openvswitch/conf.db "$OVS_SCHEMA"
   # shellcheck disable=SC2086 # one word each

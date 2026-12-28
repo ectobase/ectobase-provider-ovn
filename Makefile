@@ -69,6 +69,22 @@ dev-sh: ## A shell in the VM of make dev, or CMD='on h1 ovn-nbctl show'
 dev-stop: ## End the VM of make dev. Nothing of it is left
 	@nix/lab/dev.sh stop
 
+# The images (flake outputs image-<name>): ghcr.io/ectobase/<name>:<revision>.
+IMAGES := ectobase-ovn-apiserver ectobase-ovn-controller ectobase-ovn-node ectobase-ovn-openvswitch ectobase-ovn-ovn
+
+.PHONY: images
+images: ## Build every image with Nix and load it into Docker
+	@set -e; for i in $(IMAGES); do docker load -i "$$(nix build --no-link --print-out-paths .#image-$$i)"; done
+
+.PHONY: test-images
+test-images: images ## Run each image with --help. Nothing of them gets into the kernel
+	@set -e; for i in $(IMAGES); do \
+		ref="ghcr.io/ectobase/$$i:$$(nix eval --raw .#image-$$i.imageTag)"; \
+		out="$$(docker run --rm "$$ref" --help 2>&1)" || { echo "$$ref --help failed: $$out"; exit 1; }; \
+		test -n "$$out" || { echo "$$ref --help printed nothing"; exit 1; }; \
+		echo "ok $$ref"; \
+	done
+
 CHART := deploy/helm/ectobase-provider-ovn
 
 .PHONY: test-chart
