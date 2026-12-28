@@ -33,6 +33,13 @@ Measured on one host, with IPv4, IPv6 and 20 security groups:
 The other hosts existed only as entries in its database. At 5,000 VMs, another host that is dropped took 1 to 3 seconds, and one
 that is taken in 3 to 8 seconds.
 
+## One VM can disturb the others on its host { #flood }
+
+**A VM that sends very many packets to ever new addresses keeps other VMs on its host from opening connections**, also those in other
+VPCs. Connections that are already open go on. Each new address costs the host some work, and all VMs share that. In the
+experiment, one VM sent about 300,000 packets a second, and 1 of 5 new connections of another VPC worked. With 4,500 packets a second,
+all of them did. That was in a VM with 4 cores, so a real host will have other numbers. There is no limit against it yet.
+
 ## Inside a subnet { #subnet }
 
 **VMs in one subnet trust each other's IPv6 router and neighbour messages.** A VM can say that it is the router, or that another VM's
