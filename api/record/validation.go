@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,6 +46,9 @@ func ClaimName(scope, value string) string {
 	return scope + "." + value
 }
 
+// ClaimObject is Claim.spec.object.
+func ClaimObject(kind, namespace, name string) string { return kind + "/" + namespace + "/" + name }
+
 // SelectableFields lets the provider list the claims of a scope.
 func (o *Claim) SelectableFields() fields.Set { return fields.Set{"spec.scope": o.Spec.Scope} }
 
@@ -56,6 +60,9 @@ func (o *Claim) Validate(context.Context) field.ErrorList {
 	}
 	if o.Spec.Owner == "" {
 		errs = append(errs, field.Required(specPath.Child("owner"), ""))
+	}
+	if parts := strings.Split(o.Spec.Object, "/"); len(parts) != 3 || slices.Contains(parts, "") {
+		errs = append(errs, field.Invalid(specPath.Child("object"), o.Spec.Object, "must be <kind>/<namespace>/<name>"))
 	}
 	p := specPath.Child("value")
 	number := func(check func(int32, *field.Path) field.ErrorList) {

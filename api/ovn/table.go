@@ -44,7 +44,7 @@ func table(obj runtime.Object, m *metav1.ObjectMeta, conditions []metav1.Conditi
 	return t, nil
 }
 
-const usedBy = "Who has it. Nobody else gets it, and it cannot be deleted."
+const usedBy = "Who has it. Nobody else gets it, and it stays so long if it is deleted."
 
 // ConvertToTable is what kubectl get shows.
 func (o *VPC) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {

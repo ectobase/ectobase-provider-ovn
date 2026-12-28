@@ -24,6 +24,11 @@ const (
 // before was ephemeral.
 const AnnotationMadeAgain = "ovn.ectobase.dev/made-again"
 
+// Finalizer is on each VPC, Subnet, NetworkInterface and IPAddress from the start. One that is
+// deleted stays until nobody uses it, and its condition Ready says who does. So none is ever
+// missing below a running VM, but after a restore.
+const Finalizer = "ovn.ectobase.dev/in-use"
+
 // KindMachine is the kind of the user of a NetworkInterface.
 const KindMachine = "Machine"
 
@@ -40,7 +45,8 @@ type VPCStatus struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // VPC is a network of its own. The VMs in its subnets reach each other, and nobody else.
-// Another VPC may have the same addresses. It cannot be deleted while it has a Subnet.
+// Another VPC may have the same addresses. One that is deleted
+// goes once it has no Subnet.
 type VPC struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -89,8 +95,8 @@ type SubnetStatus struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // Subnet is a range of addresses in a VPC. A NetworkInterface in it gets an address of each
-// family that the subnet has. The ranges of a VPC's subnets do not overlap. It cannot be
-// deleted while it has a NetworkInterface or an IPAddress other than the gateway's.
+// family that the subnet has. The ranges of a VPC's subnets do not overlap. One that is
+// deleted goes once it has no NetworkInterface, and no IPAddress but the gateway's.
 type Subnet struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -158,7 +164,7 @@ type IPAddressStatus struct {
 
 // IPAddress is one address of a Subnet that is in use or reserved. Everything that has an
 // address has one. Make one yourself to choose an address, or to keep it when its user goes:
-// a NetworkInterface then names it. It cannot be deleted while somebody uses it.
+// a NetworkInterface then names it. One that is deleted goes once nobody uses it.
 type IPAddress struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -222,8 +228,8 @@ type NetworkInterfaceStatus struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // NetworkInterface is an interface in a Subnet, for one VM at a time. A Machine names it in
-// attachment.ref. It keeps its addresses and its MAC when the VM goes, for the next one. It
-// cannot be deleted while a VM uses it.
+// attachment.ref. It keeps its addresses and its MAC when the VM goes, for the next one. One
+// that is deleted goes once no VM uses it.
 type NetworkInterface struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta

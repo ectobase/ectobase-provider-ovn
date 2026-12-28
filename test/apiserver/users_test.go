@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,6 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
@@ -134,35 +134,29 @@ func TestUserThroughCentral(t *testing.T) {
 	overlaps := object[v1alpha1.Subnet]("other")
 	overlaps.Spec = v1alpha1.SubnetSpec{VPCRef: v1alpha1.LocalReference{Name: "shop"}, IPv4: "10.0.0.0/16"}
 	refused(t, "a range that is taken", alice.Create(ctx, overlaps), "overlaps with 10.0.1.0/24 of the Subnet web")
-	refused(t, "a VPC with a subnet", alice.Delete(ctx, object[v1alpha1.VPC]("shop")), "the Subnet web is in it")
-	refused(t, "a subnet with an interface", alice.Delete(ctx, object[v1alpha1.Subnet]("web")), "the NetworkInterface web-1 is in it")
-	refused(t, "an interface in use", alice.Delete(ctx, nic), "the Machine vm-1 uses it")
-	refused(t, "an address in use", alice.Delete(ctx, address), "the NetworkInterface web-1 uses it")
-	refused(t, "the same for the controller", controller.Delete(ctx, nic), "the Machine vm-1 uses it")
 
-	// The VM goes, and then a namespace that is deleted gets empty in some rounds, in any order.
-	nic.Status.UsedBy, address.Status.UsedBy = nil, nil
-	if err := controller.Status().Update(ctx, nic); err != nil {
-		t.Fatal(err)
-	}
-	if err := controller.Status().Update(ctx, address); err != nil {
-		t.Fatal(err)
-	}
-	lists := []client.ObjectList{&v1alpha1.VPCList{}, &v1alpha1.SubnetList{}, &v1alpha1.IPAddressList{}, &v1alpha1.NetworkInterfaceList{}}
-	of := []client.Object{&v1alpha1.VPC{}, &v1alpha1.Subnet{}, &v1alpha1.IPAddress{}, &v1alpha1.NetworkInterface{}}
-	left := -1
-	for round := 0; round < len(of) && left != 0; round++ {
-		left = 0
-		for i := range of {
-			_ = alice.DeleteAllOf(ctx, of[i], client.InNamespace("shop")) // refused while something is in it
-			if err := alice.List(ctx, lists[i], client.InNamespace("shop")); err != nil {
-				t.Fatal(err)
-			}
-			left += meta.LenList(lists[i])
+	// Whoever deletes what is in use is not refused: it stays until the controller lets it go, as in
+	// a namespace that is deleted.
+	all := []client.Object{object[v1alpha1.VPC]("shop"), object[v1alpha1.Subnet]("web"), address, nic}
+	for _, o := range all {
+		if err := alice.Delete(ctx, o); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if left != 0 {
-		t.Errorf("%d objects are left in the namespace", left)
+	for _, o := range all {
+		if err := controller.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+			t.Fatal(err)
+		}
+		if o.GetDeletionTimestamp() == nil || !slices.Equal(o.GetFinalizers(), []string{v1alpha1.Finalizer}) {
+			t.Errorf("%T %s: %v", o, o.GetName(), o.GetFinalizers())
+		}
+		o.SetFinalizers(nil)
+		if err := controller.Update(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		if err := controller.Get(ctx, client.ObjectKeyFromObject(o), o); !apierrors.IsNotFound(err) {
+			t.Errorf("%T %s is still there: %v", o, o.GetName(), err)
+		}
 	}
 }
 

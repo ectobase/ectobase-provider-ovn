@@ -63,8 +63,6 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		if o, ok := a.GetObject().(*dataplane.TunnelHost); ok && o.Spec.Address != a.GetOldObject().(*dataplane.TunnelHost).Spec.Address {
 			return c.dropped(ctx, a, o)
 		}
-	case admission.Delete:
-		return c.unused(ctx, a)
 	}
 	return nil
 }
@@ -96,49 +94,6 @@ func (c *Checks) dropped(ctx context.Context, a admission.Attributes, h *datapla
 	for _, o := range all.(*dataplane.TunnelHostList).Items {
 		if o.Name != h.Name && o.Spec.Address == h.Spec.Address && len(o.Spec.DroppedFor) > 0 {
 			return admission.NewForbidden(a, fmt.Errorf("%s is the address of %s, which is dropped", h.Spec.Address, o.Name))
-		}
-	}
-	return nil
-}
-
-// unused refuses to delete what somebody needs. Whether an address or an interface is in use
-// is in the object itself, and the store checks that it did not change meanwhile.
-func (c *Checks) unused(ctx context.Context, a admission.Attributes) error {
-	refuse := func(format string, args ...any) error { return admission.NewForbidden(a, fmt.Errorf(format, args...)) }
-	switch o := a.GetOldObject().(type) {
-	case *ovn.NetworkInterface:
-		if u := o.Status.UsedBy; u != nil {
-			return refuse("the %s %s uses it", u.Kind, u.Name)
-		}
-	case *ovn.IPAddress:
-		if u := o.Status.UsedBy; u != nil {
-			return refuse("the %s %s uses it", u.Kind, u.Name)
-		}
-	case *ovn.VPC:
-		all, err := c.List(ctx, "subnets", fields.OneTermEqualSelector("spec.vpcRef.name", o.Name))
-		if err != nil {
-			return err
-		}
-		if l := all.(*ovn.SubnetList).Items; len(l) > 0 {
-			return refuse("the Subnet %s is in it", l[0].Name)
-		}
-	case *ovn.Subnet:
-		in := fields.OneTermEqualSelector("spec.subnetRef.name", o.Name)
-		all, err := c.List(ctx, "networkinterfaces", in)
-		if err != nil {
-			return err
-		}
-		if l := all.(*ovn.NetworkInterfaceList).Items; len(l) > 0 {
-			return refuse("the NetworkInterface %s is in it", l[0].Name)
-		}
-		if all, err = c.List(ctx, "ipaddresses", in); err != nil {
-			return err
-		}
-		for _, i := range all.(*ovn.IPAddressList).Items {
-			// That of the gateway goes with the subnet.
-			if u := i.Status.UsedBy; u == nil || u.Kind != ovn.KindSubnet {
-				return refuse("the IPAddress %s is of it", i.Name)
-			}
 		}
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -142,11 +143,19 @@ func keepsID(now, was types.UID) field.ErrorList {
 	return apivalidation.ValidateImmutableField(now, was, statusPath.Child("id"))
 }
 
-// PrepareForCreate drops a status: only the provider writes one.
-func (o *VPC) PrepareForCreate(context.Context) { o.Status = VPCStatus{} }
+// PrepareForCreate drops a status: only the provider writes one. The object stays until nobody
+// uses it.
+func (o *VPC) PrepareForCreate(context.Context) { o.Status = VPCStatus{}; inUse(o) }
+
+// inUse adds the finalizer.
+func inUse(o metav1.Object) {
+	if f := o.GetFinalizers(); !slices.Contains(f, Finalizer) {
+		o.SetFinalizers(append(f, Finalizer))
+	}
+}
 
 // PrepareForCreate drops a status: only the provider writes one.
-func (o *Subnet) PrepareForCreate(context.Context) { o.Status = SubnetStatus{} }
+func (o *Subnet) PrepareForCreate(context.Context) { o.Status = SubnetStatus{}; inUse(o) }
 
 // SelectableFields lets the provider list the subnets of a VPC.
 func (o *Subnet) SelectableFields() fields.Set {
@@ -168,6 +177,7 @@ func (o *Subnet) ValidateUpdate(_ context.Context, old runtime.Object) field.Err
 // PrepareForCreate drops a status, and takes the family from the address.
 func (o *IPAddress) PrepareForCreate(context.Context) {
 	o.Status = IPAddressStatus{}
+	inUse(o)
 	if o.Spec.Family == "" {
 		if _, family, err := ParseAddress(o.Spec.Address); err == nil {
 			o.Spec.Family = family
@@ -228,7 +238,10 @@ func (o *IPAddress) ValidateUpdate(_ context.Context, old runtime.Object) field.
 }
 
 // PrepareForCreate drops a status: only the provider writes one.
-func (o *NetworkInterface) PrepareForCreate(context.Context) { o.Status = NetworkInterfaceStatus{} }
+func (o *NetworkInterface) PrepareForCreate(context.Context) {
+	o.Status = NetworkInterfaceStatus{}
+	inUse(o)
+}
 
 // SelectableFields lets the provider list the interfaces of a subnet.
 func (o *NetworkInterface) SelectableFields() fields.Set {

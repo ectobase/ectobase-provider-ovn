@@ -72,7 +72,7 @@ func TestInterfaceRecordUpdate(t *testing.T) {
 }
 
 func claim(scope, value, owner string) *Claim {
-	c := &Claim{Spec: ClaimSpec{Scope: scope, Value: value, Owner: owner}}
+	c := &Claim{Spec: ClaimSpec{Scope: scope, Value: value, Owner: owner, Object: "Subnet/shop/web"}}
 	c.Name = ClaimName(scope, value)
 	return c
 }

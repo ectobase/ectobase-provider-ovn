@@ -85,6 +85,9 @@ type ClaimSpec struct {
 	Value string `json:"value"`
 	// Owner is who has it: the UID of a VPC, Subnet, NetworkInterface or IPAddress.
 	Owner string `json:"owner"`
+	// Object is where the owner is: <kind>/<namespace>/<name> (ClaimObject). If there is none
+	// there with that UID or status.id, it is gone for good.
+	Object string `json:"object"`
 	// FreedAt is the version from which on the owner has it no more. The claim goes once
 	// every host with contact applied that version. Until then nobody else gets the value.
 	// +optional
@@ -123,6 +126,16 @@ type HistorySpec struct {
 	// until the cells said which VMs run.
 	// +optional
 	Served bool `json:"served,omitempty"`
+	// WaitsFor are the cells that did not yet say, after a restore, which VMs run there. Nothing
+	// is served before each of them did, or is in GoneCells.
+	// +optional
+	// +listType=set
+	WaitsFor []string `json:"waitsFor,omitempty"`
+	// GoneCells are cells that an operator says are gone, so that nobody waits for them. A VM
+	// there has no network until its cell is back and asks for it again.
+	// +optional
+	// +listType=set
+	GoneCells []string `json:"goneCells,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

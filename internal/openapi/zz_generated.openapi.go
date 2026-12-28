@@ -935,7 +935,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref common.Referenc
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface then names it. It cannot be deleted while somebody uses it.",
+				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface then names it. One that is deleted goes once nobody uses it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1191,7 +1191,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref common.R
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "NetworkInterface is an interface in a Subnet, for one VM at a time. A Machine names it in attachment.ref. It keeps its addresses and its MAC when the VM goes, for the next one. It cannot be deleted while a VM uses it.",
+				Description: "NetworkInterface is an interface in a Subnet, for one VM at a time. A Machine names it in attachment.ref. It keeps its addresses and its MAC when the VM goes, for the next one. One that is deleted goes once no VM uses it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1404,7 +1404,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_Subnet(ref common.ReferenceCa
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Subnet is a range of addresses in a VPC. A NetworkInterface in it gets an address of each family that the subnet has. The ranges of a VPC's subnets do not overlap. It cannot be deleted while it has a NetworkInterface or an IPAddress other than the gateway's.",
+				Description: "Subnet is a range of addresses in a VPC. A NetworkInterface in it gets an address of each family that the subnet has. The ranges of a VPC's subnets do not overlap. One that is deleted goes once it has no NetworkInterface, and no IPAddress but the gateway's.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1580,7 +1580,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPC(ref common.ReferenceCallb
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VPC is a network of its own. The VMs in its subnets reach each other, and nobody else. Another VPC may have the same addresses. It cannot be deleted while it has a Subnet.",
+				Description: "VPC is a network of its own. The VMs in its subnets reach each other, and nobody else. Another VPC may have the same addresses. One that is deleted goes once it has no Subnet.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1829,6 +1829,14 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref common.Refer
 							Format:      "",
 						},
 					},
+					"object": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Object is where the owner is: <kind>/<namespace>/<name> (ClaimObject). If there is none there with that UID or status.id, it is gone for good.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 					"freedAt": {
 						SchemaProps: spec.SchemaProps{
 							Description: "FreedAt is the version from which on the owner has it no more. The claim goes once every host with contact applied that version. Until then nobody else gets the value.",
@@ -1836,7 +1844,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref common.Refer
 						},
 					},
 				},
-				Required: []string{"scope", "value", "owner"},
+				Required: []string{"scope", "value", "owner", "object"},
 			},
 		},
 		Dependencies: []string{
@@ -2091,6 +2099,44 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_HistorySpec(ref common.Ref
 							Description: "Served: the hosts get the state, and calls are answered. After a restore it is false until the cells said which VMs run.",
 							Type:        []string{"boolean"},
 							Format:      "",
+						},
+					},
+					"waitsFor": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "WaitsFor are the cells that did not yet say, after a restore, which VMs run there. Nothing is served before each of them did, or is in GoneCells.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"goneCells": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "GoneCells are cells that an operator says are gone, so that nobody waits for them. A VM there has no network until its cell is back and asks for it again.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 				},

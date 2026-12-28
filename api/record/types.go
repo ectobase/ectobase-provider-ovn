@@ -81,6 +81,9 @@ type ClaimSpec struct {
 	Value string
 	// Owner is who has it: the UID of a VPC, Subnet, NetworkInterface or IPAddress.
 	Owner string
+	// Object is where the owner is: <kind>/<namespace>/<name> (ClaimObject). If there is none
+	// there with that UID or status.id, it is gone for good.
+	Object string
 	// FreedAt is the version from which on the owner has it no more. The claim goes once
 	// every host with contact applied that version. Until then nobody else gets the value.
 	FreedAt *dataplane.Version
@@ -117,6 +120,12 @@ type HistorySpec struct {
 	// Served: the hosts get the state, and calls are answered. After a restore it is false
 	// until the cells said which VMs run.
 	Served bool
+	// WaitsFor are the cells that did not yet say, after a restore, which VMs run there. Nothing
+	// is served before each of them did, or is in GoneCells.
+	WaitsFor []string
+	// GoneCells are cells that an operator says are gone, so that nobody waits for them. A VM
+	// there has no network until its cell is back and asks for it again.
+	GoneCells []string
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
