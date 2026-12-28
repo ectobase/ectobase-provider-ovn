@@ -82,6 +82,7 @@ func Main(m *testing.M) int {
 
 	cfg := embed.NewConfig()
 	cfg.Dir, cfg.UnsafeNoFsync, cfg.LogLevel = dir+"/etcd", true, "fatal"
+	cfg.WatchProgressNotifyInterval = 5 * time.Second // as where it is installed
 	Etcd = "http://" + freePort()
 	peer := "http://" + freePort()
 	for to, from := range map[*[]url.URL]string{&cfg.ListenClientUrls: Etcd, &cfg.AdvertiseClientUrls: Etcd, &cfg.ListenPeerUrls: peer, &cfg.AdvertisePeerUrls: peer} {
