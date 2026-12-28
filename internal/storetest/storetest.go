@@ -22,6 +22,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"go.etcd.io/etcd/server/v3/embed"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +47,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/record"
 	recordinstall "github.com/ectobase/ectobase-provider-ovn/api/record/install"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/internal/apiserver/registry"
 	"github.com/ectobase/ectobase-provider-ovn/internal/openapi"
 )
 
@@ -59,8 +61,10 @@ var (
 
 // Main runs the tests of a package with the server: the TestMain of the package calls it.
 func Main(m *testing.M) int {
+	if err := registry.AddLeases(Scheme); err != nil {
+		panic(err)
+	}
 	ovninstall.Install(Scheme)
-
 	dataplaneinstall.Install(Scheme)
 	recordinstall.Install(Scheme)
 	metav1.AddToGroupVersion(Scheme, schema.GroupVersion{Version: "v1"})
@@ -117,6 +121,8 @@ func Main(m *testing.M) int {
 			With(apiserver.Resource(&record.Claim{}, recordv1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&record.History{}, recordv1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&record.ClientCA{}, recordv1alpha1.SchemeGroupVersion)).
+			WithAPIGroupFn(registry.Leases).
+			WithGroupVersions(coordinationv1.SchemeGroupVersion).
 			WithStandalone(apiserver.Standalone{
 				Authentication: func(c *genericapiserver.RecommendedConfig) (authenticator.Request, error) {
 					loopback <- rest.CopyConfig(c.LoopbackClientConfig)
