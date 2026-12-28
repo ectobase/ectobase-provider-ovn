@@ -1,6 +1,15 @@
 # Contributing
 
-Questions, ideas and bug reports are welcome. The code is only beginning, so please open an issue before you write a pull request. What is planned is in [ectobase#9](https://github.com/ectobase/ectobase/issues/9).
+Questions, ideas and bug reports are welcome. The code is only beginning, so please open an issue before you write a pull request. What is planned is in [Status and order](https://ovn.ectobase.dev/status/).
+
+You need Linux on x86-64 and [Nix](https://nixos.org/download/) with flakes. The development shell has every tool:
+
+```sh
+nix develop
+make build lint test
+make ci                  # lists what CI runs
+make ci GROUP=unit       # runs one group of it
+```
 
 This provider follows the rules of [ectobase](https://ectobase.dev/contribute/). In short:
 

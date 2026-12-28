@@ -8,6 +8,8 @@ full VPCs.
 **There is nothing to install yet.** The design is decided, and its open questions were tried out with OVN. The code
 begins now.
 
+**Documentation: [ovn.ectobase.dev](https://ovn.ectobase.dev)** has the plan, its limits and what comes first.
+
 ## What it will do
 
 - VPCs with subnets, routing between them, and addresses that may overlap between VPCs
@@ -28,6 +30,16 @@ begins now.
 
 For a small provider that runs today, see [ectobase-provider-evpn](https://github.com/ectobase/ectobase-provider-evpn).
 ectobase is a prototype. Nobody runs it in production yet.
+
+## Build it
+
+[Nix](https://nixos.org/download/) brings every tool:
+
+```sh
+nix develop
+make build lint test
+nix run .#docs-serve   # the documentation, while you edit it
+```
 
 ## License
 

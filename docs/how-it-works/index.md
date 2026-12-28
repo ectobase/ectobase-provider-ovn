@@ -1,0 +1,97 @@
+---
+title: "How it will work"
+description: "An OVN on every host, one control plane above them, and how a VM is cut off"
+---
+
+# How it will work
+
+!!! note "This is the design"
+
+    None of it is built yet. Where a page says that something was tried, it was tried with OVN alone, in VMs on one laptop.
+    [Status and order](../status.md) says what comes when.
+
+**Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of
+each other. What joins them is the control plane of this provider.
+
+```mermaid
+flowchart TB
+  u["user"]:::neutral --> k["central's API"]:::central
+  subgraph central
+    k --> api["API server<br/>of the provider"]:::central
+    api --- e[("its own etcd")]:::central
+    ctl["controller"]:::central --> api
+  end
+  c["cells: which VM<br/>is on which host"]:::cell --> ctl
+  subgraph host
+    ag["agent"]:::cell --> nb["OVN and<br/>Open vSwitch"]:::cell
+    nb --- vm["VMs"]:::host
+  end
+  api -- "the state of its VPCs" --> ag
+  classDef central fill:#FFE4D0,stroke:#D95F0E,color:#042D31
+  classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
+  classDef host fill:#DCE9F5,stroke:#3F6E9A,color:#042D31
+  classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
+```
+
+| Part | It will do |
+|---|---|
+| API server | serve the VPCs, subnets and rules to users through central's API, and the state of the network to the hosts directly |
+| controller | give out addresses, and record where each VM is |
+| agent | watch the state of the VPCs of its host, and write it into the local OVN |
+
+A host reads only what concerns it: the VPCs that it has a VM in, their peers, and the list of all hosts. It knows every VM of these
+VPCs, so it asks nobody for each packet.
+
+What never changes for a VM, such as its addresses, comes with its attachment, through ectobase. Everything else is watched. So a
+changed rule is one small change, and not one for each VM.
+
+## When something is away { #away }
+
+| Away | Goes on | Waits |
+|---|---|---|
+| central's API | all traffic, and the starts and moves that a cell does alone | changes by users |
+| the whole provider | running traffic | new VMs, moves, cutting off, changed rules, the failover of a gateway |
+| the agent on a host | the traffic of the host | changes on this host |
+| a host | – | its VMs, until they have been cut off and start elsewhere |
+
+Restarts of all of OVN on a host were tried with 5,000 known VMs, and no connection was lost. For that, Open vSwitch has to be held for
+about 2 seconds, until its flows are back. New connections wait for up to 3 seconds. An update from one version to another was not tried.
+
+## Cutting off a VM { #cut-off }
+
+Before a VM starts again on another host, its old run must have no way into the network any more. ectobase calls that a
+[Fence](https://ectobase.dev/how-it-works/failure/). It is planned in two steps:
+
+```mermaid
+flowchart TB
+  f["the old run has to go"]:::central --> q{"does its host<br/>confirm in time?"}:::neutral
+  q -- "yes" --> a["the host has closed<br/>the port of this VM"]:::cell
+  q -- "no" --> b["all other hosts<br/>drop the whole host"]:::cell
+  a --> d["cut off"]:::central
+  b --> d
+  classDef central fill:#FFE4D0,stroke:#D95F0E,color:#042D31
+  classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
+  classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
+```
+
+1. **Its own host closes the port.** Only this VM is hit. In the experiment it was silent 4 milliseconds after its tap went down, with all its
+   open connections.
+2. **If the host does not confirm, all others drop it.** They take it out of their list of hosts, so nobody sends to it, and what
+   comes from it is thrown away. This hits every VM on that host. Of some 5,000 packets that a dropped host still sent, none
+   reached a VM.
+
+A host that is back first closes what it has to close. Then the others take it in again.
+
+OVN reports a change as done while the kernel still has old flows: up to 1,600 packets came after that report. So the agent will also
+wait until Open vSwitch has gone through these.
+
+## In and out { #gateways }
+
+Everything that leaves or enters a VPC will go through a few **gateway hosts**: NAT, public addresses, and load balancers for the
+outside. The other hosts need no connection to the outside network. Load balancers inside a VPC need no gateway: each host spreads the
+traffic of its own VMs.
+
+## Read on
+
+- [Limits](limits.md): what it will not do, how large it can get, and what a live move ends.
+- [Status and order](../status.md): what there is today, and what comes first.

@@ -1,0 +1,58 @@
+---
+title: "Limits"
+description: "What the first release will not have, how large it can get, and which connections end when a VM moves"
+---
+
+# Limits
+
+These are the limits of the design. They come from decisions, and from experiments with OVN 26.09 and Open vSwitch 4.0 in VMs on one
+laptop. **Nothing was measured with real hosts, or with the provider itself**, as it does not exist yet.
+
+## What the first release will not have
+
+- **No broadcast**, also not later. ARP, IPv6 neighbours, DHCP and router advertisements are answered on the VM's own host, and all
+  else is dropped.
+- **No multicast, private service connect or peering.** They [follow](../status.md#order).
+- **No NAT from IPv6 to IPv4** (NAT64), no VPN and no flow logs.
+- **No encryption between the hosts.** It is a [question of its own](https://github.com/ectobase/ectobase/issues/7) for all
+  providers.
+- **No offloading to network cards.** The design keeps it possible, but it was not tried.
+
+## Size { #size }
+
+What counts is how many VMs one host knows: those of all VPCs that it has a VM in, with the VPCs that these are peered with. **5,000 is
+the planned limit**, with 1,000 hosts.
+
+Measured on one host, with IPv4, IPv6 and 20 security groups:
+
+| VMs that the host knows | Memory for OVN and Open vSwitch | A VM is new, moves or goes | An empty OVN is filled |
+|---|---|---|---|
+| 5,000 | 1.4 GB | 10 to 15 ms | 6 s |
+| 10,000 | 2.6 GB | 20 to 40 ms | 15 s |
+
+The other hosts existed only as entries in its database. At 5,000 VMs, another host that is dropped took 1 to 3 seconds, and one
+that is taken in 3 to 8 seconds.
+
+## What a live move ends { #live-move }
+
+In the experiment, the network was away for less than 0.1 seconds. Most open connections go on, but not all:
+
+| Connection | After a live move |
+|---|---|
+| one through a load balancer inside the VPC | goes on, if all hosts choose the target in the same way. That is planned, and makes a new connection a little slower |
+| one that the VM opened, and in which only the other side sends, such as a download | hangs, unless the port also takes packets from the middle of a TCP connection for some minutes. That is planned. For UDP there is no such way |
+| one through private service connect | ends. A new one works at once |
+| one through NAT or a public address | should go on, as a gateway host translates it, and that does not move. Not tried |
+| any other that a rule allows | goes on |
+
+A host that learns of the move later has a longer gap for what it sends to the VM.
+
+Open connections through a **gateway host** end when that host fails.
+
+## On a host
+
+- **OVN will come in containers of this provider.** The released versions in Ubuntu and Debian are too old: each new VM elsewhere
+  made OVN compute everything again.
+- **The kernel needs Open vSwitch and Geneve.**
+- **It can run next to evpn**, as they use different ports. A cluster network that uses Open vSwitch itself, or Geneve on the same
+  port, needs care.
