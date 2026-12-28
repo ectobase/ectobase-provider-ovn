@@ -27,6 +27,7 @@ func TestLimits(t *testing.T) {
 	}
 	for l, ok := range map[Limits]bool{
 		{}: true, l: true, {MbitsPerVCPU: 5}: false, {KpacketsPerVCPU: 5, KpacketsMax: 4}: false, {MbitsPerVCPU: -1, MbitsMax: 1}: false,
+		{MbitsPerVCPU: 1, MbitsMax: 4_294_967}: true, {MbitsPerVCPU: 1, MbitsMax: 4_294_968}: false,
 	} {
 		if err := l.Check(); (err == nil) != ok {
 			t.Errorf("%+v: %v", l, err)

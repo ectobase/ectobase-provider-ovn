@@ -34,6 +34,7 @@ func (noOVN) Apply(context.Context, ovnlocal.State) (ovnlocal.Mistakes, error) {
 }
 func (noOVN) Filled(context.Context) error                { return nil }
 func (noOVN) Settled(context.Context) error               { return nil }
+func (noOVN) Unlimited(context.Context) (string, error)   { return "", nil }
 func (noOVN) Close(context.Context, string, string) error { return nil }
 func (o noOVN) Ensure(name string, _ int32) error         { o.taps[name] = true; return nil }
 func (o noOVN) Delete(name string) error                  { delete(o.taps, name); return nil }

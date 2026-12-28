@@ -49,6 +49,7 @@ type fakeOVN struct {
 	named  []string        // those of them that one did
 	taps   map[string]bool // whether a VM has it open
 	wrong  ovnlocal.Mistakes
+	free   string // the limits that are missing
 	fails  error
 	hangs  chan struct{} // Apply waits for it
 }
@@ -101,6 +102,12 @@ func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mist
 func (f *fakeOVN) Filled(context.Context) error { return nil }
 
 func (f *fakeOVN) Settled(context.Context) error { return nil }
+
+func (f *fakeOVN) Unlimited(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.free, nil
+}
 
 func (f *fakeOVN) Close(_ context.Context, attachment, _ string) error {
 	f.mu.Lock()
@@ -488,6 +495,13 @@ func TestNodeBrokenVPC(t *testing.T) {
 	a.says("that the one in the broken VPC is closed", says("nw-1"))
 	wrong(ovnlocal.Mistakes{})
 	a.says("nothing more of it", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.Message == "" })
+
+	a.ovn.mu.Lock()
+	a.ovn.free = "a limit is missing"
+	a.ovn.mu.Unlock()
+	a.says("which limit is missing, and that it is ready", func(hs dataplanev1alpha1.HostState) bool {
+		return hs.Status.Ready && hs.Status.Message == "a limit is missing"
+	})
 	if err := a.attach("nw-2", "nw", 1000700); err != nil {
 		t.Errorf("it is right again: %v", err)
 	}

@@ -38,7 +38,15 @@ that is taken in 3 to 8 seconds.
 **A VM that sends very many packets to ever new addresses keeps other VMs on its host from opening connections**, also those in other
 VPCs. Connections that are already open go on. Each new address costs the host some work, and all VMs share that. In the
 experiment, one VM sent about 300,000 packets a second, and 1 of 5 new connections of another VPC worked. With 4,500 packets a second,
-all of them did. That was in a VM with 4 cores, so a real host will have other numbers. There is no limit against it yet.
+all of them did. That was in a VM with 4 cores, so a real host will have other numbers.
+
+`ectobase-ovn-node` can limit what a VM may send, by its number of vCPUs: `--vm-packets-per-vcpu` and `--vm-packets-max` count packets, and
+`--vm-bandwidth-per-vcpu` and `--vm-bandwidth-max` count Mbit/s. **Both are off by default**, until good numbers are measured. Only the limit
+for packets helps against such a flood. It does not stop it: within the limit, a VM may still send every packet to a new address. A limit is
+for each interface, and for what the VM sends, not for what it receives.
+
+If a limit does not come into effect, for example as the kernel has no meters, the VM runs without it, and the message in the
+host's `HostState` says so.
 
 ## Inside a subnet { #subnet }
 

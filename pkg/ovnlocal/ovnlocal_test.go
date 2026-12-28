@@ -4,6 +4,7 @@
 package ovnlocal
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -92,7 +93,7 @@ func TestRows(t *testing.T) {
 		}},
 	} {
 		c.e.Subnet, c.e.Number = "web", 2
-		rows, err := rowsOf("h1", "v", vpc([]subnet{c.s}, map[string]v1alpha1.EndpointSpec{"vm.eth0": c.e}))
+		rows, err := rowsOf("h1", "v", vpc([]subnet{c.s}, map[string]v1alpha1.EndpointSpec{"vm.eth0": c.e}), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +105,7 @@ func TestRows(t *testing.T) {
 		}
 	}
 
-	rows, err := rowsOf("h1", "v", vpc([]subnet{web, {UID: "four", Number: 1_000_002, IPv4: "10.0.2.0/24"}}, nil))
+	rows, err := rowsOf("h1", "v", vpc([]subnet{web, {UID: "four", Number: 1_000_002, IPv4: "10.0.2.0/24"}}, nil), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestRows(t *testing.T) {
 	if ra := rows.routerPorts[routerPortName("four")].Ipv6RaConfigs; ra != nil || rows.dhcp[*dhcpKey("four", "IPv6")] != nil {
 		t.Errorf("a subnet without IPv6 has router advertisements (%v), or DHCPv6", ra)
 	}
-	if _, err := rowsOf("h1", "v", vpc([]subnet{{UID: "bad", IPv4: "10.0.1.0"}}, nil)); err == nil {
+	if _, err := rowsOf("h1", "v", vpc([]subnet{{UID: "bad", IPv4: "10.0.1.0"}}, nil), nil); err == nil {
 		t.Error("a range that is none is taken")
 	}
 }
@@ -126,13 +127,31 @@ func TestRows(t *testing.T) {
 func TestLimit(t *testing.T) {
 	for limit, want := range map[Limit][4]int{
 		{}:                       {},
-		{Mbits: 1000}:            {1_000_000, 800_000, 0, 0},
+		{Mbits: 1000}:            {},
 		{Kpackets: 1}:            {0, 0, 1, 1}, // a burst of 0 would be the default, 16
-		{Mbits: 5, Kpackets: 20}: {5000, 4000, 20, 16},
+		{Mbits: 5, Kpackets: 20}: {0, 0, 20, 16},
 	} {
 		i := &ovsInterface{KbitRate: 1, KbitBurst: 2, KpacketRate: 3, KpacketBurst: 4}
 		if limit.set(i); i.limits() != want {
 			t.Errorf("%+v: %v, not %v", limit, i.limits(), want)
 		}
+	}
+	limits := map[string]Limit{"a": {Mbits: 5}, "b": {Kpackets: 5}, "c": {Mbits: 5}, "d": {Mbits: 10_000}}
+	e := func(host, attachment string) v1alpha1.EndpointSpec {
+		return v1alpha1.EndpointSpec{Subnet: "web", Place: at(host, attachment)}
+	}
+	rows, err := rowsOf("h1", "v", vpc([]subnet{web}, map[string]v1alpha1.EndpointSpec{
+		"five": e("h1", "a"), "packets": e("h1", "b"), "elsewhere": e("h2", "c"), "large": e("h1", "d"), "free": e("h1", "x"),
+	}), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, q := range rows.switches["web"].qos {
+		got = append(got, fmt.Sprint(q.Match, q.Bandwidth))
+	}
+	slices.Sort(got)
+	if want := []string{`inport == "five"map[burst:4000 rate:5000]`, `inport == "large"map[burst:4294967 rate:10000000]`}; !slices.Equal(got, want) {
+		t.Errorf("the rules of OVN are %q, not %q", got, want)
 	}
 }

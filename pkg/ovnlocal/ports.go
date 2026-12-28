@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"github.com/vishvananda/netlink"
@@ -23,18 +26,32 @@ type port struct {
 	limit                     Limit
 }
 
-// Limit is what the VM behind a port may send, bits and packets counted apart. 0 is no limit. The kernel drops
-// what is over it before Open vSwitch sees the packet.
+// Limit is what the VM behind a port may send, bits and packets counted apart. 0 is no limit. What is over it is
+// dropped: packets at the tap, before Open vSwitch sees them, and bits by a rule of OVN. The port itself takes
+// only one of the two. With both, Linux refuses, and Open vSwitch (4.0.1) sets none.
 type Limit struct {
 	Mbits    int // a second
 	Kpackets int // 1000 packets, a second
 }
 
-// set writes the limit into the row of the port. The burst is 80 percent of a second, as Open vSwitch recommends:
-// TCP does not get near the rate with less.
+// MaxLimit is the most for both. Above, the rate in kbit/s does not fit into the 32 bits of a meter.
+const MaxLimit = math.MaxUint32 / 1000
+
+// Both bursts are 80 percent of a second, as Open vSwitch recommends: TCP does not get near the rate with less.
+func burst(rate int) int { return (rate*8 + 9) / 10 }
+
+// set writes the limit for packets into the row of the port.
 func (m Limit) set(i *ovsInterface) {
-	i.KbitRate, i.KpacketRate = m.Mbits*1000, m.Kpackets
-	i.KbitBurst, i.KpacketBurst = i.KbitRate*8/10, (m.Kpackets*8+9)/10
+	i.KbitRate, i.KbitBurst = 0, 0
+	i.KpacketRate, i.KpacketBurst = m.Kpackets, burst(m.Kpackets)
+}
+
+// bandwidth is the rule for what comes from a port of a switch. It has a meter of its own.
+func (m Limit) bandwidth(port string) *qos {
+	rate := m.Mbits * 1000
+	// The kernel counts what a meter gets back after a pause in 32 bits.
+	most := min(burst(rate), MaxLimit)
+	return &qos{Direction: "from-lport", Priority: 100, Match: fmt.Sprintf("inport == %q", port), Bandwidth: map[string]int{"rate": rate, "burst": most}}
 }
 
 func (i *ovsInterface) limits() [4]int {
@@ -295,4 +312,78 @@ func (l *Local) addPort(ctx context.Context, p port) error {
 	}
 	_, err = transact(ctx, l.ovs, t.ops)
 	return err
+}
+
+// Unlimited says what of the limits is not in effect, though the databases have it: ovs-vswitchd only logs when
+// Linux does not take a limit, and OVN leaves one away if Open vSwitch has no meters. Ask it after Settled.
+//
+// OVN connects a port that just opened a moment later, and sets its limit then. So what is new counts only
+// after two seconds.
+func (l *Local) Unlimited(ctx context.Context) (string, error) {
+	l.turn.Lock()
+	defer l.turn.Unlock()
+	if l.want == nil {
+		return "", errors.New("not everything is applied")
+	}
+	for end := time.Now().Add(2 * time.Second); ; {
+		now, err := l.unlimited(ctx)
+		if err != nil || now == "" || now == l.free || time.Now().After(end) {
+			l.free = now
+			return now, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (l *Local) unlimited(ctx context.Context) (string, error) {
+	open, _ := openPorts(l.Host, *l.want)
+	l.taps.Lock()
+	open = slices.DeleteFunc(open, func(p port) bool { return l.closed[p.attachment] })
+	l.taps.Unlock()
+	var free []string
+	rules := 0
+	for _, p := range open {
+		if p.limit.Mbits > 0 {
+			rules++
+		}
+		if p.limit.Kpackets == 0 {
+			continue
+		}
+		link, err := l.Links.LinkByName(p.tap)
+		if errors.As(err, new(netlink.LinkNotFoundError)) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		filters, err := l.Links.FilterList(link, netlink.HANDLE_INGRESS)
+		if err != nil {
+			return "", err
+		}
+		if len(filters) == 0 {
+			free = append(free, p.endpoint)
+		}
+	}
+	var all []string
+	if len(free) > 0 {
+		slices.Sort(free)
+		all = append(all, fmt.Sprintf("Linux took no limit for the packets of %d VM interfaces, such as %s", len(free), free[0]))
+	}
+	if rules > 0 {
+		conn, err := openFlow(ctx, filepath.Join(l.RunDir, openFlowAt))
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = conn.Close() }()
+		if n, err := bandwidthMeters(ctx, conn); err != nil {
+			return "", err
+		} else if n < rules {
+			all = append(all, fmt.Sprintf("%d VM interfaces should have a limit for their bandwidth, and Open vSwitch has %d", rules, n))
+		}
+	}
+	return strings.Join(all, "; "), nil
 }

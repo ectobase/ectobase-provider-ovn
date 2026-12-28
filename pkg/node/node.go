@@ -39,6 +39,7 @@ type Local interface {
 	Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mistakes, error)
 	Filled(ctx context.Context) error
 	Settled(ctx context.Context) error
+	Unlimited(ctx context.Context) (string, error)
 	Close(ctx context.Context, attachment, tap string) error
 }
 
@@ -96,6 +97,9 @@ func (l Limits) Check() error {
 		if k[0] < 0 || k[0] > k[1] && k[0] != 0 {
 			return fmt.Errorf("a limit of %d for each vCPU needs a ceiling of at least that, and it is %d", k[0], k[1])
 		}
+		if k[1] > ovnlocal.MaxLimit {
+			return fmt.Errorf("a ceiling of %d is more than Open vSwitch can count: %d", k[1], ovnlocal.MaxLimit)
+		}
 	}
 	return nil
 }
@@ -152,7 +156,7 @@ type Node struct {
 	applied *v1alpha1.Version
 	// trouble is why the host is not ready.
 	trouble string
-	// flaw is what is wrong with single VPCs. The host is ready all the same.
+	// flaw is what is wrong with single VPCs or VMs. The host is ready all the same.
 	flaw string
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
@@ -433,14 +437,18 @@ func (n *Node) apply(ctx context.Context) error {
 	if err := local.Settled(ctx); err != nil {
 		return err
 	}
+	unlimited, err := local.Unlimited(ctx)
+	if err != nil {
+		return err
+	}
 	n.mu.Lock()
 	// What the provider got wrong with a VPC is that VPC's. It has nothing left that the provider took back
 	// (ovnlocal.Mistakes), so the version counts as applied: else one VPC would keep all others from
 	// getting an address or a number again, and this host from being taken back in.
 	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs, broken: wrong.VPCs}
-	if flaw := flawOf(wrong); flaw != n.flaw {
+	if flaw := flawOf(wrong, unlimited); flaw != n.flaw {
 		n.flaw = flaw
-		n.cfg.Log.Info("what is wrong with single VPCs", "now", flaw)
+		n.cfg.Log.Info("what is wrong with single VPCs or VMs", "now", flaw)
 	}
 	if slices.Contains(s.close, string(s.uid)) && s.dropped(n.cfg.Host, string(s.uid)) {
 		n.begun = s.uid
@@ -452,13 +460,16 @@ func (n *Node) apply(ctx context.Context) error {
 	return n.sweep()
 }
 
-func flawOf(m ovnlocal.Mistakes) string {
+func flawOf(m ovnlocal.Mistakes, unlimited string) string {
 	var all []string
 	for _, uid := range slices.Sorted(maps.Keys(m.VPCs)) {
 		all = append(all, fmt.Sprintf("VPC %s cannot be written, so it gets nothing new here: %v", uid, m.VPCs[uid]))
 	}
 	if m.Ports != nil {
 		all = append(all, m.Ports.Error())
+	}
+	if unlimited != "" {
+		all = append(all, unlimited)
 	}
 	return strings.Join(all, "; ")
 }

@@ -73,24 +73,62 @@ func TestLimit(t *testing.T) {
 		t.Error("the limit is one of another VM too")
 	}
 
+	from := y.sendTo(x)
+	from.starts(t)
+	large := func(limit int) {
+		t.Helper()
+		sent, arrived := x.blast(y, 1400, seconds*time.Second)
+		mbits := arrived * 1442 * 8 / 1_000_000 // with the headers
+		t.Logf("large packets, a limit of %d Mbit/s: %d sent, %d arrived, %d Mbit", limit, sent, arrived, mbits)
+		if mbits > most(limit) || mbits < limit*seconds*8/10 {
+			t.Errorf("it is not the limit of %d Mbit/s", limit)
+		}
+		if free, err := w.locals["h1"].Unlimited(w.ctx()); err != nil || free != "" {
+			t.Errorf("not in effect: %q, %v", free, err)
+		}
+	}
 	w.limits[x.attached] = ovnlocal.Limit{Mbits: 10, Kpackets: 1000}
 	w.apply()
-	sent, arrived = x.blast(y, 1400, seconds*time.Second)
-	mbits := arrived * 1442 * 8 / 1_000_000 // with the headers
-	t.Logf("large packets, a limit of 10 Mbit/s: %d sent, %d arrived, %d Mbit", sent, arrived, mbits)
-	if mbits > most(10) || mbits < 10 {
-		t.Error("it is not the limit of 10 Mbit/s")
+	large(10)
+
+	// It changes while the VM runs, and comes back when a program starts again.
+	began := time.Now()
+	w.limits[x.attached] = ovnlocal.Limit{Mbits: 20, Kpackets: 1000}
+	w.apply()
+	large(20)
+	if gap := from.gap(began); gap > 100*time.Millisecond {
+		t.Errorf("another limit made a gap of %v", gap)
+	}
+	for _, program := range []string{"ovn-controller", "ovs-vswitchd"} {
+		run(t, "lab", "stop", "h1", program)
+		run(t, "lab", "start", "h1", program)
+		w.apply("h1")
+		from.starts(t)
+		large(20)
 	}
 
-	on(t, "h1", "ovs-vsctl", "set", "interface", x.tap, "ingress_policing_rate=0", "ingress_policing_kpkts_rate=7")
+	// By hand.
+	on(t, "h1", "ovs-vsctl", "set", "interface", x.tap, "ingress_policing_rate=5000", "ingress_policing_kpkts_rate=7")
 	if err := w.locals["h1"].Settled(w.ctx()); err == nil {
 		t.Error("nobody notices that the limit was changed by hand")
 	}
 	w.apply("h1")
-	if got := strings.Fields(on(t, "h1", "ovs-vsctl", "get", "interface", x.tap, "ingress_policing_rate", "ingress_policing_burst", "ingress_policing_kpkts_rate", "ingress_policing_kpkts_burst")); fmt.Sprint(got) != "[10000 8000 1000 800]" {
+	on(t, "h1", "ovn-nbctl", "clear", "logical_switch", "a-one", "qos_rules")
+	if err := w.locals["h1"].Settled(w.ctx()); err == nil {
+		t.Error("nobody notices that the limit for the bandwidth was removed by hand")
+	}
+	w.apply("h1")
+	large(20)
+	if got := strings.Fields(on(t, "h1", "ovs-vsctl", "get", "interface", x.tap, "ingress_policing_rate", "ingress_policing_burst", "ingress_policing_kpkts_rate", "ingress_policing_kpkts_burst")); fmt.Sprint(got) != "[0 0 1000 800]" {
 		t.Errorf("the limit did not come back: %v", got)
 	}
 	x.reaches(y, y.ns)
+
+	// ovs-vswitchd only logs it when Linux takes no limit.
+	run(t, "tc", "-n", "h1", "qdisc", "del", "dev", x.tap, "ingress")
+	if free, err := w.locals["h1"].Unlimited(w.ctx()); err != nil || !strings.Contains(free, "a1") {
+		t.Errorf("nobody notices that Linux has no limit: %q, %v", free, err)
+	}
 
 	delete(w.limits, x.attached)
 	w.apply("h1")

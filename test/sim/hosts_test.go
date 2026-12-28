@@ -413,8 +413,9 @@ func (x *wire) contested(name string, a, b *host, mine, theirs string) {
 	}
 }
 
-func (h *host) Filled(context.Context) error  { return nil }
-func (h *host) Settled(context.Context) error { return nil }
+func (h *host) Filled(context.Context) error              { return nil }
+func (h *host) Settled(context.Context) error             { return nil }
+func (h *host) Unlimited(context.Context) (string, error) { return "", nil }
 
 func (h *host) Close(_ context.Context, attachment, _ string) error {
 	h.wire.mu.Lock()

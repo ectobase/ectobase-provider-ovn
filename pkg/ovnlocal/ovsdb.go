@@ -49,6 +49,7 @@ type (
 		Name        string            `ovsdb:"name"`
 		Ports       []string          `ovsdb:"ports"`
 		ACLs        []string          `ovsdb:"acls"`
+		QosRules    []string          `ovsdb:"qos_rules"`
 		OtherConfig map[string]string `ovsdb:"other_config"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
@@ -74,6 +75,14 @@ type (
 		Priority  int    `ovsdb:"priority"`
 		Match     string `ovsdb:"match"`
 		Action    string `ovsdb:"action"`
+	}
+	// qos limits the bandwidth of what it matches: "rate" in kbit/s, and "burst" in kbit.
+	qos struct {
+		UUID      string         `ovsdb:"_uuid"`
+		Direction string         `ovsdb:"direction"`
+		Priority  int            `ovsdb:"priority"`
+		Match     string         `ovsdb:"match"`
+		Bandwidth map[string]int `ovsdb:"bandwidth"`
 	}
 	// copp says how many messages of a kind ovn-controller takes.
 	copp struct {
@@ -138,7 +147,7 @@ var (
 	northbound = map[string]model.Model{
 		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{},
 		"Logical_Switch": &logicalSwitch{}, "Logical_Switch_Port": &logicalSwitchPort{},
-		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
+		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "QoS": &qos{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
 	}
 	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}}
 	openVSwitch = map[string]model.Model{

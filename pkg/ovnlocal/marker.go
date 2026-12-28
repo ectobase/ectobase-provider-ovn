@@ -37,7 +37,8 @@ const (
 	typeHello     = 0
 	typeError     = 1
 	typeMultipart = 18 // and one more is the reply
-	flowsOf       = 1  // the multipart message for flows
+	flowsOf       = 1  // the multipart messages for flows,
+	metersOf      = 10 // and for meters
 	openFlowHead  = 8
 )
 
@@ -145,6 +146,26 @@ func hasFlowTo(ctx context.Context, conn net.Conn, to net.HardwareAddr) (bool, e
 	b = append(b, 0, 0)
 	flows, err := ask(ctx, conn, flowsOf, b)
 	return len(flows) > 0, err
+}
+
+// bandwidthMeters counts the meters for bits. Those of OVN itself count packets.
+func bandwidthMeters(ctx context.Context, conn net.Conn) (int, error) {
+	all, err := ask(ctx, conn, metersOf, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0})
+	n := 0
+	for err == nil && len(all) > 0 {
+		var size int
+		if len(all) >= openFlowHead {
+			size = int(binary.BigEndian.Uint16(all))
+		}
+		if size < openFlowHead || size > len(all) {
+			return 0, fmt.Errorf("a meter of Open vSwitch that is none: %x", all)
+		}
+		if all[3]&1 != 0 { // kbit/s
+			n++
+		}
+		all = all[size:]
+	}
+	return n, err
 }
 
 // ask sends a multipart request, and returns what the replies have of it.

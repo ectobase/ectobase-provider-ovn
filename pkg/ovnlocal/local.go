@@ -83,6 +83,7 @@ type Local struct {
 	turn   sync.Mutex          // of Apply and Settled
 	want   *State              // what the last Apply wrote, if it wrote all, but for broken
 	broken map[types.UID]error // the VPCs that it could not write
+	free   string              // what Unlimited said last
 
 	// ports is held for writes to Open vSwitch, never while waiting for ovs-vswitchd.
 	ports sync.Mutex
@@ -152,7 +153,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	err := errors.Join(
 		l.closeOthers(ctx, open),
 		l.applyHosts(ctx, want.Hosts),
-		l.applyVPCs(ctx, want.VPCs, l.broken),
+		l.applyVPCs(ctx, want.VPCs, want.Limits, l.broken),
 		l.open(ctx, open),
 	)
 	if err == nil {
@@ -237,7 +238,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, limit, l.broken)
+	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, limit, l.broken)
 	if err != nil {
 		return err
 	}

@@ -40,6 +40,7 @@ type switchRows struct {
 	row   *logicalSwitch
 	ports map[string]*logicalSwitchPort // Dhcpv4Options and Dhcpv6Options are a dhcpKey
 	acls  map[string]*acl               // by themselves
+	qos   map[string]*qos               // the same
 }
 
 func routerPortName(s types.UID) string { return "router-" + string(s) }
@@ -49,8 +50,8 @@ func dhcpKey(s types.UID, family string) *string {
 	return &key
 }
 
-// rowsOf turns a VPC into its rows on this host.
-func rowsOf(host string, uid types.UID, v VPC) (*vpcRows, error) {
+// rowsOf turns a VPC into its rows on this host. The limits are by attachment.
+func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRows, error) {
 	ids := map[string]string{vpcID: string(uid)}
 	r := &vpcRows{
 		router: &logicalRouter{
@@ -69,7 +70,12 @@ func rowsOf(host string, uid types.UID, v VPC) (*vpcRows, error) {
 		if i < 0 || e.Place == nil {
 			continue // it is nowhere
 		}
-		r.switches[string(e.Subnet)].ports[name] = endpointPort(host, name, e, v.Subnets[i])
+		s := r.switches[string(e.Subnet)]
+		s.ports[name] = endpointPort(host, name, e, v.Subnets[i])
+		if limit := limits[e.Place.Attachment]; e.Place.Host == host && limit.Mbits > 0 {
+			q := limit.bandwidth(name)
+			s.qos[q.key()] = q
+		}
 	}
 	return r, nil
 }
@@ -112,6 +118,7 @@ func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, s subnet) error {
 		}},
 		ports: map[string]*logicalSwitchPort{sp.Name: sp},
 		acls:  map[string]*acl{},
+		qos:   map[string]*qos{},
 	}
 	// There is no broadcast and no multicast. To other hosts the option of the remote ports sees to it,
 	// and on this one these rules, so that nobody relies on two VMs being together. OVN answers ARP, ND
@@ -167,6 +174,7 @@ func (r *logicalRouterPort) columns() []any { return []any{&r.MAC, &r.Networks, 
 func (r *logicalSwitch) columns() []any     { return []any{&r.OtherConfig, &r.ExternalIDs} }
 func (r *dhcpOptions) columns() []any       { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
 func (r *acl) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Action} }
+func (r *qos) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Bandwidth} }
 func (r *logicalSwitchPort) columns() []any {
 	return []any{&r.Type, &r.Addresses, &r.PortSecurity, &r.Options, &r.Dhcpv4Options, &r.Dhcpv6Options}
 }
@@ -181,6 +189,9 @@ func (r *logicalSwitch) key() string { return fmt.Sprintf("%q %q", r.OtherConfig
 func (r *dhcpOptions) key() string   { return fmt.Sprintf("%q %q %q", r.CIDR, r.Options, r.ExternalIDs) }
 func (r *acl) key() string {
 	return fmt.Sprintf("%s %d %q %s", r.Direction, r.Priority, r.Match, r.Action)
+}
+func (r *qos) key() string {
+	return fmt.Sprintf("%s %d %q %v", r.Direction, r.Priority, r.Match, r.Bandwidth)
 }
 func (r *logicalSwitchPort) key() string {
 	return fmt.Sprintf("%q %q %q %q %q %q", r.Type, r.Addresses, r.PortSecurity, r.Options, text(r.Dhcpv4Options), text(r.Dhcpv6Options))
@@ -249,12 +260,12 @@ func (l *Local) limitLearning(ctx context.Context) (string, error) {
 
 // applyVPCs brings the northbound database to want, with one transaction for each VPC that differs. Those
 // that cannot be written are in broken, and are cut.
-func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, broken map[types.UID]error) error {
+func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, broken map[types.UID]error) error {
 	limit, err := l.limitLearning(ctx)
 	if err != nil {
 		return err
 	}
-	all, err := l.vpcChanges(ctx, want, limit, broken)
+	all, err := l.vpcChanges(ctx, want, limits, limit, broken)
 	errs := []error{err}
 	// Those that have to wait for ovn-controller come last.
 	slices.SortStableFunc(all, func(a, b vpcChange) int { return cmp.Compare(len(a.left), len(b.left)) })
@@ -315,7 +326,7 @@ type vpcChange struct {
 
 // vpcChanges returns what is to do for each VPC that differs. Those that go come first, as another may
 // have got their number. A VPC that is in broken, or gets there as there are no rows for it, is only cut.
-func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit string, broken map[types.UID]error) ([]vpcChange, error) {
+func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, limit string, broken map[types.UID]error) ([]vpcChange, error) {
 	have, err := l.readVPCs(ctx)
 	if err != nil {
 		return nil, err
@@ -338,7 +349,7 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit st
 	}
 	for _, uid := range slices.Sorted(maps.Keys(want)) {
 		have[uid] = cmp.Or(have[uid], &vpcRows{})
-		rows, err := rowsOf(l.Host, uid, want[uid])
+		rows, err := rowsOf(l.Host, uid, want[uid], limits)
 		t := changes{c: l.nb}
 		if err == nil && broken[uid] == nil {
 			rows.router.Copp = &limit
@@ -454,6 +465,7 @@ func (t *changes) vpc(have, want *vpcRows) {
 		}
 		diff(t, s.row, &s.row.Ports, old.ports, s.ports, func(p *logicalSwitchPort) *string { return &p.UUID })
 		diff(t, s.row, &s.row.ACLs, old.acls, s.acls, func(a *acl) *string { return &a.UUID })
+		diff(t, s.row, &s.row.QosRules, old.qos, s.qos, func(q *qos) *string { return &q.UUID })
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(have.dhcp)) {
@@ -506,8 +518,9 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 	switches, err3 := list[logicalSwitch](ctx, l.nb)
 	ports, err4 := byUUID(ctx, l.nb, func(r logicalSwitchPort) string { return r.UUID })
 	acls, err5 := byUUID(ctx, l.nb, func(r acl) string { return r.UUID })
-	dhcp, err6 := list[dhcpOptions](ctx, l.nb)
-	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+	rules, err6 := byUUID(ctx, l.nb, func(r qos) string { return r.UUID })
+	dhcp, err7 := list[dhcpOptions](ctx, l.nb)
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 		return nil, err
 	}
 	out := map[types.UID]*vpcRows{}
@@ -532,7 +545,7 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 	}
 	for _, s := range switches {
 		if v := of(s.ExternalIDs); v != nil {
-			rows := &switchRows{row: &s, ports: map[string]*logicalSwitchPort{}, acls: map[string]*acl{}}
+			rows := &switchRows{row: &s, ports: map[string]*logicalSwitchPort{}, acls: map[string]*acl{}, qos: map[string]*qos{}}
 			for _, id := range s.Ports {
 				p := ports[id]
 				rows.ports[p.Name] = &p
@@ -540,6 +553,10 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 			for _, id := range s.ACLs {
 				a := acls[id]
 				rows.acls[a.key()] = &a
+			}
+			for _, id := range s.QosRules {
+				q := rules[id]
+				rows.qos[q.key()] = &q
 			}
 			v.switches[s.Name] = rows
 		}
