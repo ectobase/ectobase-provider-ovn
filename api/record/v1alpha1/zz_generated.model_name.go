@@ -24,6 +24,21 @@ func (in ClaimSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClientCA) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.record.v1alpha1.ClientCA"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClientCAList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.record.v1alpha1.ClientCAList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClientCASpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.record.v1alpha1.ClientCASpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in History) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.record.v1alpha1.History"
 }

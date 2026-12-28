@@ -26,6 +26,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&InterfaceRecord{}, &InterfaceRecordList{},
 		&Claim{}, &ClaimList{},
 		&History{}, &HistoryList{},
+		&ClientCA{}, &ClientCAList{},
 	)
 	return nil
 }

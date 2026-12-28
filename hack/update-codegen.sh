@@ -13,6 +13,8 @@ go mod download k8s.io/code-generator
 codegen=$(go list -m -f '{{.Dir}}' k8s.io/code-generator)
 # shellcheck disable=SC1091 # it comes with the module
 source "${codegen}/kube_codegen.sh"
+# The election of the controller's leader needs Leases. Their package is read only.
+KUBE_CODEGEN_READONLY_PKGS+=("k8s.io/api/coordination/v1")
 
 kube::codegen::gen_helpers --boilerplate hack/boilerplate.go.txt api
 kube::codegen::gen_openapi \
@@ -22,4 +24,5 @@ kube::codegen::gen_openapi \
   --update-report \
   --report-filename internal/openapi/api_violations.report \
   --boilerplate hack/boilerplate.go.txt \
+  --extra-pkgs k8s.io/api/coordination/v1 \
   api
