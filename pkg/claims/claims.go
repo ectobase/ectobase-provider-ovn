@@ -1,0 +1,341 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package claims gives out addresses and numbers, each to one owner at a time. A claim has the
+// name of its value, so the store itself refuses a second one.
+//
+// A value goes to somebody else only after every host with contact applied the state without the
+// old owner: until then a host may send to the new one what was meant for the old one
+// (AddressReuse in the models). That is done in the background, and only a full subnet waits.
+package claims
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"sync"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
+	"github.com/ectobase/ectobase-provider-ovn/api/record"
+	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+)
+
+// ErrTaken: somebody else has the value that was wanted. ErrFull: there is no free one. Both may
+// change once a claim goes.
+var (
+	ErrTaken = errors.New("somebody else has it")
+	ErrFull  = errors.New("none is free")
+)
+
+// The indexes that Config.Client needs.
+const (
+	byScope = "spec.scope"
+	byFreed = "freed"
+)
+
+// Index adds the indexes of the claims to a cache.
+func Index(ctx context.Context, i client.FieldIndexer) error {
+	return errors.Join(i.IndexField(ctx, &recordv1alpha1.Claim{}, byScope, scopeOf), i.IndexField(ctx, &recordv1alpha1.Claim{}, byFreed, freedOf))
+}
+
+func scopeOf(o client.Object) []string { return []string{o.(*recordv1alpha1.Claim).Spec.Scope} }
+
+func freedOf(o client.Object) []string {
+	return []string{strconv.FormatBool(o.(*recordv1alpha1.Claim).Spec.FreedAt != nil)}
+}
+
+// Config is what the claims need.
+type Config struct {
+	// Client writes, and may read from a cache with Index. Live reads what is stored now.
+	Client client.Client
+	Live   client.Reader
+	// Used says whether the owner of a claim is there, or its value is still in use, by what is
+	// stored now. Once it said no, it never says yes again for that owner.
+	Used func(context.Context, *recordv1alpha1.Claim) (bool, error)
+	// Waiting are the hosts that have to apply a version first, and those that are not asked.
+	Waiting func(context.Context, dataplanev1alpha1.Version) (waiting, notAsked []string, err error)
+	// CatchUp tells a host that it counts again only once it applied a version.
+	CatchUp func(context.Context, string, dataplanev1alpha1.Version) error
+}
+
+// Claims gives values out and takes them back.
+type Claims struct {
+	cfg Config
+
+	mu sync.Mutex
+	// given are the claims made by this process that the cache may not have yet, by their name.
+	given map[string]*recordv1alpha1.Claim
+	// last is the value that was given out last, by scope: the next is the one after it, so that
+	// one that was just freed comes last.
+	last map[string]string
+}
+
+// New returns claims.
+func New(cfg Config) *Claims {
+	return &Claims{cfg: cfg, given: map[string]*recordv1alpha1.Claim{}, last: map[string]string{}}
+}
+
+// Range has the values that can be given out in a scope.
+type Range struct {
+	first string
+	next  func(string) string // "" after the last one
+}
+
+// Numbers are those from first to last.
+func Numbers(first, last int32) Range {
+	return Range{strconv.Itoa(int(first)), func(s string) string {
+		n, err := strconv.ParseInt(s, 10, 32)
+		if err != nil || int32(n) < first || int32(n) >= last {
+			return ""
+		}
+		return strconv.FormatInt(n+1, 10)
+	}}
+}
+
+// The numbers of routers and switches, and those of the interfaces of a subnet.
+var (
+	RouterNumbers = Numbers(dataplane.FirstNumber, dataplane.LastNumber)
+	PortNumbers   = Numbers(dataplane.FirstPort, dataplane.LastPort)
+)
+
+// Addresses are those of a subnet's range after the gateway's. In IPv4 the last one is for all.
+func Addresses(r netip.Prefix) Range {
+	return Range{ovn.Gateway(r).Next().String(), func(s string) string {
+		a, err := netip.ParseAddr(s)
+		if err != nil || !r.Contains(a) || !r.Contains(a.Next()) || a.Is4() && !r.Contains(a.Next().Next()) {
+			return ""
+		}
+		return a.Next().String()
+	}}
+}
+
+// Take gives a value of a scope to an owner, who is at object: wanted if it is set, and else a
+// free one of r. An owner has one value in a scope: it gets the same again.
+func (c *Claims) Take(ctx context.Context, scope, owner, object, wanted string, r Range) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	taken, err := c.scope(ctx, scope)
+	if err != nil {
+		return "", err
+	}
+	// Two leaders at once may have given it two: the older one is the one that is used.
+	var mine, newest *recordv1alpha1.Claim
+	for _, o := range taken {
+		if o.Spec.Owner == owner && o.Spec.FreedAt == nil && (wanted == "" || o.Spec.Value == wanted) && (mine == nil || o.CreationTimestamp.Before(&mine.CreationTimestamp) || o.CreationTimestamp.Equal(&mine.CreationTimestamp) && o.Name < mine.Name) {
+			mine = o
+		}
+		if newest == nil || later(o.ResourceVersion, newest.ResourceVersion) {
+			newest = o
+		}
+	}
+	if mine != nil {
+		return mine.Spec.Value, nil
+	}
+	if wanted != "" {
+		switch o := taken[record.ClaimName(scope, wanted)]; {
+		case o == nil:
+			return wanted, c.create(ctx, scope, owner, object, wanted)
+		case o.Spec.FreedAt != nil:
+			return "", fmt.Errorf("%s: %w until every host knows that it was given back", wanted, ErrTaken)
+		default:
+			return "", fmt.Errorf("%s: %w: %s", wanted, ErrTaken, o.Spec.Object)
+		}
+	}
+	last := c.last[scope]
+	if last == "" && newest != nil {
+		last = newest.Spec.Value
+	}
+	value, freed := r.next(last), false
+	// Each one that is taken is passed once at most, so one of so many is free.
+	for range len(taken) + 1 {
+		if value == "" {
+			value = r.first
+		}
+		if o := taken[record.ClaimName(scope, value)]; o != nil {
+			freed = freed || o.Spec.FreedAt != nil
+			value = r.next(value)
+			continue
+		}
+		// Whatever comes of it, the next call goes on after it: it may be taken, and not yet seen.
+		c.last[scope] = value
+		if err := c.create(ctx, scope, owner, object, value); err != nil {
+			return "", err
+		}
+		return value, nil
+	}
+	if freed {
+		return "", fmt.Errorf("%w: some were given back, and are free once every host knows it", ErrFull)
+	}
+	return "", ErrFull
+}
+
+// scope has the claims of a scope by name.
+func (c *Claims) scope(ctx context.Context, scope string) (map[string]*recordv1alpha1.Claim, error) {
+	l := &recordv1alpha1.ClaimList{}
+	if err := c.cfg.Client.List(ctx, l, client.MatchingFields{byScope: scope}, client.UnsafeDisableDeepCopy); err != nil {
+		return nil, err
+	}
+	all := make(map[string]*recordv1alpha1.Claim, len(l.Items)+1)
+	for i := range l.Items {
+		o := &l.Items[i]
+		all[o.Name] = o
+		delete(c.given, o.Name)
+	}
+	for name, o := range c.given {
+		if o.Spec.Scope == scope {
+			all[name] = o
+		}
+	}
+	return all, nil
+}
+
+func (c *Claims) create(ctx context.Context, scope, owner, object, value string) error {
+	o := claim(scope, owner, object, value)
+	if err := c.cfg.Client.Create(ctx, o); apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("%s: %w", value, ErrTaken)
+	} else if err != nil {
+		return err
+	}
+	c.given[o.Name] = o
+	return nil
+}
+
+func claim(scope, owner, object, value string) *recordv1alpha1.Claim {
+	return &recordv1alpha1.Claim{ObjectMeta: metav1.ObjectMeta{Name: record.ClaimName(scope, value)},
+		Spec: recordv1alpha1.ClaimSpec{Scope: scope, Value: value, Owner: owner, Object: object}}
+}
+
+func later(a, b string) bool {
+	n, err := resourceversion.CompareResourceVersion(a, b)
+	return err == nil && n > 0
+}
+
+// Now is the version of the store: it has all that was written before the call.
+func (c *Claims) Now(ctx context.Context) (dataplanev1alpha1.Version, error) {
+	l := &recordv1alpha1.HistoryList{}
+	if err := c.cfg.Live.List(ctx, l); err != nil {
+		return dataplanev1alpha1.Version{}, err
+	}
+	if len(l.Items) == 0 {
+		return dataplanev1alpha1.Version{}, errors.New("there is no History")
+	}
+	return dataplanev1alpha1.Version{History: l.Items[0].Spec.ID, ResourceVersion: l.ResourceVersion}, nil
+}
+
+// Look gives a claim back if nobody uses it. It goes later, with Collect.
+func (c *Claims) Look(ctx context.Context, name string) error {
+	o := &recordv1alpha1.Claim{}
+	if err := c.cfg.Live.Get(ctx, client.ObjectKey{Name: name}, o); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	c.seen(o)
+	if o.Spec.FreedAt != nil {
+		return nil
+	}
+	if used, err := c.cfg.Used(ctx, o); err != nil || used {
+		return err
+	}
+	return c.free(ctx, o)
+}
+
+// seen updates what this process still has of a claim that the cache may not have yet.
+func (c *Claims) seen(o *recordv1alpha1.Claim) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.given[o.Name] != nil {
+		c.given[o.Name] = o
+	}
+}
+
+// free notes the version from which on nobody has it. It is read after that was seen.
+func (c *Claims) free(ctx context.Context, o *recordv1alpha1.Claim) error {
+	v, err := c.Now(ctx)
+	if err != nil {
+		return err
+	}
+	o.Spec.FreedAt = &v
+	return c.cfg.Client.Update(ctx, o)
+}
+
+// Collect deletes the claims that were given back, once each host with contact applied the state
+// without them. The others are told to catch up first. It returns how many are left, and has to be
+// called again for these. No host holds it for long: it applies the version, or loses contact.
+func (c *Claims) Collect(ctx context.Context) (left int, err error) {
+	l := &recordv1alpha1.ClaimList{}
+	if err := c.cfg.Client.List(ctx, l, client.MatchingFields{byFreed: "true"}); err != nil || len(l.Items) == 0 {
+		return 0, err
+	}
+	left = len(l.Items)
+	now, err := c.Now(ctx)
+	if err != nil {
+		return left, err
+	}
+	// All of them at once, so that a host that is away gets one note, and not one for each.
+	var upTo *dataplanev1alpha1.Version
+	for i := range l.Items {
+		o := &l.Items[i]
+		if o.Spec.FreedAt.History != now.History { // from before a restore: no host will ever say it
+			if err := c.free(ctx, o); err != nil {
+				return left, client.IgnoreNotFound(err)
+			}
+		}
+		if v := o.Spec.FreedAt; upTo == nil || later(v.ResourceVersion, upTo.ResourceVersion) {
+			upTo = v
+		}
+	}
+	waiting, notAsked, err := c.cfg.Waiting(ctx, *upTo)
+	if err != nil {
+		return left, err
+	}
+	for _, h := range notAsked {
+		if err := c.cfg.CatchUp(ctx, h, *upTo); err != nil {
+			return left, err
+		}
+	}
+	if len(waiting) > 0 {
+		return left, nil
+	}
+	for i := range l.Items {
+		o := &l.Items[i]
+		if err := c.cfg.Client.Delete(ctx, o, client.Preconditions{UID: &o.UID, ResourceVersion: &o.ResourceVersion}); client.IgnoreNotFound(err) != nil {
+			return left, err
+		}
+		c.mu.Lock()
+		delete(c.given, o.Name)
+		c.mu.Unlock()
+		left--
+	}
+	return left, nil
+}
+
+// Put makes the claim of a value that a running VM has, after a restore and before anything is
+// served. If the backup has it for somebody else, that one was gone, or never got to run: it loses
+// it at once, as no host was told anything yet.
+func (c *Claims) Put(ctx context.Context, scope, owner, object, value string) error {
+	o := &recordv1alpha1.Claim{}
+	err := c.cfg.Live.Get(ctx, client.ObjectKey{Name: record.ClaimName(scope, value)}, o)
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return err
+	case o.Spec.Owner == owner && o.Spec.FreedAt == nil:
+		return nil
+	case o.Spec.Owner == owner:
+		o.Spec.FreedAt = nil
+		return c.cfg.Client.Update(ctx, o)
+	default:
+		if err := c.cfg.Client.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return client.IgnoreAlreadyExists(c.cfg.Client.Create(ctx, claim(scope, owner, object, value)))
+}
