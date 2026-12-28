@@ -34,6 +34,11 @@
               fileset = lib.fileset.unions [ ./zensical.toml ./docs ];
             };
           };
+          # What make test-sim needs: core's simulator, and what it runs of Kubernetes.
+          sim = pkgs.runCommand "ectobase-provider-ovn-sim" { } ''
+            mkdir $out
+            ln -s ${ectobase.packages.${system}.ectoctl-sim}/bin/ectoctl-sim ${pkgs.etcd}/bin/etcd ${pkgs.kubernetes}/bin/kube-{apiserver,controller-manager} $out
+          '';
           # The VM of make dev.
           dev-vm = (nixpkgs.lib.nixosSystem {
             modules = [ ./nix/lab ./nix/lab/dev-vm.nix { nixpkgs.pkgs = pkgs; } ];

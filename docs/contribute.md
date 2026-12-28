@@ -27,6 +27,7 @@ for review.
 | You changed | Run |
 |---|---|
 | `go.mod` | `make generated` |
+| the controller, the API server or the agent | `make test-sim` |
 | what talks to OVN, or `nix/lab` | `make test-ovn` |
 | a page | `nix run .#docs-serve` to see it, and `nix build .#docs` to check the links |
 
@@ -56,6 +57,25 @@ etcd, has to be in the packages of `nix/lab/default.nix` as well.
 `make test-ovn` runs the Go tests of `test/ovn` in a new VM, in a minute or two, and throws it away. It also checks that they fail when the
 OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
+
+## With all of ectobase, but no OVN { #sim }
+
+`make test-sim` runs the three programs in [core's simulator](https://ectobase.dev/providers/simulator/): central, two or more cells
+and their hosts, with VMs that are not real. Each host has our agent, with a fake in place of OVN and the taps. It needs Nix, about 20
+minutes and 8 GB of memory, but no root and no VM. CI does not run it.
+
+| Test | What it shows |
+|---|---|
+| `TestScenarios`, `TestThreeCells`, `TestFourHosts`, `TestByAddress` | core's own scenarios with a network of ours: starts, moves, lost hosts and cells. At the end nothing of the VMs is left. Four do not fit: `leftOut` in `sim_test.go` says why |
+| `TestCutOff` | the hosts of a cell that is cut off cannot reach us either, and their VMs run on |
+| `TestUnrest` | the controller, the API server or an agent dies every few seconds, wherever it is with its work |
+| `TestRestore` | a backup that is older than some VMs, put back while they run |
+
+In all of them, no two hosts have the port of one interface open, unless one of them is cut off, and no agent takes the tap of a VM away
+that core did not give back.
+
+`make test-sim RUN=TestScenarios SCENARIO='host-loss cell-loss'` runs a part. After a failure the logs of our programs and of the
+simulator are in a directory that the test names, or in `$ECTOBASE_SIM_LOGS`. `KEEP=1` keeps ours always.
 
 ## Follow core { #follow-core }
 

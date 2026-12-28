@@ -6,8 +6,9 @@ description: "What there is today, what was tried, and what is built in which or
 # Status and order
 
 **There is nothing to install.** Today this repository has these pages, the tools around the code, and the three programs for
-step 2 below: the API server, the controller, and the agent of a host. They were not yet run together on real hosts. There is no
-release, no image and no chart.
+step 2 below: the API server, the controller, and the agent of a host. Together they pass core's scenarios in
+[its simulator](contribute.md#sim), with a fake in place of OVN. They were not yet run together on real hosts. There is no release, no
+image and no chart.
 
 ## What was tried { #tried }
 
