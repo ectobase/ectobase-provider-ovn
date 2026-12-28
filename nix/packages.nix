@@ -50,7 +50,12 @@ let
     config = {
       Entrypoint = [ "/bin/start" ];
       User = "0:0";
-      Env = [ "PATH=${lib.makeBinPath (packages ++ [ pkgs.busybox ])}" ] ++ env;
+      Env = [
+        "PATH=${lib.makeBinPath (packages ++ [ pkgs.busybox ])}"
+        # So that ovs-appctl and the like find the sockets in kubectl exec.
+        "OVS_RUNDIR=/run/openvswitch"
+        "OVN_RUNDIR=/run/ovn"
+      ] ++ env;
     };
   };
 in

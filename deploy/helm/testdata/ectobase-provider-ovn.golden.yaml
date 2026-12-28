@@ -94,6 +94,9 @@ spec:
               mountPath: /run/openvswitch
             - name: database
               mountPath: /var/lib/openvswitch
+            # ovsdb-server does not start without.
+            - name: tmp
+              mountPath: /tmp
         - name: vswitchd
           image: ghcr.io/ectobase/ectobase-ovn-openvswitch:e2e
           imagePullPolicy: IfNotPresent
@@ -113,6 +116,8 @@ spec:
             - name: run-openvswitch
               mountPath: /run/openvswitch
       volumes:
+        - name: tmp
+          emptyDir: {}
         - name: run-openvswitch
           hostPath:
             path: /run/openvswitch
@@ -197,6 +202,8 @@ spec:
               mountPath: /run/openvswitch
             - name: run-ovn
               mountPath: /run/ovn
+            - name: tmp
+              mountPath: /tmp
       containers:
         - name: northbound
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
@@ -322,6 +329,8 @@ spec:
           hostPath:
             path: /run/openvswitch
             type: DirectoryOrCreate
+        - name: tmp
+          emptyDir: {}
         # OVN's databases. They go with the pod, and the agent fills them again.
         - name: run-ovn
           emptyDir: {}
@@ -422,6 +431,8 @@ spec:
               mountPath: /run/openvswitch
             - name: run-ovn
               mountPath: /run/ovn
+            - name: tmp
+              mountPath: /tmp
       containers:
         - name: northbound
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
@@ -547,6 +558,8 @@ spec:
           hostPath:
             path: /run/openvswitch
             type: DirectoryOrCreate
+        - name: tmp
+          emptyDir: {}
         # OVN's databases. They go with the pod, and the agent fills them again.
         - name: run-ovn
           emptyDir: {}
