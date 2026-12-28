@@ -125,9 +125,13 @@ type (
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	ovsInterface struct {
-		UUID        string            `ovsdb:"_uuid"`
-		Name        string            `ovsdb:"name"`
-		ExternalIDs map[string]string `ovsdb:"external_ids"`
+		UUID         string            `ovsdb:"_uuid"`
+		Name         string            `ovsdb:"name"`
+		ExternalIDs  map[string]string `ovsdb:"external_ids"`
+		KbitRate     int               `ovsdb:"ingress_policing_rate"`
+		KbitBurst    int               `ovsdb:"ingress_policing_burst"`
+		KpacketRate  int               `ovsdb:"ingress_policing_kpkts_rate"`
+		KpacketBurst int               `ovsdb:"ingress_policing_kpkts_burst"`
 	}
 )
 

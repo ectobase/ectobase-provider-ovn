@@ -38,6 +38,8 @@ type State struct {
 	// Taps are the taps of this host, by attachment. An attachment that has to be closed, or is
 	// not known to this boot, must not be here: a port opens only for one that is.
 	Taps map[string]string
+	// Limits are what the VMs behind these taps may send, by attachment. One that is not here has none.
+	Limits map[string]Limit
 	// Over are attachments that Close was called for, and that neither this State nor a later one has in
 	// Taps. So Apply need not remember them.
 	Over []string
@@ -257,6 +259,10 @@ func (l *Local) unchanged(ctx context.Context) error {
 		return err
 	}
 	open, _ := openPorts(l.Host, *l.want)
+	limits, err := l.wrongLimits(ctx, open)
+	if err != nil {
+		return err
+	}
 	l.taps.Lock()
 	defer l.taps.Unlock()
 	for _, p := range open {
@@ -265,7 +271,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have) > 0 || limit == "" {
+	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || limit == "" {
 		return errors.New("the databases were changed since")
 	}
 	return nil

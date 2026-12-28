@@ -33,14 +33,14 @@ func TestOpenPorts(t *testing.T) {
 		taps  map[string]string
 		want  []port
 	}{
-		{"its place", at("h1", "new"), map[string]string{"new": "tap1"}, []port{{"new", "tap1", "vm.eth0"}}},
+		{"its place", at("h1", "new"), map[string]string{"new": "tap1"}, []port{{"new", "tap1", "vm.eth0", Limit{Mbits: 5}}}},
 		{"nowhere", nil, map[string]string{"new": "tap1"}, nil},
 		{"on another host", at("h2", "new"), map[string]string{"new": "tap1"}, nil},
 		{"another attachment is the place", at("h1", "new"), map[string]string{"old": "tap0"}, nil},
-		{"both are here", at("h1", "new"), map[string]string{"old": "tap0", "new": "tap1"}, []port{{"new", "tap1", "vm.eth0"}}},
+		{"both are here", at("h1", "new"), map[string]string{"old": "tap0", "new": "tap1"}, []port{{"new", "tap1", "vm.eth0", Limit{Mbits: 5}}}},
 		{"it is closed, or of another boot", at("h1", "new"), nil, nil},
 	} {
-		s := State{Taps: c.taps, VPCs: map[types.UID]VPC{"v": vpc([]subnet{web}, map[string]v1alpha1.EndpointSpec{
+		s := State{Taps: c.taps, Limits: map[string]Limit{"new": {Mbits: 5}, "old": {Mbits: 7}}, VPCs: map[types.UID]VPC{"v": vpc([]subnet{web}, map[string]v1alpha1.EndpointSpec{
 			"vm.eth0": {Subnet: "web", Number: 2, Place: c.place},
 		})}}
 		if got, err := openPorts("h1", s); err != nil || !slices.Equal(got, c.want) {
@@ -120,5 +120,19 @@ func TestRows(t *testing.T) {
 	}
 	if _, err := rowsOf("h1", "v", vpc([]subnet{{UID: "bad", IPv4: "10.0.1.0"}}, nil)); err == nil {
 		t.Error("a range that is none is taken")
+	}
+}
+
+func TestLimit(t *testing.T) {
+	for limit, want := range map[Limit][4]int{
+		{}:                       {},
+		{Mbits: 1000}:            {1_000_000, 800_000, 0, 0},
+		{Kpackets: 1}:            {0, 0, 1, 1}, // a burst of 0 would be the default, 16
+		{Mbits: 5, Kpackets: 20}: {5000, 4000, 20, 16},
+	} {
+		i := &ovsInterface{KbitRate: 1, KbitBurst: 2, KpacketRate: 3, KpacketBurst: 4}
+		if limit.set(i); i.limits() != want {
+			t.Errorf("%+v: %v, not %v", limit, i.limits(), want)
+		}
 	}
 }

@@ -18,7 +18,28 @@ import (
 const attachmentID = "ovn.ectobase.dev/attachment"
 
 // port is one that is open: a tap in Open vSwitch.
-type port struct{ attachment, tap, endpoint string }
+type port struct {
+	attachment, tap, endpoint string
+	limit                     Limit
+}
+
+// Limit is what the VM behind a port may send, bits and packets counted apart. 0 is no limit. The kernel drops
+// what is over it before Open vSwitch sees the packet.
+type Limit struct {
+	Mbits    int // a second
+	Kpackets int // 1000 packets, a second
+}
+
+// set writes the limit into the row of the port. The burst is 80 percent of a second, as Open vSwitch recommends:
+// TCP does not get near the rate with less.
+func (m Limit) set(i *ovsInterface) {
+	i.KbitRate, i.KpacketRate = m.Mbits*1000, m.Kpackets
+	i.KbitBurst, i.KpacketBurst = i.KbitRate*8/10, (m.Kpackets*8+9)/10
+}
+
+func (i *ovsInterface) limits() [4]int {
+	return [4]int{i.KbitRate, i.KbitBurst, i.KpacketRate, i.KpacketBurst}
+}
 
 // openPorts are the ports that have to be open: those whose Endpoint names this host and an attachment
 // that has a tap here. All others are closed.
@@ -34,7 +55,7 @@ func openPorts(host string, s State) ([]port, error) {
 				errs = append(errs, fmt.Errorf("VPC %s: the subnet %s of interface %s is not there", uid, e.Subnet, name))
 				continue
 			}
-			open = append(open, port{e.Place.Attachment, s.Taps[e.Place.Attachment], name})
+			open = append(open, port{e.Place.Attachment, s.Taps[e.Place.Attachment], name, s.Limits[e.Place.Attachment]})
 		}
 	}
 	slices.SortFunc(open, func(a, b port) int { return strings.Compare(a.endpoint, b.endpoint) })
@@ -180,13 +201,52 @@ func (l *Local) open(ctx context.Context, want []port) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	errs := []error{l.limit(ctx, want)}
 	for _, p := range want {
 		if err := l.openOne(ctx, p, have[p.attachment].Name == p.tap); err != nil {
 			errs = append(errs, fmt.Errorf("the port of %s: %w", p.endpoint, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// wrongLimits are the rows of the ports whose limit is not what it should be, as they should be.
+func (l *Local) wrongLimits(ctx context.Context, want []port) ([]*ovsInterface, error) {
+	have, err := list[ovsInterface](ctx, l.ovs)
+	if err != nil {
+		return nil, err
+	}
+	limits := map[string]Limit{}
+	for _, p := range want {
+		limits[p.tap] = p.limit
+	}
+	var wrong []*ovsInterface
+	for _, i := range have {
+		if m, ours := limits[i.Name]; ours {
+			was := i.limits()
+			if m.set(&i); i.limits() != was {
+				wrong = append(wrong, &i)
+			}
+		}
+	}
+	return wrong, nil
+}
+
+// limit corrects the limits of the ports that are there.
+func (l *Local) limit(ctx context.Context, want []port) error {
+	wrong, err := l.wrongLimits(ctx, want)
+	if err != nil {
+		return err
+	}
+	t := changes{c: l.ovs}
+	for _, i := range wrong {
+		t.update(i, &i.KbitRate, &i.KbitBurst, &i.KpacketRate, &i.KpacketBurst)
+	}
+	if t.err != nil {
+		return t.err
+	}
+	_, err = transact(ctx, l.ovs, t.ops)
+	return err
 }
 
 func (l *Local) openOne(ctx context.Context, p port, there bool) error {
@@ -225,6 +285,7 @@ func (l *Local) addPort(ctx context.Context, p port) error {
 	iface := &ovsInterface{UUID: t.name(), Name: p.tap, ExternalIDs: map[string]string{
 		"iface-id": p.endpoint, "iface-id-ver": p.attachment,
 	}}
+	p.limit.set(iface)
 	row := &ovsPort{UUID: t.name(), Name: p.tap, Interfaces: []string{iface.UUID}, ExternalIDs: ids}
 	t.create(iface)
 	t.create(row)

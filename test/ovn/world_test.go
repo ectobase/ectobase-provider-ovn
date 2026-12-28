@@ -36,6 +36,7 @@ type world struct {
 	vpcs   map[types.UID]ovnlocal.VPC
 	hosts  map[string]v1alpha1.TunnelHostSpec
 	taps   map[string]map[string]string // of each host
+	limits map[string]ovnlocal.Limit    // by attachment
 	locals map[string]*ovnlocal.Local
 	links  map[string]*netlink.Handle
 }
@@ -50,7 +51,7 @@ func newWorld(t *testing.T) *world {
 	}
 	w := &world{
 		t: t, vpcs: map[types.UID]ovnlocal.VPC{}, hosts: map[string]v1alpha1.TunnelHostSpec{},
-		taps: map[string]map[string]string{}, locals: map[string]*ovnlocal.Local{}, links: map[string]*netlink.Handle{},
+		taps: map[string]map[string]string{}, limits: map[string]ovnlocal.Limit{}, locals: map[string]*ovnlocal.Local{}, links: map[string]*netlink.Handle{},
 	}
 	for i, vpc := range []types.UID{"a", "b"} {
 		n := int32(1_000_000 + 10*i)
@@ -128,7 +129,7 @@ func (w *world) connect(h string) {
 
 // state is what the provider says to a host now: a copy.
 func (w *world) state(h string) ovnlocal.State {
-	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h])}
+	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits)}
 	for uid, v := range w.vpcs {
 		v.Endpoints = maps.Clone(v.Endpoints)
 		s.VPCs[uid] = v
