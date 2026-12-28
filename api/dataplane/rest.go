@@ -4,6 +4,7 @@
 package dataplane
 
 import (
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -114,3 +115,10 @@ func (o *HostState) GetGroupResource() schema.GroupResource { return groupResour
 
 // CopyStatusTo keeps the status when the spec is written, and the other way round.
 func (o *HostState) CopyStatusTo(obj runtime.Object) { obj.(*HostState).Status = o.Status }
+
+// SpecChanged counts metadata.generation: the status changes with each version that a host applied,
+// and who looks only at the spec can leave those out.
+func (o *HostState) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*HostState)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

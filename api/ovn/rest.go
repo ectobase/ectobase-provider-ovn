@@ -4,6 +4,7 @@
 package ovn
 
 import (
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -126,4 +127,25 @@ func (o *NetworkInterface) GetGroupResource() schema.GroupResource {
 // CopyStatusTo keeps the status when the spec is written, and the other way round.
 func (o *NetworkInterface) CopyStatusTo(obj runtime.Object) {
 	obj.(*NetworkInterface).Status = o.Status
+}
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *VPC) SpecChanged(runtime.Object) bool { return false } // it has no spec
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *Subnet) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*Subnet)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *IPAddress) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*IPAddress)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *NetworkInterface) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*NetworkInterface)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
