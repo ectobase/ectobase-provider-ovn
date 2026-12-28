@@ -140,6 +140,19 @@ func (l *Local) Apply(ctx context.Context, want State) error {
 	return err
 }
 
+// Filled returns once ovn-northd has worked out what ovn-controller needs for the last Apply. If the
+// databases began empty while VMs run, ovn-controller may start only then.
+func (l *Local) Filled(ctx context.Context) error {
+	n, err := l.bumpOVN(ctx)
+	if err != nil {
+		return err
+	}
+	return until(ctx, "ovn-northd does not follow", func() (bool, error) {
+		g, err := one[nbGlobal](ctx, l.nb)
+		return err == nil && g.SbCfg >= n, err
+	})
+}
+
 // Settled returns once the kernel handles every packet by what the last Apply wrote. Until then, a
 // host that is dropped may still be heard, and an address may still have the rights of its old owner.
 // It fails if that Apply failed, or if the databases no longer have what it wrote: then Apply again.
@@ -182,16 +195,7 @@ func (l *Local) Settled(ctx context.Context) error {
 // ovnFollowed waits until ovn-controller has computed and sent all flows for what the northbound database
 // says now.
 func (l *Local) ovnFollowed(ctx context.Context) error {
-	// A new database lacks the row. Whoever comes first makes it, as with ovn-nbctl.
-	if rows, err := list[nbGlobal](ctx, l.nb); err != nil {
-		return err
-	} else if len(rows) == 0 {
-		row := ovsdb.Operation{Op: ovsdb.OperationInsert, Table: "NB_Global", Row: ovsdb.Row{"nb_cfg": 0}}
-		if _, err := transact(ctx, l.nb, []ovsdb.Operation{row}); err != nil {
-			return err
-		}
-	}
-	n, err := bump(ctx, l.nb, "NB_Global", "nb_cfg")
+	n, err := l.bumpOVN(ctx)
 	if err != nil {
 		return err
 	}
@@ -199,6 +203,20 @@ func (l *Local) ovnFollowed(ctx context.Context) error {
 		g, err := one[nbGlobal](ctx, l.nb)
 		return err == nil && g.HvCfg >= n, err
 	})
+}
+
+// bumpOVN raises the counter that northd and ovn-controller follow.
+func (l *Local) bumpOVN(ctx context.Context) (int, error) {
+	// A new database lacks the row. Whoever comes first makes it, as with ovn-nbctl.
+	if rows, err := list[nbGlobal](ctx, l.nb); err != nil {
+		return 0, err
+	} else if len(rows) == 0 {
+		row := ovsdb.Operation{Op: ovsdb.OperationInsert, Table: "NB_Global", Row: ovsdb.Row{"nb_cfg": 0}}
+		if _, err := transact(ctx, l.nb, []ovsdb.Operation{row}); err != nil {
+			return 0, err
+		}
+	}
+	return bump(ctx, l.nb, "NB_Global", "nb_cfg")
 }
 
 // unchanged fails if the databases differ from the last Apply.

@@ -40,11 +40,12 @@ func New(t testing.TB, name string) *CA {
 	return &CA{PEM: pemBytes, cert: cert, key: key}
 }
 
-// Issue makes a certificate for a client, which also serves at 127.0.0.1 and localhost.
+// Issue makes a certificate for a client, which also serves at 127.0.0.1, localhost, and 10.9.0.254, where
+// our programs are in the lab.
 func (ca *CA) Issue(t testing.TB, name string, groups ...string) Pair {
 	key := newKey(t)
 	c := &x509.Certificate{SerialNumber: serial(t), Subject: pkix.Name{CommonName: name, Organization: groups}, NotBefore: time.Now().Add(-time.Hour),
-		NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv4(10, 9, 0, 254)},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
 	der, err := x509.MarshalECPrivateKey(key)
 	if err != nil {

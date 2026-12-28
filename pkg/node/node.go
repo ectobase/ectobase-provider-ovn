@@ -1,0 +1,546 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package node is the agent of a host. It follows what the provider says, has ovnlocal bring the host's
+// OVN to it, says what is in effect and which ports are closed, and is the NetworkPlugin that core
+// attaches the interfaces of VMs with.
+//
+// Attach makes a tap that is closed. It opens when the Endpoint of the interface names this host and this
+// attachment, which comes with the watch. An order to close a port waits for nothing of all that.
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+)
+
+// Local is the OVN of the host (ovnlocal.Local).
+type Local interface {
+	Apply(ctx context.Context, want ovnlocal.State) error
+	Filled(ctx context.Context) error
+	Settled(ctx context.Context) error
+	Close(ctx context.Context, attachment, tap string) error
+}
+
+// Taps are the agent's taps. Their names begin with TapPrefix.
+type Taps interface {
+	// Ensure makes a tap, down, unless it is there.
+	Ensure(name string, mtu int32) error
+	Delete(name string) error
+	List() ([]string, error)
+	// InUse says whether a VM has it open.
+	InUse(name string) (bool, error)
+}
+
+// Config is what a Node needs.
+type Config struct {
+	// Host is the name of the HostState and the TunnelHost: <cell>.<host>.
+	Host string
+	// TunnelAddress is where the other hosts send to.
+	TunnelAddress string
+	// StateDir has node.json. It has to outlive the agent.
+	StateDir string
+	// API is the provider's API server, with the host's own certificate.
+	API client.WithWatch
+	// Connect returns the OVN of the host. It is called again until it does.
+	Connect func(ctx context.Context) (Local, error)
+	Taps    Taps
+	// Filled is a file that is made once OVN's databases have everything, or "". If they began empty,
+	// ovn-controller may start only then: else it takes away the flows of running VMs. The file has to
+	// go with the databases.
+	Filled string
+	// Renew is how often the host gives a sign of life. It has to be well below the time without contact
+	// after which the provider gives a host up.
+	Renew time.Duration
+	// Repair is how often everything is compared and corrected when nothing changes.
+	Repair time.Duration
+	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
+	// it is not ready, and tries again.
+	Patience time.Duration
+	// BootID names this boot of the host. Default: the kernel's.
+	BootID func() (string, error)
+	Log    logr.Logger
+}
+
+// bell wakes a loop up. Rung many times, it wakes it once.
+type bell chan struct{}
+
+func (b bell) ring() {
+	select {
+	case b <- struct{}{}:
+	default:
+	}
+}
+
+// effect is a state that the kernel goes by.
+type effect struct {
+	changes, taps uint64
+	vpcs          map[types.UID]ovnlocal.VPC
+}
+
+// Node is the agent.
+type Node struct {
+	networkpluginv1alpha1.UnimplementedNetworkPluginServer
+	cfg    Config
+	follow *follower
+
+	work, orders, news bell
+
+	// mu is for what follows. It is never held while OVN or the API server is waited for.
+	mu    sync.Mutex
+	local Local
+	noOVN error // why there is no local
+	rec   *record
+	// lost says why there is no record of this boot, though the host has taps of it.
+	lost error
+	// taps counts the changes of the record that Apply has to see.
+	taps    uint64
+	effect  *effect
+	applied *v1alpha1.Version
+	// trouble is why the host is not ready.
+	trouble string
+	// turned is closed, and replaced, when effect or trouble changes.
+	turned chan struct{}
+	// closing are the orders to close that are being carried out.
+	closing map[string]bool
+	// begun is the UID of the HostState, once a state is in effect in which this host is dropped for it: so
+	// it closed each port which that state does not name.
+	begun types.UID
+}
+
+// New reads the record. It changes nothing on the host yet.
+func New(cfg Config) (*Node, error) {
+	for d, def := range map[*time.Duration]time.Duration{&cfg.Renew: 4 * time.Second, &cfg.Repair: 10 * time.Second, &cfg.Patience: 30 * time.Second} {
+		if *d <= 0 {
+			*d = def
+		}
+	}
+	if cfg.BootID == nil {
+		cfg.BootID = bootID
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		return nil, err
+	}
+	n := &Node{
+		cfg: cfg, work: make(bell, 1), orders: make(bell, 1), news: make(bell, 1),
+		trouble: "the agent starts", noOVN: errors.New("the agent is not connected to OVN yet"), turned: make(chan struct{}), closing: map[string]bool{},
+	}
+	n.follow = &follower{host: cfg.Host, api: cfg.API, changed: n.work.ring, orders: n.orders.ring}
+	boot, err := cfg.BootID()
+	if err != nil {
+		return nil, err
+	}
+	if n.rec, err = loadRecord(cfg.StateDir, boot); err != nil {
+		return nil, err
+	}
+	if n.rec == nil {
+		// A first start, or the record is gone. Then a tap may be that of a running VM, and nobody knows
+		// whether its port was ordered to close.
+		n.rec = newRecord(boot)
+		switch taps, err := cfg.Taps.List(); {
+		case err != nil:
+			return nil, err
+		case len(taps) > 0:
+			n.lost = fmt.Errorf("%s is gone, and the host has the taps %s: move its VMs away and restart the host", recordFile(cfg.StateDir), strings.Join(taps, ", "))
+			n.trouble = n.lost.Error()
+		default:
+			err = n.rec.save(cfg.StateDir)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return n, nil
+}
+
+// Run does the work until ctx ends. Then everything on the host stays as it is.
+func (n *Node) Run(ctx context.Context) {
+	n.follow.run(ctx)
+	var wg sync.WaitGroup
+	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.reportAlways} {
+		wg.Go(func() { loop(ctx) })
+	}
+	wg.Wait()
+}
+
+// wait returns false if ctx ended before d.
+func wait(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func (n *Node) connect(ctx context.Context) {
+	for {
+		try, cancel := context.WithTimeout(ctx, n.cfg.Patience)
+		l, err := n.cfg.Connect(try)
+		cancel()
+		if err == nil {
+			n.mu.Lock()
+			n.local = l
+			n.mu.Unlock()
+			n.work.ring()
+			n.orders.ring()
+			return
+		}
+		n.mu.Lock()
+		n.noOVN = err
+		n.mu.Unlock()
+		if !wait(ctx, time.Second) {
+			return
+		}
+	}
+}
+
+// ovn returns the OVN of the host, if it is there yet.
+func (n *Node) ovn() (Local, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.local == nil {
+		return nil, n.noOVN
+	}
+	return n.local, nil
+}
+
+// say sets why the host is not ready, or "".
+func (n *Node) say(trouble string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.lost != nil {
+		trouble = n.lost.Error()
+	}
+	if trouble == n.trouble {
+		return
+	}
+	if n.trouble = trouble; trouble != "" {
+		n.cfg.Log.Info("not ready", "reason", trouble)
+	} else {
+		n.cfg.Log.Info("ready")
+	}
+	n.turnLocked()
+	n.news.ring()
+}
+
+func (n *Node) turnLocked() {
+	close(n.turned)
+	n.turned = make(chan struct{})
+}
+
+// commitLocked writes a changed record to the disk, and then goes by it.
+func (n *Node) commitLocked(next *record) error {
+	if reflect.DeepEqual(next, n.rec) {
+		return nil
+	}
+	if n.lost == nil { // else the next start would take it for the whole record
+		if err := next.save(n.cfg.StateDir); err != nil {
+			return fmt.Errorf("writing the agent's record: %w", err)
+		}
+	}
+	n.rec = next
+	return nil
+}
+
+// obeyAlways carries out the orders to close.
+func (n *Node) obeyAlways(ctx context.Context) {
+	for {
+		n.follow.tend(ctx)
+		n.obey(ctx)
+		n.work.ring()
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.orders:
+		}
+	}
+}
+
+func (n *Node) obey(ctx context.Context) {
+	hs := n.follow.hostState()
+	if hs == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.local == nil {
+		return
+	}
+	for _, id := range hs.Spec.Close {
+		// The UID of the HostState is no attachment: see begun.
+		if types.UID(id) != hs.UID && !n.rec.Closed[id] && !n.closing[id] {
+			n.closing[id] = true
+			go n.close(ctx, n.local, id)
+		}
+	}
+	n.news.ring()
+}
+
+// close closes a port for good, also one that the agent does not know, and writes that down before it says
+// so. It tries until it did.
+func (n *Node) close(ctx context.Context, local Local, id string) {
+	for pause := 50 * time.Millisecond; ; pause = min(2*pause, time.Second) {
+		try, cancel := context.WithTimeout(ctx, n.cfg.Patience)
+		err := local.Close(try, id, TapName(id))
+		cancel()
+		if err == nil {
+			n.mu.Lock()
+			next := n.rec.clone()
+			next.Closed[id] = true
+			if err = n.commitLocked(next); err == nil {
+				delete(n.closing, id)
+				n.taps++
+			}
+			n.mu.Unlock()
+		}
+		if err == nil {
+			n.cfg.Log.Info("closed for good", "attachment", id)
+			n.news.ring()
+			n.work.ring()
+			return
+		}
+		n.cfg.Log.Error(err, "closing a port", "attachment", id)
+		if !wait(ctx, pause) {
+			return
+		}
+	}
+}
+
+// applyAlways brings OVN to what the provider says: after each change, and every now and then.
+func (n *Node) applyAlways(ctx context.Context) {
+	pause := n.cfg.Repair
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.work:
+		case <-time.After(pause):
+			n.mu.Lock()
+			n.taps++ // compare everything, also if nothing changed
+			n.mu.Unlock()
+		}
+		if err := n.apply(ctx); ctx.Err() != nil {
+			return
+		} else if err != nil {
+			n.say(err.Error())
+			pause = min(time.Second, n.cfg.Repair)
+			// It will not get better within the same moment.
+			if !wait(ctx, 100*time.Millisecond) {
+				return
+			}
+		} else {
+			n.say("")
+			pause = n.cfg.Repair
+		}
+	}
+}
+
+// apply brings OVN to what the provider says, unless it is there already, and waits until it is in effect.
+func (n *Node) apply(ctx context.Context) error {
+	local, err := n.ovn()
+	if err != nil {
+		return err
+	}
+	s, err := n.follow.see()
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	want, taps, done, err := n.wantLocked(s)
+	n.mu.Unlock()
+	if err != nil || done {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience)
+	defer cancel()
+	if err := local.Apply(ctx, want); err != nil {
+		return err
+	}
+	if n.cfg.Filled != "" {
+		if err := local.Filled(ctx); err != nil {
+			return err
+		}
+		if err := os.WriteFile(n.cfg.Filled, nil, 0o600); err != nil {
+			return err
+		}
+	}
+	if err := local.Settled(ctx); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs}
+	if slices.Contains(s.close, string(s.uid)) && s.dropped(n.cfg.Host, string(s.uid)) {
+		n.begun = s.uid
+	}
+	n.turnLocked()
+	n.mu.Unlock()
+	n.advance(s)
+	n.news.ring()
+	return n.sweep()
+}
+
+// wantLocked is what OVN has to have. done: it does, and nothing changed since.
+func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool, err error) {
+	if n.lost != nil {
+		return want, 0, false, n.lost
+	}
+	if a := n.rec.Applied; a != nil && a.History == s.version.History && older(s.version.ResourceVersion, a.ResourceVersion) {
+		return want, 0, false, fmt.Errorf("the provider's API is at version %s, and this host has been at %s of the same history: was its store restored from a backup without saying so?", s.version.ResourceVersion, a.ResourceVersion)
+	}
+	if e := n.effect; e != nil && e.changes == s.changes && e.taps == n.taps && len(s.missing) == 0 {
+		return want, 0, true, nil
+	}
+	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}}
+	for _, uid := range s.missing {
+		// At the start its rows may be there, of the time before. Later it is as it was, or not there yet.
+		if n.effect == nil {
+			return want, 0, false, fmt.Errorf("the provider's API did not say everything yet: the VPCs %s are missing", uids(s.missing))
+		}
+		if v, there := n.effect.vpcs[uid]; there {
+			want.VPCs[uid] = v
+		}
+	}
+	for id, a := range n.rec.Attachments {
+		// The order may be here before the agent began with it, and an Endpoint that still names the
+		// attachment comes from another watch.
+		if a.MTU > 0 && !n.rec.Closed[id] && !slices.Contains(s.close, id) {
+			want.Taps[id] = TapName(id)
+		}
+	}
+	return want, n.taps, false, n.ensureTapsLocked()
+}
+
+// ensureTapsLocked makes taps again that somebody deleted.
+func (n *Node) ensureTapsLocked() error {
+	have, err := n.cfg.Taps.List()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for id, a := range n.rec.Attachments {
+		if a.MTU > 0 && !slices.Contains(have, TapName(id)) {
+			errs = append(errs, n.cfg.Taps.Ensure(TapName(id), a.MTU))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// sweep deletes taps of ours that no attachment has, but for one that a VM has open. Their ports are
+// closed.
+func (n *Node) sweep() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	taps, err := n.cfg.Taps.List()
+	if err != nil {
+		return err
+	}
+	ours := map[string]bool{}
+	for id := range n.rec.Attachments {
+		ours[TapName(id)] = true
+	}
+	var errs []error
+	for _, tap := range taps {
+		if ours[tap] {
+			continue
+		}
+		used, err := n.cfg.Taps.InUse(tap)
+		if err == nil && !used {
+			n.cfg.Log.Info("deleting a tap that nobody has", "tap", tap)
+			err = n.cfg.Taps.Delete(tap)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// advance notes the version of s as applied, if s is what is in effect.
+func (n *Node) advance(s *seen) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if e := n.effect; e == nil || e.changes != s.changes || len(s.missing) > 0 || n.lost != nil {
+		return
+	}
+	if a := n.applied; a != nil && a.History == s.version.History && !older(a.ResourceVersion, s.version.ResourceVersion) {
+		return
+	}
+	next := n.rec.clone()
+	next.Applied = &s.version
+	if err := n.commitLocked(next); err != nil {
+		n.cfg.Log.Error(err, "the applied version")
+		return
+	}
+	n.applied = &s.version
+}
+
+// reportAlways writes the status of the own HostState: as a sign of life, and at once when there is news.
+func (n *Node) reportAlways(ctx context.Context) {
+	tick := time.NewTicker(n.cfg.Renew)
+	defer tick.Stop()
+	said := ""
+	for {
+		if err := n.report(ctx); err != nil && ctx.Err() == nil && err.Error() != said {
+			said = err.Error()
+			n.cfg.Log.Error(err, "telling the provider how this host is")
+		} else if err == nil {
+			said = ""
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		case <-n.news:
+		}
+	}
+}
+
+func (n *Node) report(ctx context.Context) error {
+	hs := n.follow.hostState()
+	if hs == nil {
+		return errors.New("the provider has no HostState for this host yet, or did not say so")
+	}
+	// A watch on which nothing happens says now and then how far it is.
+	if s, err := n.follow.see(); err == nil {
+		n.advance(s)
+	}
+	n.mu.Lock()
+	closed := []string{}
+	for _, id := range hs.Spec.Close {
+		if n.rec.Closed[id] || n.begun == hs.UID && id == string(hs.UID) {
+			closed = append(closed, id)
+		}
+	}
+	// Each field is there, as one that is missing would stay what it is.
+	status := map[string]any{
+		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
+		"applied": n.applied, "ready": n.trouble == "", "message": n.trouble,
+	}
+	n.mu.Unlock()
+	// Only if it is still the same HostState: another one begins anew.
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": hs.UID}, "status": status})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, n.cfg.Renew)
+	defer cancel()
+	to := &v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: hs.Name}}
+	return n.cfg.API.Status().Patch(ctx, to, client.RawPatch(types.MergePatchType, patch))
+}

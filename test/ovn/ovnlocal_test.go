@@ -424,6 +424,48 @@ func TestEmptyDatabase(t *testing.T) {
 	}
 }
 
+// The host's containers start again with new databases, and the VMs run on. ovn-controller starts once
+// they are filled, and nobody notices.
+func TestStartWithEmptyDatabases(t *testing.T) {
+	w := newWorld(t)
+	x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2")
+	x.place()
+	y.place()
+	w.apply()
+	from, to := x.sendTo(y), y.sendTo(x)
+	from.starts(t)
+	to.starts(t)
+	began := time.Now()
+	programs := []string{"ovn-controller", "ovn-northd", "ovsdb-nb", "ovsdb-sb"}
+	for _, p := range programs {
+		run(t, "lab", "stop", "h1", p)
+	}
+	for _, db := range []string{"nb", "sb"} {
+		file := "/run/lab/hosts/h1/" + db + ".db"
+		run(t, "bash", "-c", "head -n 2 "+file+" > /run/empty && mv /run/empty "+file)
+	}
+	for _, p := range programs[1:] {
+		run(t, "lab", "start", "h1", p)
+	}
+	for _, db := range []string{"nb", "sb"} {
+		run(t, "bash", "-c", "until [ -S /run/lab/hosts/h1/"+db+".sock ]; do sleep 0.02; done")
+	}
+	w.connect("h1")
+	must(t, w.locals["h1"].Apply(w.ctx(), w.state("h1")))
+	must(t, w.locals["h1"].Filled(w.ctx()))
+	filled := time.Now()
+	run(t, "lab", "start", "h1", "ovn-controller")
+	must(t, w.locals["h1"].Settled(w.ctx()))
+	time.Sleep(300 * time.Millisecond)
+	from.starts(t)
+	to.starts(t)
+	a, b := from.gap(began), to.gap(began)
+	t.Logf("filled after %v. In the longest gap %v from the VM, %v to it", filled.Sub(began), a, b)
+	if max(a, b) > 200*time.Millisecond {
+		t.Error("that is too long")
+	}
+}
+
 // A VM without any address gets them from its own host, and a route.
 func TestDHCP(t *testing.T) {
 	w := newWorld(t)

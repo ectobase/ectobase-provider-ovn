@@ -1,0 +1,528 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package ovn
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/internal/pkitest"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
+)
+
+// central is where the API server runs in the lab.
+const central = "10.9.0.254"
+
+const theVPC, vpcNumber = types.UID("v"), int32(1_000_100)
+
+// provider is the API server with its etcd, and with the test as its controller.
+type provider struct {
+	t      *testing.T
+	dir    string
+	client client.Client
+	agents map[string]*agent // of each host of the lab
+}
+
+// daemon starts a program that ends with the test.
+func daemon(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	log := &bytes.Buffer{}
+	c := exec.Command(name, args...)
+	c.Stdout, c.Stderr = log, log
+	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	started := make(chan error)
+	go func() { // the thread that starts it has to live as long as it does
+		runtime.LockOSThread()
+		started <- c.Start()
+		select {}
+	}()
+	must(t, <-started)
+	t.Cleanup(func() {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		if t.Failed() {
+			t.Logf("%s:\n%s", name, log.Bytes()[max(0, log.Len()-4000):])
+		}
+	})
+	return c
+}
+
+func eventually(t *testing.T, what string, f func() error) {
+	t.Helper()
+	var err error
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if err = f(); err == nil {
+			return
+		}
+	}
+	t.Fatalf("%s: %v", what, err)
+}
+
+func newProvider(t *testing.T) *provider {
+	names := hosts(t)
+	if len(names) < 2 {
+		t.Skip("needs two hosts")
+	}
+	p := &provider{t: t, dir: t.TempDir(), agents: map[string]*agent{}}
+	write := func(name string, b []byte) string {
+		f := filepath.Join(p.dir, name)
+		must(t, os.WriteFile(f, b, 0o600))
+		return f
+	}
+	own, cell := pkitest.New(t, "own"), pkitest.New(t, "cell")
+	serving := own.Issue(t, "ectobase-ovn-apiserver")
+	const etcd = "http://127.0.0.1:2379"
+	daemon(t, "etcd", "--data-dir="+filepath.Join(p.dir, "etcd"), "--log-level=error", "--listen-client-urls="+etcd, "--advertise-client-urls="+etcd)
+	daemon(t, "ectobase-ovn-apiserver", "--etcd-servers="+etcd, "--bind-address="+central, "--secure-port=6443", "--cert-dir="+p.dir,
+		"--tls-cert-file="+write("serving.pem", serving.Cert), "--tls-private-key-file="+write("serving.key", serving.Key),
+		"--controller-ca-file="+write("own.pem", own.PEM),
+		"--central-kubeconfig="+write("central", []byte(`{apiVersion: v1, kind: Config, clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}], contexts: [{name: c, context: {cluster: c}}], current-context: c}`)))
+
+	scheme := kruntime.NewScheme()
+	must(t, errors.Join(v1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)))
+	me := own.Issue(t, "ectobase-ovn-controller")
+	eventually(t, "the API server", func() (err error) {
+		// A new client each time: one remembers which kinds there are.
+		p.client, err = client.New(&rest.Config{Host: "https://" + central + ":6443", QPS: -1,
+			TLSClientConfig: rest.TLSClientConfig{CAData: own.PEM, CertData: me.Cert, KeyData: me.Key}}, client.Options{Scheme: scheme})
+		if err != nil {
+			return err
+		}
+		return client.IgnoreAlreadyExists(p.client.Create(t.Context(), &recordv1alpha1.History{
+			ObjectMeta: metav1.ObjectMeta{Name: recordv1alpha1.HistoryName}, Spec: recordv1alpha1.HistorySpec{ID: "one", Served: true}}))
+	})
+	p.create(&recordv1alpha1.ClientCA{ObjectMeta: metav1.ObjectMeta{Name: "cell.a"}, Spec: recordv1alpha1.ClientCASpec{Cell: "a", CABundle: cell.PEM}},
+		&v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(theVPC)}, Spec: v1alpha1.VPCStateSpec{Number: vpcNumber, MTU: 1400,
+			Subnets: []v1alpha1.SubnetState{{UID: "s", Number: vpcNumber + 1, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"}}}})
+	for _, h := range names {
+		pair := cell.Issue(t, "system:hypervisor:"+h, "ectobase:hypervisors")
+		at := strings.Trim(strings.TrimSpace(on(t, h, "ovs-vsctl", "get", "open_vswitch", ".", "external_ids:ovn-encap-ip")), `"`)
+		name := "a." + h
+		p.create(&v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.TunnelHostSpec{Address: at}},
+			&v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostStateSpec{VPCs: []types.UID{theVPC}}})
+		p.rename(h, name)
+		t.Cleanup(func() { p.rename(h, h) })
+		run, state := "/run/lab/hosts/"+h, filepath.Join(p.dir, h)
+		a := &agent{p: p, host: h, name: name, sock: filepath.Join(state, "s"), flags: []string{
+			"--host=" + name, "--tunnel-address=" + at, "--server=https://" + central + ":6443", "--server-ca-file=" + write("own.pem", own.PEM),
+			"--cert-file=" + write(h+".pem", pair.Cert), "--key-file=" + write(h+".key", pair.Key),
+			"--northbound=unix:" + run + "/nb.sock", "--southbound=unix:" + run + "/sb.sock", "--openvswitch=unix:" + run + "/db.sock", "--openvswitch-run-dir=" + run,
+			"--endpoint=unix://" + filepath.Join(state, "s"), "--state-dir=" + state, "--renew-interval=500ms", "--ovn-timeout=3s", "--filled-file=" + filepath.Join(state, "filled"),
+		}}
+		p.agents[h] = a
+		conn, err := grpc.NewClient("unix://"+a.sock, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		must(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		a.plugin = networkpluginv1alpha1.NewNetworkPluginClient(conn)
+		t.Cleanup(a.clean)
+		a.start()
+	}
+	for _, a := range p.agents {
+		a.says("that it is ready", ready)
+	}
+	return p
+}
+
+// rename gives the OVN of a host of the lab another name.
+func (p *provider) rename(host, name string) {
+	run(p.t, "lab", "stop", host, "ovn-controller")
+	on(p.t, host, "ovs-vsctl", "set", "open_vswitch", ".", "external_ids:system-id="+name)
+	// OVN waits for whoever is in here, also for one of the old name.
+	on(p.t, host, "ovn-sbctl", "--all", "destroy", "Chassis_Private", "--", "--all", "destroy", "Chassis")
+	run(p.t, "lab", "start", host, "ovn-controller")
+}
+
+func (p *provider) create(all ...client.Object) {
+	p.t.Helper()
+	for _, o := range all {
+		must(p.t, p.client.Create(p.t.Context(), o))
+	}
+}
+
+// agent is an ectobase-ovn-node on a host.
+type agent struct {
+	p                *provider
+	host, name, sock string
+	flags            []string
+	cmd              *exec.Cmd
+	plugin           networkpluginv1alpha1.NetworkPluginClient
+}
+
+func (a *agent) start() {
+	a.p.t.Helper()
+	program, err := exec.LookPath("ectobase-ovn-node")
+	must(a.p.t, err)
+	a.cmd = daemon(a.p.t, "ip", slices.Concat([]string{"netns", "exec", a.host, program}, a.flags)...)
+}
+
+// kill ends it at once, wherever it is.
+func (a *agent) kill() {
+	_ = a.cmd.Process.Kill()
+	_ = a.cmd.Wait()
+}
+
+// clean takes away what the agent leaves on the host, as it is meant to.
+func (a *agent) clean() {
+	a.kill()
+	for _, tap := range a.taps() {
+		output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-port", "br-int", tap)
+		output("ip", "-n", a.host, "link", "del", tap)
+	}
+	for _, table := range []string{"Logical_Switch", "Logical_Router", "DHCP_Options"} {
+		output("lab", "on", a.host, "ovn-nbctl", "--all", "destroy", table)
+	}
+}
+
+func (a *agent) taps() []string {
+	var taps []string
+	for word := range strings.FieldsSeq(output("ip", "-n", a.host, "-brief", "link", "show")) {
+		if strings.HasPrefix(word, node.TapPrefix) {
+			taps = append(taps, word)
+		}
+	}
+	return taps
+}
+
+func (a *agent) ports() []string {
+	return strings.Fields(on(a.p.t, a.host, "ovs-vsctl", "list-ports", "br-int"))
+}
+
+func (a *agent) state() (v1alpha1.HostState, error) {
+	hs := v1alpha1.HostState{}
+	err := a.p.client.Get(context.Background(), client.ObjectKey{Name: a.name}, &hs)
+	return hs, err
+}
+
+func ready(hs v1alpha1.HostState) bool { return hs.Status.Ready }
+
+func closed(id string) func(v1alpha1.HostState) bool {
+	return func(hs v1alpha1.HostState) bool { return slices.Contains(hs.Status.Closed, id) }
+}
+
+// says waits until the host says something in its HostState.
+func (a *agent) says(what string, f func(v1alpha1.HostState) bool) {
+	a.p.t.Helper()
+	eventually(a.p.t, a.name+" says "+what, func() error {
+		hs, err := a.state()
+		if err == nil && !f(hs) {
+			err = fmt.Errorf("it says %+v", hs.Status)
+		}
+		return err
+	})
+}
+
+func (a *agent) order(ids ...string) {
+	a.p.t.Helper()
+	eventually(a.p.t, "an order to close", func() error {
+		hs, err := a.state()
+		if err != nil {
+			return err
+		}
+		hs.Spec.Close = ids
+		return a.p.client.Update(context.Background(), &hs)
+	})
+}
+
+// attach is what core does, again and again until it is there.
+func (a *agent) attach(id string, number int32) *networkpluginv1alpha1.AttachResponse {
+	a.p.t.Helper()
+	b, err := ovncontext.Context{
+		Namespace: "n", VPC: ovncontext.Numbered{UID: theVPC, Number: vpcNumber, Name: "v"},
+		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: "s", Number: vpcNumber + 1, Name: "s"}, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"},
+		Interface: ovncontext.Numbered{UID: types.UID(id), Number: number, Name: id},
+		Addresses: []ovncontext.Address{{Name: "v4", Address: fmt.Sprintf("10.0.1.%d", number)}, {Name: "v6", Address: fmt.Sprintf("fd00:0:0:1::%x", number)}},
+	}.Encode()
+	must(a.p.t, err)
+	var got *networkpluginv1alpha1.AttachResponse
+	eventually(a.p.t, "attach "+id, func() (err error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		got, err = a.plugin.Attach(ctx, &networkpluginv1alpha1.AttachRequest{AttachmentId: id, Subject: subjectOf(id), Epoch: 1,
+			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: b, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}})
+		return err
+	})
+	return got
+}
+
+func subjectOf(id string) *corev1alpha1.NetworkSubject {
+	return &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}
+}
+
+func (a *agent) detach(id string) {
+	a.p.t.Helper()
+	eventually(a.p.t, "detach "+id, func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := a.plugin.Detach(ctx, &networkpluginv1alpha1.DetachRequest{AttachmentId: id, Subject: subjectOf(id), Epoch: 1})
+		return err
+	})
+}
+
+func (p *provider) endpoint(name string, number int32, a *agent, id string) *v1alpha1.Endpoint {
+	return &v1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.EndpointSpec{VPC: theVPC, Subnet: "s", Number: number, Holder: "m-" + id + ".eth0",
+		Addresses: []string{fmt.Sprintf("10.0.1.%d", number), fmt.Sprintf("fd00:0:0:1::%x", number)}, Place: &v1alpha1.Place{Host: a.name, Attachment: id}}}
+}
+
+// openTap opens a tap in a network namespace as Cloud Hypervisor does, and sets it up. It makes one that
+// is not there.
+func openTap(t *testing.T, ns, name string) *os.File {
+	t.Helper()
+	var f *os.File
+	done := make(chan error)
+	go func() {
+		runtime.LockOSThread() // and never unlocked
+		done <- func() error {
+			h, err := netns.GetFromName(ns)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = h.Close() }()
+			if err := netns.Set(h); err != nil {
+				return err
+			}
+			fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+			if err != nil {
+				return err
+			}
+			r, err := unix.NewIfreq(name)
+			if err == nil {
+				r.SetUint16(unix.IFF_TAP | unix.IFF_NO_PI | unix.IFF_VNET_HDR)
+				err = unix.IoctlIfreq(fd, unix.TUNSETIFF, r)
+			}
+			if err != nil {
+				_ = unix.Close(fd)
+				return err
+			}
+			// Not before: a file without a tap never wakes who waits for it.
+			f = os.NewFile(uintptr(fd), name)
+			return nil
+		}()
+	}()
+	must(t, <-done)
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+// run starts a guest on the tap of an attachment.
+func (a *agent) run(name string, number int32, dev *networkpluginv1alpha1.AttachResponse) *vm {
+	t := a.p.t
+	t.Helper()
+	tap := dev.GetDevice().GetTap().GetName()
+	g := &vm{w: &world{t: t}, name: name, ns: "vm-" + name, host: a.host, tap: tap,
+		v4: netip.MustParseAddr(fmt.Sprintf("10.0.1.%d", number)), v6: netip.MustParseAddr(fmt.Sprintf("fd00:0:0:1::%x", number))}
+	output("ip", "netns", "del", g.ns)
+	run(t, "ip", "netns", "add", g.ns)
+	t.Cleanup(func() { output("ip", "netns", "del", g.ns) })
+	// Go looks once whether there is IPv6, at the address of lo.
+	run(t, "ip", "-n", g.ns, "link", "set", "lo", "up")
+	outside, inside := openTap(t, a.host, tap), openTap(t, g.ns, "eth0")
+	run(t, "ip", "-n", a.host, "link", "set", tap, "up")
+	run(t, "ip", "netns", "exec", g.ns, "sysctl", "-qw", "net.ipv6.conf.eth0.accept_dad=0", "net.ipv6.conf.eth0.accept_ra=0")
+	run(t, "ip", "-n", g.ns, "link", "set", "eth0", "address", dev.GetMac(), "mtu", fmt.Sprint(dev.GetMtu()), "up")
+	run(t, "ip", "-n", g.ns, "addr", "add", g.v4.String()+"/24", "dev", "eth0")
+	run(t, "ip", "-n", g.ns, "addr", "add", g.v6.String()+"/64", "dev", "eth0")
+	for _, d := range [][2]*os.File{{outside, inside}, {inside, outside}} {
+		go func() {
+			b := make([]byte, 70000)
+			for {
+				n, err := d[0].Read(b)
+				if errors.Is(err, os.ErrClosed) || errors.Is(err, unix.EBADFD) {
+					return
+				}
+				if err != nil { // it is down
+					time.Sleep(5 * time.Millisecond)
+					continue
+				}
+				_, _ = d[1].Write(b[:n])
+			}
+		}()
+	}
+	g.answer()
+	return g
+}
+
+// The agent as it will be: real taps, a real OVN, and the real API server.
+func TestNode(t *testing.T) {
+	p := newProvider(t)
+	one, two := p.agents["h1"], p.agents["h2"]
+	x, y := one.run("x", 5, one.attach("x-1", 5)), two.run("y", 6, two.attach("y-1", 6))
+	x.reaches(y, "nobody")
+	if slices.Contains(one.ports(), x.tap) {
+		t.Error("the port of x is open, and nobody placed it")
+	}
+	place := time.Now()
+	p.create(p.endpoint("x", 5, one, "x-1"), p.endpoint("y", 6, two, "y-1"))
+	from, to := x.sendTo(y), y.sendTo(x)
+	from.starts(t)
+	to.starts(t)
+	t.Logf("they reach each other %v after they were placed", from.first().Sub(place))
+	x.reaches(y, y.ns)
+	y.reaches(x, x.ns)
+
+	began := time.Now()
+	one.kill()
+	time.Sleep(time.Second)
+	one.start()
+	one.says("that it is ready", func(hs v1alpha1.HostState) bool {
+		return ready(hs) && hs.Status.RenewTime.After(began.Add(time.Second))
+	})
+	time.Sleep(time.Second)
+	if a, b := from.gap(began), to.gap(began); max(a, b) > 200*time.Millisecond {
+		t.Errorf("without the agent, and when it came back: silent for %v and %v", a, b)
+	}
+
+	// OVN hangs, and with it the Apply for another interface.
+	for _, program := range []string{"ovn-controller", "ovn-northd", "ovsdb-nb", "ovsdb-sb"} {
+		freeze(t, "h1", program)
+	}
+	p.create(p.endpoint("z", 7, two, "z-1"))
+	time.Sleep(500 * time.Millisecond)
+	ordered := time.Now()
+	one.order("x-1")
+	one.says("that x is closed", closed("x-1"))
+	said := time.Now()
+	t.Logf("OVN hangs: x is closed %v after the order", said.Sub(ordered))
+	if said.Sub(ordered) > time.Second {
+		t.Error("that is too long")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if a, b := from.after(said), to.after(said); a+b > 0 {
+		t.Errorf("after it said so, %d packets came from x, and %d came to it", a, b)
+	}
+	one.says("that it is not ready", func(hs v1alpha1.HostState) bool { return !hs.Status.Ready && hs.Status.Message != "" })
+	for _, program := range []string{"ovsdb-nb", "ovsdb-sb", "ovn-northd", "ovn-controller"} {
+		thaw("h1", program)
+	}
+	one.says("that it is ready", ready)
+
+	// The order is gone, the Endpoint still names it, the guest sets its tap up again, and the agent starts anew.
+	one.order()
+	run(t, "ip", "-n", "h1", "link", "set", x.tap, "up")
+	one.kill()
+	again := time.Now()
+	one.start()
+	one.says("that it is ready", func(hs v1alpha1.HostState) bool { return ready(hs) && hs.Status.RenewTime.After(again) })
+	time.Sleep(time.Second)
+	if n := from.after(said) + to.after(said); n > 0 || slices.Contains(one.ports(), x.tap) {
+		t.Errorf("x is open again: %d packets", n)
+	}
+
+	// Open vSwitch hangs: y is silent, and the host does not say that it is closed.
+	freeze(t, "h2", "ovs-vswitchd")
+	two.order("y-1")
+	time.Sleep(2 * time.Second)
+	if hs, err := two.state(); err != nil || closed("y-1")(hs) {
+		t.Errorf("%v: Open vSwitch has the port, and the host says %+v", err, hs.Status)
+	}
+	if up := output("ip", "-n", "h2", "-brief", "link", "show", y.tap); !strings.Contains(up, "DOWN") {
+		t.Errorf("the tap of y: %s", up)
+	}
+	thaw("h2", "ovs-vswitchd")
+	two.says("that y is closed", closed("y-1"))
+
+	one.detach("x-1")
+	two.detach("y-1")
+	if left := slices.Concat(one.taps(), two.taps()); len(left) > 0 {
+		t.Errorf("taps are left: %v", left)
+	}
+}
+
+// The agent is killed again and again, wherever it is, and core and the provider go on with their work.
+func TestNodeKilled(t *testing.T) {
+	p := newProvider(t)
+	one, two := p.agents["h1"], p.agents["h2"]
+	y := two.run("y", 6, two.attach("y-1", 6))
+	p.create(p.endpoint("y", 6, two, "y-1"))
+	stop, stopped := make(chan struct{}), make(chan int)
+	go func() {
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				stopped <- n
+				return
+			// An Attach needs one life in which the state gets into effect, about a second.
+			case <-time.After(time.Duration(10+rand.IntN(2500)) * time.Millisecond):
+				_ = one.cmd.Process.Kill()
+				_ = one.cmd.Wait()
+				one.start()
+			}
+		}
+	}()
+	var gone []string
+	closedForGood := func() {
+		t.Helper()
+		ports := one.ports()
+		for _, id := range gone {
+			if slices.Contains(ports, node.TapName(id)) {
+				t.Errorf("the host said that %s is closed, and its port is there", id)
+			}
+		}
+	}
+	for i := range 15 {
+		id := fmt.Sprintf("x-%d", i)
+		number := int32(20 + i)
+		x := one.run(fmt.Sprintf("x%d", i), number, one.attach(id, number))
+		e := p.endpoint(id, number, one, id)
+		p.create(e)
+		eventually(t, id+" reaches y", func() error {
+			if got := x.ask(y.v6); got != y.ns {
+				return errors.New(got)
+			}
+			return nil
+		})
+		one.order(id)
+		one.says("that "+id+" is closed", closed(id))
+		gone = append(gone, id)
+		for range 5 {
+			closedForGood()
+			time.Sleep(50 * time.Millisecond)
+		}
+		if got := x.ask(y.v4); got != "nobody" {
+			t.Errorf("%s is closed, and %s answers", id, got)
+		}
+		one.order()
+		one.detach(id)
+		closedForGood()
+		must(t, p.client.Delete(t.Context(), e))
+	}
+	close(stop)
+	t.Logf("killed %d times", <-stopped)
+	one.says("that it is ready", ready)
+	eventually(t, "no tap is left", func() error {
+		if left := one.taps(); len(left) > 0 {
+			return fmt.Errorf("%v", left)
+		}
+		return nil
+	})
+	closedForGood()
+}

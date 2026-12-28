@@ -1,0 +1,154 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// ectobase-ovn-node is the agent of a host: core's NetworkPlugin there, and what brings the host's OVN to
+// what the provider says. Whatever it made goes on without it.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/go-logr/logr"
+	"google.golang.org/grpc"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/ectobase/ectobase/eri/socket"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+)
+
+type options struct {
+	endpoint      string
+	host, address string
+	api           rest.Config
+	ovn           ovnlocal.Config
+	state, filled string
+	sysctl        string
+	renew         time.Duration
+	patience      time.Duration
+	level         slog.Level
+}
+
+func parse(args []string) (*options, error) {
+	o := &options{}
+	fs := flag.NewFlagSet("ectobase-ovn-node", flag.ContinueOnError)
+	fs.StringVar(&o.host, "host", "", "The name of this host, <cell>.<host>. Open vSwitch has to have it as external_ids:system-id, and the certificate has to be that of the host. Required.")
+	fs.StringVar(&o.address, "tunnel-address", "", "The address that this host has the tunnels at: external_ids:ovn-encap-ip in Open vSwitch. Required.")
+	fs.StringVar(&o.api.Host, "server", "", "The URL of ectobase-ovn-apiserver. Required.")
+	fs.StringVar(&o.api.CAFile, "server-ca-file", "", "The CA of its certificate. Required.")
+	fs.StringVar(&o.api.CertFile, "cert-file", "", "The host's certificate, from the CA of its cell. It is read again when it changes. Required.")
+	fs.StringVar(&o.api.KeyFile, "key-file", "", "Its key. Required.")
+	fs.StringVar(&o.endpoint, "endpoint", "unix:///run/ectobase/plugins/ovn-node.sock", "The socket of the NetworkPlugin, where the computelet looks for its plugins.")
+	fs.StringVar(&o.state, "state-dir", "/var/lib/ectobase-ovn", "Where the agent keeps its record (node.json). It has to outlive the agent.")
+	fs.StringVar(&o.ovn.Northbound, "northbound", "unix:/run/ovn/ovnnb_db.sock", "OVN's northbound database on this host.")
+	fs.StringVar(&o.ovn.Southbound, "southbound", "unix:/run/ovn/ovnsb_db.sock", "OVN's southbound database on this host.")
+	fs.StringVar(&o.ovn.OpenVSwitch, "openvswitch", "unix:/run/openvswitch/db.sock", "The database of Open vSwitch on this host.")
+	fs.StringVar(&o.ovn.RunDir, "openvswitch-run-dir", "/run/openvswitch", "Where ovs-vswitchd has its pid file and its control socket.")
+	fs.StringVar(&o.filled, "filled-file", "", "A file that the agent makes once OVN's databases have everything. ovn-controller may start only then, if they began empty. Put it where the databases are. Default: none.")
+	fs.StringVar(&o.sysctl, "sysctl-dir", "/proc/sys/net", "The host's network sysctls. A container has them mounted elsewhere, as it may not write to its own.")
+	fs.DurationVar(&o.renew, "renew-interval", 4*time.Second, "How often the host gives a sign of life. The controller counts it as lost after --contact-timeout, so this has to be well below.")
+	fs.DurationVar(&o.patience, "ovn-timeout", 30*time.Second, "How long OVN and Open vSwitch have to follow a change, before the host says that it is not ready.")
+	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if _, _, ok := dataplane.SplitHostName(o.host); !ok {
+		return nil, fmt.Errorf("--host=%q is not of the form <cell>.<host>", o.host)
+	}
+	if _, err := netip.ParseAddr(o.address); err != nil {
+		return nil, fmt.Errorf("--tunnel-address: %w", err)
+	}
+	for name, v := range map[string]string{"server": o.api.Host, "server-ca-file": o.api.CAFile, "cert-file": o.api.CertFile, "key-file": o.api.KeyFile} {
+		if v == "" {
+			return nil, fmt.Errorf("--%s is required", name)
+		}
+	}
+	if o.renew <= 0 || o.patience <= 0 {
+		return nil, errors.New("--renew-interval and --ovn-timeout have to be above 0")
+	}
+	return o, nil
+}
+
+func main() {
+	o, err := parse(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	log := logr.FromSlogHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: o.level}))
+	klog.SetLogger(log)
+	ctrllog.SetLogger(log)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, o, log); err != nil {
+		log.Error(err, "ectobase-ovn-node ends")
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, o *options, log logr.Logger) error {
+	scheme := runtime.NewScheme()
+	if err := errors.Join(v1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)); err != nil {
+		return err
+	}
+	o.api.UserAgent = "ectobase-ovn-node"
+	api, err := client.NewWithWatch(&o.api, client.Options{Scheme: scheme, Mapper: node.Mapper()})
+	if err != nil {
+		return err
+	}
+	o.ovn.Host, o.ovn.Log = o.host, log.WithName("ovn")
+	n, err := node.New(node.Config{
+		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
+		Connect:  func(ctx context.Context) (node.Local, error) { return ovnlocal.New(ctx, o.ovn) },
+		Filled:   o.filled,
+		Renew:    o.renew,
+		Patience: o.patience,
+		Log:      log,
+	})
+	if err != nil {
+		return err
+	}
+	if path, ok := strings.CutPrefix(o.endpoint, "unix://"); ok {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+	}
+	l, err := socket.Listen(o.endpoint)
+	if err != nil {
+		return err
+	}
+	srv := grpc.NewServer()
+	n.Register(srv)
+	ctx, cancel := context.WithCancel(ctx)
+	ended := make(chan error, 1)
+	go func() {
+		defer cancel()
+		ended <- srv.Serve(l)
+	}()
+	log.Info("serving the NetworkPlugin", "endpoint", o.endpoint, "host", o.host)
+	n.Run(ctx)
+	srv.Stop()
+	return <-ended // nil, unless it ended by itself
+}

@@ -34,10 +34,11 @@ in
     lab
     (pkgs.writeShellScriptBin "on" ''exec lab on "$@"'')
   ] ++ (with pkgs; [
-    # Programs of other people that ./programs may name go here, such as etcd.
+    # Programs of other people that ./programs may name go here.
     conntrack-tools
     curl
     dhcpcd
+    etcd
     ethtool
     iproute2
     iputils
