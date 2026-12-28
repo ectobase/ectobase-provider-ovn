@@ -118,11 +118,10 @@ func (b *Backend) closingAt(ctx context.Context, host string) ([]closing, error)
 		if err != nil {
 			// The order goes out all the same. Only what is fenced is unknown.
 			b.cfg.Log.Error("reading a record", "error", err)
-			e = &entry{obj: o, runs: o.Spec.Runs}
 		}
 		for _, r := range e.runs {
 			if r.Host == host && r.State == recordv1alpha1.RunClosing {
-				all = append(all, closing{run: r, record: o.Name, fenced: e.st != nil && r.Epoch <= e.st.FencedUpTo})
+				all = append(all, closing{run: r, record: o.Name, fenced: e.cutOff(r)})
 			}
 		}
 	}
@@ -165,9 +164,19 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 	if err != nil {
 		return 0, err
 	}
+	served := true
+	if len(all) > 0 {
+		h, err := b.history(ctx)
+		if err != nil {
+			return 0, err
+		}
+		served = h != nil && h.Spec.Served
+	}
 	var open []closing
 	for _, c := range all {
-		if !slices.Contains(hs.Status.Closed, c.run.Attachment) {
+		// Until all is served again after a restore it stays on record, with the order: Reopen would
+		// find the run anew, and wait for its host once more.
+		if !served || !slices.Contains(hs.Status.Closed, c.run.Attachment) {
 			open = append(open, c)
 			continue
 		}

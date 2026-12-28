@@ -40,19 +40,21 @@ type entry struct {
 
 func (e *entry) name() string { return e.obj.Name }
 
-// decode reads what the record says of the epochs.
+// decode reads what the record says of the epochs. If it cannot, the entry has only the runs.
 func decode(o *recordv1alpha1.InterfaceRecord) (*entry, error) {
 	e := &entry{obj: o, runs: slices.Clone(o.Spec.Runs)}
 	if o.Spec.Subject == nil {
 		return e, nil
 	}
-	e.st = &subject.SubjectState{}
-	if err := json.Unmarshal(o.Spec.Subject.Raw, e.st); err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errUndecodable, o.Name, err)
+	st := &subject.SubjectState{}
+	err := json.Unmarshal(o.Spec.Subject.Raw, st)
+	if err == nil {
+		_, err = subject.LoadRecord(o.Name, st)
 	}
-	if _, err := subject.LoadRecord(o.Name, e.st); err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errUndecodable, o.Name, err)
+	if err != nil {
+		return e, fmt.Errorf("%w: %s: %w", errUndecodable, o.Name, err)
 	}
+	e.st = st
 	return e, nil
 }
 
@@ -73,16 +75,19 @@ func (b *Backend) read(ctx context.Context, name string) (*entry, error) {
 // follow from it (settle), and the write is on the version read. fn is called again if somebody
 // else was first. Its error is returned as it is, and then nothing is written.
 func (b *Backend) change(ctx context.Context, name string, fn func(*entry) error) (*entry, error) {
+	return b.write(ctx, name, false, fn)
+}
+
+// write is change, and repairs a record that cannot be decoded if it may: fn gets the runs then,
+// and has to know the epochs from elsewhere.
+func (b *Backend) write(ctx context.Context, name string, repair bool, fn func(*entry) error) (*entry, error) {
 	var lost error
 	for range writes {
 		cur, err := b.read(ctx, name)
-		if err != nil {
+		if err != nil && (!repair || !errors.Is(err, errUndecodable)) {
 			return nil, err
 		}
-		next, err := decode(cur.obj.DeepCopy())
-		if err != nil {
-			return nil, err
-		}
+		next, _ := decode(cur.obj.DeepCopy()) // the same error, if any
 		if err := fn(next); err != nil {
 			return nil, err
 		}
@@ -142,6 +147,13 @@ func (e *entry) settle() {
 			e.runs[i].State = recordv1alpha1.RunClosing
 		}
 	}
+}
+
+// cutOff says whether a run that has to be closed is over for good, so that its host is dropped if
+// it does not close the port: it was fenced, or it is a target that was over after a restore,
+// while the runs before it go on.
+func (e *entry) cutOff(r recordv1alpha1.Run) bool {
+	return e.st != nil && (r.Epoch <= e.st.FencedUpTo || slices.Contains(e.st.ReleasedTargets, r.Epoch))
 }
 
 // over reports whether the epochs alone refuse whoever comes with this one.
