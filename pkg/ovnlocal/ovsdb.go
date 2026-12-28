@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -200,10 +201,30 @@ func transact(ctx context.Context, c client.Client, ops []ovsdb.Operation) ([]ov
 		return nil, err
 	}
 	if wrong, err := ovsdb.CheckOperationResults(results, ops); err != nil {
-		return nil, fmt.Errorf("%w: %v", err, wrong)
+		// What only the commit found is err itself, and not in wrong.
+		all := []error{err}
+		for _, e := range wrong {
+			all = append(all, e)
+		}
+		err = fmt.Errorf("%w: %v", err, wrong)
+		if slices.ContainsFunc(all, func(e error) bool {
+			switch e.(type) {
+			case *ovsdb.ConstraintViolation, *ovsdb.DomainError, *ovsdb.RangeError, *ovsdb.ReferentialIntegrityViolation:
+				return true
+			}
+			return false
+		}) {
+			err = refused{err}
+		}
+		return nil, err
 	}
 	return results, nil
 }
+
+// refused is the error of a database that works, but does not take what it was given.
+type refused struct{ error }
+
+func (r refused) Unwrap() error { return r.error }
 
 // changes collects the operations of a transaction. The first mistake stays in err.
 type changes struct {

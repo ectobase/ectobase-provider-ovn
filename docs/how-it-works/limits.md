@@ -73,5 +73,8 @@ keeps its last state until it is back.
 - **OVN will come in containers of this provider.** The released versions in Ubuntu and Debian are too old: each new VM elsewhere
   made OVN compute everything again.
 - **The kernel needs Open vSwitch and Geneve.**
+- **A VPC that the host cannot write into its OVN holds up only itself.** That takes a mistake of the provider. The VMs of that VPC
+  keep what they have, but for what the provider took back, and nothing new of it gets in effect. New VMs of it do not start there, and
+  the message in the host's `HostState` names the VPC. All other VPCs go on.
 - **It can run next to evpn**, as they use different ports. A cluster network that uses Open vSwitch itself, or Geneve on the same
   port, needs care.

@@ -173,7 +173,7 @@ type HostStateStatus struct {
 	Applied *Version
 	// Ready: the host can take a VM.
 	Ready bool
-	// Message says why it is not ready.
+	// Message says why it is not ready, or what is wrong with single VPCs while it is.
 	Message string
 }
 

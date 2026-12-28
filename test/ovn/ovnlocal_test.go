@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // Two VPCs with the same ranges and addresses. Each VM reaches those of its own VPC, on the same host and
@@ -137,7 +139,8 @@ func TestClose(t *testing.T) {
 			}
 			thaw("h1", hangs)
 			// An Apply that began with what was true before.
-			must(t, w.locals["h1"].Apply(w.ctx(), old))
+			_, err := w.locals["h1"].Apply(w.ctx(), old)
+			must(t, err)
 			must(t, w.locals["h1"].Settled(w.ctx()))
 			run(t, "ip", "-n", "h1", "link", "set", x.tap, "up")
 			time.Sleep(200 * time.Millisecond)
@@ -164,7 +167,7 @@ func TestCloseWithoutOpenVSwitch(t *testing.T) {
 			short, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 			defer cancel()
 			z.place()
-			go func() { _ = w.locals["h1"].Apply(short, w.state("h1")) }() // it wants to open a4
+			go func() { _, _ = w.locals["h1"].Apply(short, w.state("h1")) }() // it wants to open a4
 			time.Sleep(100 * time.Millisecond)
 			began := time.Now()
 			for _, g := range []*vm{x, z} {
@@ -451,7 +454,8 @@ func TestStartWithEmptyDatabases(t *testing.T) {
 		run(t, "bash", "-c", "until [ -S /run/lab/hosts/h1/"+db+".sock ]; do sleep 0.02; done")
 	}
 	w.connect("h1")
-	must(t, w.locals["h1"].Apply(w.ctx(), w.state("h1")))
+	_, err := w.locals["h1"].Apply(w.ctx(), w.state("h1"))
+	must(t, err)
 	must(t, w.locals["h1"].Filled(w.ctx()))
 	filled := time.Now()
 	run(t, "lab", "start", "h1", "ovn-controller")
@@ -463,6 +467,106 @@ func TestStartWithEmptyDatabases(t *testing.T) {
 	t.Logf("filled after %v. In the longest gap %v from the VM, %v to it", filled.Sub(began), a, b)
 	if max(a, b) > 200*time.Millisecond {
 		t.Error("that is too long")
+	}
+}
+
+// A VPC that cannot be written keeps what is still right of it, and loses what is not. Another VPC, and a
+// drop, get in effect as ever, also after a restart of the agent.
+func TestBrokenVPC(t *testing.T) {
+	for name, spoil := range map[string]func(*ovnlocal.VPC){
+		"it makes no sense": func(v *ovnlocal.VPC) { v.Subnets[1].IPv4 = "10.0.2.0/99" },
+		"the database refuses it": func(v *ovnlocal.VPC) {
+			v.Subnets = append(v.Subnets, v1alpha1.SubnetState{UID: "b-one", Number: 1_000_005, IPv4: "10.0.3.0/24"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			h1 := func() {
+				t.Helper()
+				wrong, err := w.locals["h1"].Apply(w.ctx(), w.state("h1"))
+				must(t, err)
+				if len(wrong.VPCs) != 1 || wrong.VPCs["a"] == nil || wrong.Ports != nil {
+					t.Fatalf("wrong is %+v", wrong)
+				}
+				must(t, w.locals["h1"].Settled(w.ctx()))
+			}
+			x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2")
+			here, there := w.boot("a", "one", "a3", 13, "h1"), w.boot("a", "one", "a4", 14, "h2")
+			other := w.boot("b", "one", "b1", 11, "h1")
+			for _, g := range []*vm{x, y, here, there, other} {
+				g.place()
+			}
+			w.apply()
+			from, to := x.sendTo(y), y.sendTo(x)
+			from.starts(t)
+			to.starts(t)
+			x.reaches(there, there.ns)
+			here.reaches(y, y.ns)
+
+			right := w.vpcs["a"]
+			began := time.Now()
+			bad := right
+			bad.Subnets = slices.Clone(right.Subnets)
+			spoil(&bad)
+			w.vpcs["a"] = bad
+			delete(bad.Endpoints, "a4")
+			delete(bad.Endpoints, "a3")
+			late, more := w.boot("a", "one", "a5", 15, "h2"), w.boot("b", "one", "b2", 12, "h2")
+			late.place()
+			more.place()
+			w.vpcs["a"] = right
+			w.apply("h2")
+			w.vpcs["a"] = bad
+			for range 2 {
+				h1()
+				other.reaches(more, more.ns)
+				x.reaches(late, "nobody")
+				for _, name := range []string{here.name, there.name} {
+					if left := on(t, "h1", "ovn-nbctl", "--columns=name", "--bare", "find", "Logical_Switch_Port", "name="+name); strings.TrimSpace(left) != "" {
+						t.Errorf("OVN still has the address of %s", name)
+					}
+				}
+				if strings.Contains(on(t, "h1", "ovs-vsctl", "list-ports", "br-int"), here.tap) {
+					t.Error("the port of a3 is there, and nobody wants it")
+				}
+				w.connect("h1") // as after a restart
+			}
+			if a, b := from.gap(began), to.gap(began); max(a, b) > 200*time.Millisecond {
+				t.Errorf("what was right was silent for %v and %v", a, b)
+			}
+
+			// Its number got another owner.
+			moved := bad
+			moved.Number += 8
+			w.vpcs["a"] = moved
+			h1()
+			x.reaches(y, "nobody")
+			if left := on(t, "h1", "ovn-nbctl", "--columns=name", "--bare", "find", "Logical_Router", "name=a"); strings.TrimSpace(left) != "" {
+				t.Errorf("the router with the old number is there: %s", left)
+			}
+
+			// It is right again.
+			w.vpcs["a"] = right
+			w.apply("h1")
+			x.reaches(y, y.ns)
+			x.reaches(late, late.ns)
+
+			// Broken again. A port closes on order, and a drop gets in effect.
+			w.vpcs["a"] = bad
+			h1()
+			x.reaches(y, y.ns)
+			must(t, w.locals["h1"].Close(w.ctx(), x.attached, x.tap))
+			closed := time.Now()
+			run(t, "ip", "-n", "h1", "link", "set", x.tap, "up")
+			h := w.hosts["h2"]
+			h.DroppedFor = []string{"some attachment"}
+			w.hosts["h2"] = h
+			h1()
+			other.reaches(more, "nobody")
+			if a, b := from.after(closed), to.after(closed); a+b > 0 {
+				t.Errorf("after it was closed, %d packets came from the VM, and %d to it", a, b)
+			}
+		})
 	}
 }
 

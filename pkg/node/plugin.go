@@ -172,10 +172,14 @@ func (n *Node) inEffect(ctx context.Context, c ovncontext.Context) (int32, error
 		n.mu.Lock()
 		trouble, turned := n.trouble, n.turned
 		var v ovnlocal.VPC
+		var broken error
 		if n.effect != nil {
-			v = n.effect.vpcs[c.VPC.UID]
+			v, broken = n.effect.vpcs[c.VPC.UID], n.effect.broken[c.VPC.UID]
 		}
 		n.mu.Unlock()
+		if broken != nil && trouble == "" {
+			return 0, status.Errorf(codes.Unavailable, "VPC %s cannot be written on this host: %v", c.VPC.UID, broken)
+		}
 		has := slices.ContainsFunc(v.Subnets, func(s v1alpha1.SubnetState) bool { return s.UID == c.Subnet.UID })
 		if has && trouble == "" {
 			return v.MTU, nil

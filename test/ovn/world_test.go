@@ -80,7 +80,7 @@ func newWorld(t *testing.T) *world {
 		}
 		for _, h := range names {
 			ctx, cancel := context.WithTimeout(context.Background(), patience)
-			if err := w.locals[h].Apply(ctx, ovnlocal.State{}); err != nil {
+			if _, err := w.locals[h].Apply(ctx, ovnlocal.State{}); err != nil {
 				t.Errorf("%s: nothing is wanted any more: %v", h, err)
 			}
 			cancel()
@@ -145,8 +145,8 @@ func (w *world) apply(hosts ...string) {
 	var wg sync.WaitGroup
 	for _, h := range hosts {
 		wg.Go(func() {
-			if err := w.locals[h].Apply(w.ctx(), w.state(h)); err != nil {
-				w.t.Errorf("%s: apply: %v", h, err)
+			if wrong, err := w.locals[h].Apply(w.ctx(), w.state(h)); err != nil || len(wrong.VPCs) > 0 || wrong.Ports != nil {
+				w.t.Errorf("%s: apply: %v, %+v", h, err, wrong)
 			} else if err := w.locals[h].Settled(w.ctx()); err != nil {
 				w.t.Errorf("%s: settled: %v", h, err)
 			}

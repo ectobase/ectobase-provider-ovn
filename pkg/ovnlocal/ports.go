@@ -31,7 +31,7 @@ func openPorts(host string, s State) ([]port, error) {
 				continue
 			}
 			if !slices.ContainsFunc(vpc.Subnets, func(n subnet) bool { return n.UID == e.Subnet }) {
-				errs = append(errs, fmt.Errorf("%s: VPC %s has no subnet %s", name, uid, e.Subnet))
+				errs = append(errs, fmt.Errorf("VPC %s: the subnet %s of interface %s is not there", uid, e.Subnet, name))
 				continue
 			}
 			open = append(open, port{e.Place.Attachment, s.Taps[e.Place.Attachment], name})

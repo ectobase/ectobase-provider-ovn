@@ -10,10 +10,12 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -34,7 +36,7 @@ import (
 
 // Local is the OVN of the host (ovnlocal.Local).
 type Local interface {
-	Apply(ctx context.Context, want ovnlocal.State) error
+	Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mistakes, error)
 	Filled(ctx context.Context) error
 	Settled(ctx context.Context) error
 	Close(ctx context.Context, attachment, tap string) error
@@ -94,6 +96,7 @@ func (b bell) ring() {
 type effect struct {
 	changes, taps uint64
 	vpcs          map[types.UID]ovnlocal.VPC
+	broken        map[types.UID]error // those of vpcs that could not be written
 }
 
 // Node is the agent.
@@ -117,6 +120,8 @@ type Node struct {
 	applied *v1alpha1.Version
 	// trouble is why the host is not ready.
 	trouble string
+	// flaw is what is wrong with single VPCs. The host is ready all the same.
+	flaw string
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
@@ -372,7 +377,8 @@ func (n *Node) apply(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience)
 	defer cancel()
-	if err := local.Apply(ctx, want); err != nil {
+	wrong, err := local.Apply(ctx, want)
+	if err != nil {
 		return err
 	}
 	if n.cfg.Filled != "" {
@@ -387,7 +393,14 @@ func (n *Node) apply(ctx context.Context) error {
 		return err
 	}
 	n.mu.Lock()
-	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs}
+	// What the provider got wrong with a VPC is that VPC's. It has nothing left that the provider took back
+	// (ovnlocal.Mistakes), so the version counts as applied: else one VPC would keep all others from
+	// getting an address or a number again, and this host from being taken back in.
+	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs, broken: wrong.VPCs}
+	if flaw := flawOf(wrong); flaw != n.flaw {
+		n.flaw = flaw
+		n.cfg.Log.Info("what is wrong with single VPCs", "now", flaw)
+	}
 	if slices.Contains(s.close, string(s.uid)) && s.dropped(n.cfg.Host, string(s.uid)) {
 		n.begun = s.uid
 	}
@@ -396,6 +409,17 @@ func (n *Node) apply(ctx context.Context) error {
 	n.advance(s)
 	n.news.ring()
 	return n.sweep()
+}
+
+func flawOf(m ovnlocal.Mistakes) string {
+	var all []string
+	for _, uid := range slices.Sorted(maps.Keys(m.VPCs)) {
+		all = append(all, fmt.Sprintf("VPC %s cannot be written, so it gets nothing new here: %v", uid, m.VPCs[uid]))
+	}
+	if m.Ports != nil {
+		all = append(all, m.Ports.Error())
+	}
+	return strings.Join(all, "; ")
 }
 
 // wantLocked is what OVN has to have. done: it does, and nothing changed since.
@@ -531,7 +555,7 @@ func (n *Node) report(ctx context.Context) error {
 	// Each field is there, as one that is missing would stay what it is.
 	status := map[string]any{
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
-		"applied": n.applied, "ready": n.trouble == "", "message": n.trouble,
+		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
 	}
 	n.mu.Unlock()
 	// Only if it is still the same HostState: another one begins anew.

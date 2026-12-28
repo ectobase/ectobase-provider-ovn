@@ -33,6 +33,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/pkitest"
@@ -455,6 +456,55 @@ func TestNode(t *testing.T) {
 	if left := slices.Concat(one.taps(), two.taps()); len(left) > 0 {
 		t.Errorf("taps are left: %v", left)
 	}
+}
+
+// The provider gave two VPCs the same subnet. The host says so, and goes on with all else, also when it
+// starts like that. Only the VPC that came second has the damage.
+func TestNodeBrokenVPC(t *testing.T) {
+	p := newProvider(t)
+	one, two := p.agents["h1"], p.agents["h2"]
+	x := one.run("x", 5, one.attach("x-1", 5))
+	p.create(p.endpoint("x", 5, one, "x-1"))
+	p.create(&v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1alpha1.VPCStateSpec{Number: vpcNumber + 10, MTU: 1400,
+		Subnets: []v1alpha1.SubnetState{{UID: "s", Number: vpcNumber + 11, IPv4: "10.0.1.0/24"}}}})
+	eventually(t, "the hosts may read the other VPC", func() error {
+		for _, a := range p.agents {
+			hs, err := a.state()
+			if err != nil {
+				return err
+			}
+			hs.Spec.VPCs = []types.UID{theVPC, "w"}
+			if err := p.client.Update(t.Context(), &hs); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	named := func(hs v1alpha1.HostState) bool { return ready(hs) && strings.Contains(hs.Status.Message, "VPC w ") }
+	one.says("which VPC is broken, and that it is ready", named)
+	for i := range 2 {
+		id, number := fmt.Sprintf("y-%d", i), int32(6+i)
+		y := two.run(fmt.Sprintf("y%d", i), number, two.attach(id, number))
+		e := p.endpoint(id, number, two, id)
+		p.create(e)
+		eventually(t, "x reaches "+id, func() error {
+			if got := x.ask(y.v6); got != y.ns {
+				return errors.New(got)
+			}
+			return nil
+		})
+		if i == 0 { // it takes up to a minute, as nothing happens on the other watches
+			one.says("that this is in effect", func(hs v1alpha1.HostState) bool {
+				return named(hs) && dataplane.Version{History: "one", ResourceVersion: e.ResourceVersion}.ReachedBy((*dataplane.Version)(hs.Status.Applied))
+			})
+		}
+		one.kill()
+		began := time.Now()
+		one.start()
+		one.says("the same after a restart", func(hs v1alpha1.HostState) bool { return named(hs) && hs.Status.RenewTime.After(began) })
+	}
+	one.order("x-1")
+	one.says("that x is closed", closed("x-1"))
 }
 
 // The agent is killed again and again, wherever it is, and core and the provider go on with their work.

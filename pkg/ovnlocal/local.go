@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +38,15 @@ type State struct {
 	// Taps are the taps of this host, by attachment. An attachment that has to be closed, or is
 	// not known to this boot, must not be here: a port opens only for one that is.
 	Taps map[string]string
+}
+
+// Mistakes are what is wrong with single objects in a State. All else is written.
+type Mistakes struct {
+	// VPCs are those that cannot be written, and why. Such a VPC keeps what it had, but for what the
+	// State no longer says of it, and gets nothing new. Its ports close as those of any other.
+	VPCs map[types.UID]error
+	// Ports are those that stay closed, as their Endpoint is wrong.
+	Ports error
 }
 
 // VPC is a VPC with its interfaces.
@@ -65,8 +75,9 @@ type Local struct {
 	Config
 	nb, sb, ovs client.Client
 
-	turn sync.Mutex // of Apply and Settled
-	want *State     // what the last Apply wrote, if it wrote all
+	turn   sync.Mutex          // of Apply and Settled
+	want   *State              // what the last Apply wrote, if it wrote all, but for broken
+	broken map[types.UID]error // the VPCs that it could not write
 
 	// ports is held for writes to Open vSwitch, never while waiting for ovs-vswitchd.
 	ports sync.Mutex
@@ -121,23 +132,23 @@ func (l *Local) Disconnect() {
 // Apply writes what differs from want: first the ports that close, then the hosts, then each VPC in a
 // transaction of its own, then the ports that open. An error in one does not hold up the others.
 //
-// When it returns, the databases have it. Settled says when it is in effect.
-func (l *Local) Apply(ctx context.Context, want State) error {
+// When it returns, the databases have it, but for the Mistakes. An error is one of OVN or Open vSwitch.
+// Settled says when it is in effect.
+func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	l.turn.Lock()
 	defer l.turn.Unlock()
-	l.want = nil
+	l.want, l.broken = nil, map[types.UID]error{}
 	open, wrong := openPorts(l.Host, want)
 	err := errors.Join(
-		wrong,
 		l.closeOthers(ctx, open),
 		l.applyHosts(ctx, want.Hosts),
-		l.applyVPCs(ctx, want.VPCs),
+		l.applyVPCs(ctx, want.VPCs, l.broken),
 		l.open(ctx, open),
 	)
 	if err == nil {
 		l.want = &want
 	}
-	return err
+	return Mistakes{VPCs: maps.Clone(l.broken), Ports: wrong}, err
 }
 
 // Filled returns once ovn-northd has worked out what ovn-controller needs for the last Apply. If the
@@ -229,7 +240,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, limit)
+	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, limit, l.broken)
 	if err != nil {
 		return err
 	}

@@ -247,13 +247,14 @@ func (l *Local) limitLearning(ctx context.Context) (string, error) {
 	return results[len(results)-1].UUID.GoUUID, nil
 }
 
-// applyVPCs brings the northbound database to want, with one transaction for each VPC that differs.
-func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC) error {
+// applyVPCs brings the northbound database to want, with one transaction for each VPC that differs. Those
+// that cannot be written are in broken, and are cut.
+func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, broken map[types.UID]error) error {
 	limit, err := l.limitLearning(ctx)
 	if err != nil {
 		return err
 	}
-	all, err := l.vpcChanges(ctx, want, limit)
+	all, err := l.vpcChanges(ctx, want, limit, broken)
 	errs := []error{err}
 	// Those that have to wait for ovn-controller come last.
 	slices.SortStableFunc(all, func(a, b vpcChange) int { return cmp.Compare(len(a.left), len(b.left)) })
@@ -261,6 +262,14 @@ func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC) error {
 		err := l.released(ctx, c.left)
 		if err == nil {
 			_, err = transact(ctx, l.nb, c.ops)
+		}
+		if v, wanted := want[c.vpc]; wanted && broken[c.vpc] == nil && errors.As(err, new(refused)) {
+			broken[c.vpc] = err
+			t := changes{c: l.nb}
+			t.cut(l.Host, c.have, v)
+			if err = t.err; err == nil {
+				_, err = transact(ctx, l.nb, t.ops)
+			}
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("VPC %s: %w", c.vpc, err))
@@ -299,13 +308,14 @@ func (l *Local) released(ctx context.Context, ports []string) error {
 
 type vpcChange struct {
 	vpc  types.UID
+	have *vpcRows
 	ops  []ovsdb.Operation
 	left []string // the ports that were here, and are on another host now
 }
 
 // vpcChanges returns what is to do for each VPC that differs. Those that go come first, as another may
-// have got their number. A VPC with a mistake in it is left as it is, and is in the error.
-func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit string) ([]vpcChange, error) {
+// have got their number. A VPC that is in broken, or gets there as there are no rows for it, is only cut.
+func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit string, broken map[types.UID]error) ([]vpcChange, error) {
 	have, err := l.readVPCs(ctx)
 	if err != nil {
 		return nil, err
@@ -316,7 +326,7 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit st
 		if t.err != nil {
 			errs = append(errs, fmt.Errorf("VPC %s: %w", uid, t.err))
 		} else if len(t.ops) > 0 {
-			out = append(out, vpcChange{uid, t.ops, t.left})
+			out = append(out, vpcChange{uid, have[uid], t.ops, t.left})
 		}
 	}
 	for _, uid := range slices.Sorted(maps.Keys(have)) {
@@ -327,17 +337,62 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limit st
 		}
 	}
 	for _, uid := range slices.Sorted(maps.Keys(want)) {
+		have[uid] = cmp.Or(have[uid], &vpcRows{})
 		rows, err := rowsOf(l.Host, uid, want[uid])
-		if err != nil {
-			errs = append(errs, fmt.Errorf("VPC %s: %w", uid, err))
-			continue
-		}
-		rows.router.Copp = &limit
 		t := changes{c: l.nb}
-		t.vpc(cmp.Or(have[uid], &vpcRows{}), rows)
+		if err == nil && broken[uid] == nil {
+			rows.router.Copp = &limit
+			t.vpc(have[uid], rows)
+			err = t.err
+		}
+		if err != nil {
+			broken[uid] = err
+		}
+		if broken[uid] != nil {
+			t = changes{c: l.nb}
+			t.cut(l.Host, have[uid], want[uid])
+		}
 		done(uid, t)
 	}
 	return out, errors.Join(errs...)
+}
+
+// cut takes away what the provider no longer says of a VPC that cannot be written: each port that is not
+// as it is now, and each switch or router whose number is another one's. What is still right stays, so
+// its VMs go on. An address or a number that got another owner has no rights from before here. So the
+// host may say that it applied all, though this VPC lacks what is new.
+func (t *changes) cut(host string, have *vpcRows, v VPC) {
+	if r := have.router; r != nil && r.Options["requested-tnl-key"] != strconv.Itoa(int(v.Number)) {
+		t.vpc(have, &vpcRows{})
+		return
+	}
+	for _, id := range slices.Sorted(maps.Keys(have.switches)) {
+		s := have.switches[id]
+		i := slices.IndexFunc(v.Subnets, func(n subnet) bool {
+			return string(n.UID) == id && s.row.OtherConfig["requested-tnl-key"] == strconv.Itoa(int(n.Number))
+		})
+		if i < 0 {
+			t.remove(s.row)
+			continue
+		}
+		var gone []string
+		for _, name := range slices.Sorted(maps.Keys(s.ports)) {
+			was := *s.ports[name]
+			if was.Type == "router" {
+				continue
+			}
+			if e, there := v.Endpoints[name]; there && string(e.Subnet) == id && e.Place != nil {
+				now := endpointPort(host, name, e, v.Subnets[i])
+				// DHCP only answers the VM itself, and these are references.
+				was.Dhcpv4Options, was.Dhcpv6Options, now.Dhcpv4Options, now.Dhcpv6Options = nil, nil, nil, nil
+				if was.key() == now.key() {
+					continue
+				}
+			}
+			gone = append(gone, was.UUID)
+		}
+		t.refer(s.row, &s.row.Ports, ovsdb.MutateOperationDelete, gone)
+	}
 }
 
 // vpc turns the rows that are there into want.

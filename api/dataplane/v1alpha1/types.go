@@ -193,7 +193,7 @@ type HostStateStatus struct {
 	// Ready: the host can take a VM.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
-	// Message says why it is not ready.
+	// Message says why it is not ready, or what is wrong with single VPCs while it is.
 	// +optional
 	Message string `json:"message,omitempty"`
 }

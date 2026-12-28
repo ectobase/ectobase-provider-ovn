@@ -502,7 +502,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 					},
 					"message": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Message says why it is not ready.",
+							Description: "Message says why it is not ready, or what is wrong with single VPCs while it is.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

@@ -46,6 +46,7 @@ type fakeOVN struct {
 	opened map[string]bool // attachments whose port was open, ever
 	closed []string
 	taps   map[string]bool // whether a VM has it open
+	wrong  ovnlocal.Mistakes
 	fails  error
 	hangs  chan struct{} // Apply waits for it
 }
@@ -58,7 +59,7 @@ func (f *fakeOVN) set(fails error, hangs chan struct{}) {
 	f.fails, f.hangs = fails, hangs
 }
 
-func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) error {
+func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mistakes, error) {
 	f.mu.Lock()
 	fails, hangs := f.fails, f.hangs
 	f.mu.Unlock()
@@ -66,11 +67,11 @@ func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) error {
 		select {
 		case <-hangs:
 		case <-ctx.Done():
-			return ctx.Err()
+			return ovnlocal.Mistakes{}, ctx.Err()
 		}
 	}
 	if fails != nil {
-		return fails
+		return ovnlocal.Mistakes{}, fails
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -82,7 +83,7 @@ func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) error {
 			}
 		}
 	}
-	return nil
+	return f.wrong, nil
 }
 
 func (f *fakeOVN) Filled(context.Context) error { return nil }
@@ -412,14 +413,58 @@ func TestNodeClosesWhileOVNHangs(t *testing.T) {
 	a.says("that it is not ready", func(hs dataplanev1alpha1.HostState) bool {
 		return !hs.Status.Ready && strings.Contains(hs.Status.Message, "deadline")
 	})
-	a.ovn.set(errors.New("VPC nh: it has no subnet x"), nil)
+	a.ovn.set(errors.New("the database is gone"), nil)
 	close(hold)
-	a.says("what is wrong", func(hs dataplanev1alpha1.HostState) bool { return strings.Contains(hs.Status.Message, "no subnet x") })
+	a.says("what is wrong", func(hs dataplanev1alpha1.HostState) bool { return strings.Contains(hs.Status.Message, "is gone") })
 	if err := a.attach("nh-3", "nh", 1000200); status.Code(err) != codes.Unavailable && status.Code(err) != codes.DeadlineExceeded {
 		t.Errorf("an Attach on a host that is not ready: %v", err)
 	}
 	a.ovn.set(nil, nil)
 	a.says("that it is ready", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.Message == "" })
+}
+
+// What is wrong with a VPC is that VPC's: the host stays ready and goes on, and says what it is.
+func TestNodeBrokenVPC(t *testing.T) {
+	create(t, vpcState("nw", 1000700), vpcState("ng", 1000710))
+	a := newAgent(t, "a.nw", "nw", "ng")
+	wrong := func(m ovnlocal.Mistakes) {
+		a.ovn.mu.Lock()
+		defer a.ovn.mu.Unlock()
+		a.ovn.wrong = m
+	}
+	if err := a.attach("nw-1", "nw", 1000700); err != nil {
+		t.Fatal(err)
+	}
+	wrong(ovnlocal.Mistakes{VPCs: map[types.UID]error{"nw": errors.New("no such range")}})
+	named := func(hs dataplanev1alpha1.HostState) bool {
+		return hs.Status.Ready && strings.Contains(hs.Status.Message, "VPC nw") && strings.Contains(hs.Status.Message, "no such range")
+	}
+	e := placed("ng-one", "ng", "10.0.1.6", "a.else", "x")
+	create(t, e)
+	a.applies(e.ResourceVersion)
+	for i := range 2 {
+		a.says("which VPC is broken, and that it is ready", named)
+		if err := a.attach(fmt.Sprintf("ng-%d", i), "ng", 1000710); err != nil {
+			t.Errorf("an Attach in the other VPC: %v", err)
+		}
+		began := time.Now()
+		if err := a.attach("nw-2", "nw", 1000700); status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "no such range") {
+			t.Errorf("an Attach in the broken VPC: %v", err)
+		} else if d := time.Since(began); d > time.Second {
+			t.Errorf("that took %v", d)
+		}
+		a.kill()
+		began = time.Now()
+		a.start()
+		a.says("something after the restart", func(hs dataplanev1alpha1.HostState) bool { return named(hs) && hs.Status.RenewTime.After(began) })
+	}
+	a.order("nw-1")
+	a.says("that the one in the broken VPC is closed", says("nw-1"))
+	wrong(ovnlocal.Mistakes{})
+	a.says("nothing more of it", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.Message == "" })
+	if err := a.attach("nw-2", "nw", 1000700); err != nil {
+		t.Errorf("it is right again: %v", err)
+	}
 }
 
 // The order came while the agent was down. The first thing that it applies has the port closed.
