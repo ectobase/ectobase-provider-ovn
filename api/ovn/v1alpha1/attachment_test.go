@@ -9,19 +9,15 @@ import (
 )
 
 func TestValidateAttachment(t *testing.T) {
-	for name, c := range map[string]struct{ group, kind, parameters, want string }{
-		"an interface":       {GroupName, "NetworkInterface", "", ""},
-		"a subnet":           {GroupName, "Subnet", "", ""},
-		"no parameters":      {GroupName, "Subnet", "null", ""},
-		"empty parameters":   {GroupName, "Subnet", " {}\n", ""},
-		"parameters":         {GroupName, "Subnet", `{"addresses":["web-1"]}`, "make a NetworkInterface"},
-		"with an interface":  {GroupName, "NetworkInterface", `{"a":1}`, "attachment.parameters has to be empty"},
-		"another kind":       {GroupName, "VPC", "", "a NetworkInterface or a Subnet"},
-		"nothing":            {"", "", "", "attachment.ref"},
-		"the Subnet of evpn": {"evpn.ectobase.dev", "Subnet", "", `of "ovn.ectobase.dev"`},
+	for name, c := range map[string]struct{ group, kind, want string }{
+		"an interface":       {GroupName, "NetworkInterface", ""},
+		"a subnet":           {GroupName, "Subnet", ""},
+		"another kind":       {GroupName, "VPC", "a NetworkInterface or a Subnet"},
+		"nothing":            {"", "", "attachment.ref"},
+		"the Subnet of evpn": {"evpn.ectobase.dev", "Subnet", `of "ovn.ectobase.dev"`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := ValidateAttachment(c.group, c.kind, []byte(c.parameters))
+			err := ValidateAttachment(c.group, c.kind)
 			if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
 				t.Errorf("want %q, got %v", c.want, err)
 			}

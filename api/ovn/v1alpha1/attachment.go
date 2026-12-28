@@ -4,25 +4,18 @@
 package v1alpha1
 
 import (
-	"bytes"
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // ValidateAttachment checks what an interface of a Machine says in attachment: the group and
-// kind of ref, and parameters. The Machine's API knows neither, so a mistake shows in the
-// Machine's status. All that there is to say about an interface has a field in
-// NetworkInterface, so parameters stay empty.
-func ValidateAttachment(group, kind string, parameters []byte) error {
+// kind of ref. The Machine's API knows neither, so a mistake shows in the Machine's status.
+func ValidateAttachment(group, kind string) error {
 	if group != GroupName || (kind != KindNetworkInterface && kind != KindSubnet) {
 		return fmt.Errorf("attachment.ref is a %s of %q: it has to be a %s or a %s of %q", kind, group, KindNetworkInterface, KindSubnet, GroupName)
 	}
-	switch string(bytes.TrimSpace(parameters)) {
-	case "", "null", "{}":
-		return nil
-	}
-	return fmt.Errorf("attachment.parameters has to be empty: make a %s with what you need, and name it in attachment.ref", KindNetworkInterface)
+	return nil
 }
 
 // NewInterface is the NetworkInterface for a Machine that names a Subnet. Its name is made of

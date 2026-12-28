@@ -7,7 +7,6 @@ package api_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"math/rand"
 	"os"
 	"testing"
@@ -78,14 +77,13 @@ func TestExampleInterface(t *testing.T) {
 	for doc := range bytes.SplitSeq(b, []byte("\n---\n")) {
 		var iface struct {
 			Attachment struct {
-				Ref        struct{ APIGroup, Kind string }
-				Parameters json.RawMessage
+				Ref struct{ APIGroup, Kind string }
 			}
 		}
 		if err := yaml.Unmarshal(doc, &iface); err != nil {
 			t.Fatal(err)
 		}
-		if err := v1alpha1.ValidateAttachment(iface.Attachment.Ref.APIGroup, iface.Attachment.Ref.Kind, iface.Attachment.Parameters); err != nil {
+		if err := v1alpha1.ValidateAttachment(iface.Attachment.Ref.APIGroup, iface.Attachment.Ref.Kind); err != nil {
 			t.Errorf("%v\n%s", err, doc)
 		}
 	}
