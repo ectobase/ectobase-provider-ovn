@@ -1,0 +1,8 @@
+/bin/
+*.coverprofile
+result
+result-*
+go.work
+go.work.sum
+/site/
+/.cache/
