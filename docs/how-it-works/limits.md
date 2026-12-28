@@ -51,7 +51,7 @@ in practice a flood reaches many VMs. Your hosts will have other numbers.
 kubectl -n <namespace of the cell> exec daemonset/<release>-openvswitch -c vswitchd -- ovs-appctl dpctl/show
 ```
 
-`missed` counts the first packets that reached `ovs-vswitchd`, and `lost` those that did not. The log of `ovs-vswitchd` says `lost packet on
+`missed` counts the first packets that reached `ovs-vswitchd`, and `lost` those that did not. A few get lost too while `ovs-vswitchd` restarts. The log of `ovs-vswitchd` says `lost packet on
 handler` then. To find the VM, look for the port with the most received packets in `ovs-ofctl -O OpenFlow15 dump-ports br-int`.
 
 **What helps:**

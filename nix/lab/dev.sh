@@ -2,8 +2,8 @@
 # Copyright ectobase contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The developer's loop: make dev, dev-load, dev-sh, dev-stop and test-ovn. It never starts Open
-# vSwitch, OVN or one of our programs on this machine, only in the VM of nix/lab.
+# The developer's loop: make dev, dev-load, dev-sh, dev-stop, test-ovn and test-install. It never starts Open
+# vSwitch, OVN or one of our programs on this machine, only in the VM of nix/lab or of nix/chart.
 #
 # Everything of the VM is in one directory below /var/tmp, as /tmp is in memory on some machines, and
 # bin/dev is a link to it.
@@ -163,11 +163,17 @@ check() {
   say "test-ovn passed after $((SECONDS - began)) s"
 }
 
+install() {
+  needs "make test-install" 6 20
+  VMTEST_DIR=/var/tmp vmtest vm-install
+}
+
 case ${1:-} in
   start) start ;;
   load) load "${@:2}" ;;
   sh) shell ;;
   stop) stop ;;
   test) check ;;
-  *) fail "start, load [PROGRAM], sh (CMD=COMMAND), stop or test" ;;
+  install) install ;;
+  *) fail "start, load [PROGRAM], sh (CMD=COMMAND), stop, test or install" ;;
 esac

@@ -59,6 +59,15 @@ OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the l
 measures how many new flows a host manages, which no other run does, and `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
+## The images and the chart { #chart }
+
+`make test-chart` checks the chart, and `make test-images` builds the images and starts each once with `--help`. After a change of the
+chart, `make chart-golden` writes down what it renders, so that the change is seen in a review.
+
+`make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
+Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
+the host is ready, and restarts Open vSwitch and the agent. It starts no VM of a customer. CI does not run it.
+
 ## With all of ectobase, but no OVN { #sim }
 
 `make test-sim` runs the three programs in [core's simulator](https://ectobase.dev/providers/simulator/): central, two or more cells

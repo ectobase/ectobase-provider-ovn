@@ -65,6 +65,19 @@
             needsVMs = "Open vSwitch must not get into the kernel of the machine under them";
             testScript = builtins.readFile ./test/ovn/test-ovn.py;
           };
+          # make test-install: core and this provider from their charts.
+          vm-install = ectobase.lib.vmtest.mkTest {
+            inherit pkgs;
+            name = "install";
+            machines.kube = import ./nix/chart {
+              inherit pkgs;
+              packages = self.packages.${system};
+              core = ectobase.packages.${system};
+              coreSource = ectobase;
+            };
+            needsVMs = "Open vSwitch must not get into the kernel of the machine under them";
+            testScript = builtins.readFile ./nix/chart/test.py;
+          };
         };
 
         # Serves the site while you edit it.

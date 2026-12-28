@@ -99,6 +99,10 @@ chart-golden: ## Rewrite the golden file of the chart from its render
 test-ovn: ## Run test/ovn in such a VM, and throw it away. RUN=TestPing for one, KEEP=1 keeps the log (4 GB of memory, no disk; needs /dev/kvm, no root)
 	@RUN='$(RUN)' KEEP='$(KEEP)' nix/lab/dev.sh test
 
+.PHONY: test-install
+test-install: ## Install core and the provider from their charts in the Kubernetes of a VM, and throw it away (5 minutes, 6 GB of memory; needs /dev/kvm, no root)
+	@nix/lab/dev.sh install
+
 .PHONY: test-sim
 test-sim: ## Run test/sim: core's simulator with our programs, and with agents without a kernel. RUN=TestScenarios SCENARIO='host-loss cell-loss' for some of it (20 minutes, 8 GB of memory; needs Nix, no root, no VM)
 	sim="$$(nix build --no-link --print-out-paths .#sim)" && ECTOBASE_SIM_BINARY="$$sim/ectoctl-sim" ECTOBASE_SIM_KUBERNETES_BINARIES="$$sim" SCENARIO='$(SCENARIO)' \
