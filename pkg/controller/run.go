@@ -107,6 +107,15 @@ func (o *Options) complete() error {
 			*s = def
 		}
 	}
+	// client-go lets through 20 requests a second, which a few VMs that start at once use up. Our API server
+	// has only this client and the hosts. For central it is as many as for a controller of core.
+	o.Config, o.Central = rest.CopyConfig(o.Config), rest.CopyConfig(o.Central)
+	if o.Config.QPS == 0 {
+		o.Config.QPS = -1
+	}
+	if o.Central.QPS == 0 {
+		o.Central.QPS, o.Central.Burst = 50, 100
+	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
