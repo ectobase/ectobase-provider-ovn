@@ -28,7 +28,6 @@ type (
 	nbGlobal struct {
 		UUID  string `ovsdb:"_uuid"`
 		SbCfg int    `ovsdb:"sb_cfg"`
-		HvCfg int    `ovsdb:"hv_cfg"`
 	}
 	logicalRouter struct {
 		UUID        string            `ovsdb:"_uuid"`

@@ -183,11 +183,11 @@ func (l *Local) Settled(ctx context.Context) error {
 	if l.want == nil {
 		return errors.New("not everything is applied")
 	}
-	// ovn-controller has computed and sent the flows ...
+	// Open vSwitch has the flows ...
 	if err := l.ovnFollowed(ctx); err != nil {
 		return err
 	}
-	// ... and taken away the tunnels, which it does not count ...
+	// ... and ovn-controller has taken away the tunnels, which are not among them ...
 	peers := peersOf(l.Host, l.want.Hosts)
 	if err := until(ctx, "a tunnel to a dropped host is still there", func() (bool, error) {
 		ports, err := list[ovsPort](ctx, l.ovs)
@@ -198,7 +198,7 @@ func (l *Local) Settled(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	// ... Open vSwitch has all of that, and the kernel has forgotten what it remembered from before.
+	// ... ovs-vswitchd has followed, and the kernel has forgotten what it remembered from before.
 	if err := l.vswitchdFollowed(ctx); err != nil {
 		return err
 	}
@@ -213,20 +213,7 @@ func (l *Local) Settled(ctx context.Context) error {
 	return l.unchanged(ctx)
 }
 
-// ovnFollowed waits until ovn-controller has computed and sent all flows for what the northbound database
-// says now.
-func (l *Local) ovnFollowed(ctx context.Context) error {
-	n, err := l.bumpOVN(ctx)
-	if err != nil {
-		return err
-	}
-	return until(ctx, "OVN does not follow", func() (bool, error) {
-		g, err := one[nbGlobal](ctx, l.nb)
-		return err == nil && g.HvCfg >= n, err
-	})
-}
-
-// bumpOVN raises the counter that northd and ovn-controller follow.
+// bumpOVN raises the counter that northd follows.
 func (l *Local) bumpOVN(ctx context.Context) (int, error) {
 	// A new database lacks the row. Whoever comes first makes it, as with ovn-nbctl.
 	if rows, err := list[nbGlobal](ctx, l.nb); err != nil {

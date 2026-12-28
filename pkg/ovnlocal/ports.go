@@ -158,7 +158,7 @@ func (l *Local) bridge(ctx context.Context) (*ovsBridge, error) {
 		return nil, err
 	}
 	for _, b := range bridges {
-		if b.Name == "br-int" {
+		if b.Name == ovnBridge {
 			return &b, nil
 		}
 	}

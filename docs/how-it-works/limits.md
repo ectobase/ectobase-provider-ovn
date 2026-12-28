@@ -76,5 +76,8 @@ keeps its last state until it is back.
 - **A VPC that the host cannot write into its OVN holds up only itself.** That takes a mistake of the provider. The VMs of that VPC
   keep what they have, but for what the provider took back, and nothing new of it gets in effect. New VMs of it do not start there, and
   the message in the host's `HostState` names the VPC. All other VPCs go on.
+- **If Open vSwitch refuses what OVN installs, the whole host gets nothing new until that ends.** OVN takes back all of it and tries
+  again, for as long as it takes. VMs that run keep their network. The host is not ready, the message in its `HostState` says why, and
+  new VMs do not start there. For that, Open vSwitch or its kernel part has to be out of memory, or set up wrongly.
 - **It can run next to evpn**, as they use different ports. A cluster network that uses Open vSwitch itself, or Geneve on the same
   port, needs care.

@@ -255,7 +255,16 @@ func (a *agent) order(ids ...string) {
 }
 
 // attach is what core does, again and again until it is there.
-func (a *agent) attach(id string, number int32) *networkpluginv1alpha1.AttachResponse {
+func (a *agent) attach(id string, number int32) (got *networkpluginv1alpha1.AttachResponse) {
+	a.p.t.Helper()
+	eventually(a.p.t, "attach "+id, func() (err error) {
+		got, err = a.tryAttach(id, number)
+		return err
+	})
+	return got
+}
+
+func (a *agent) tryAttach(id string, number int32) (*networkpluginv1alpha1.AttachResponse, error) {
 	a.p.t.Helper()
 	b, err := ovncontext.Context{
 		Namespace: "n", VPC: ovncontext.Numbered{UID: theVPC, Number: vpcNumber, Name: "v"},
@@ -264,15 +273,10 @@ func (a *agent) attach(id string, number int32) *networkpluginv1alpha1.AttachRes
 		Addresses: []ovncontext.Address{{Name: "v4", Address: fmt.Sprintf("10.0.1.%d", number)}, {Name: "v6", Address: fmt.Sprintf("fd00:0:0:1::%x", number)}},
 	}.Encode()
 	must(a.p.t, err)
-	var got *networkpluginv1alpha1.AttachResponse
-	eventually(a.p.t, "attach "+id, func() (err error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		got, err = a.plugin.Attach(ctx, &networkpluginv1alpha1.AttachRequest{AttachmentId: id, Subject: subjectOf(id), Epoch: 1,
-			Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: b, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}})
-		return err
-	})
-	return got
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return a.plugin.Attach(ctx, &networkpluginv1alpha1.AttachRequest{AttachmentId: id, Subject: subjectOf(id), Epoch: 1,
+		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: b, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}})
 }
 
 func subjectOf(id string) *corev1alpha1.NetworkSubject {
@@ -505,6 +509,38 @@ func TestNodeBrokenVPC(t *testing.T) {
 	}
 	one.order("x-1")
 	one.says("that x is closed", closed("x-1"))
+}
+
+// Open vSwitch refuses the flows of OVN. The host says so and takes no new VM, and those that it has go on.
+func TestNodeFlowsRefused(t *testing.T) {
+	p := newProvider(t)
+	one, two := p.agents["h1"], p.agents["h2"]
+	x, y := one.run("x", 5, one.attach("x-1", 5)), two.run("y", 6, two.attach("y-1", 6))
+	p.create(p.endpoint("x", 5, one, "x-1"), p.endpoint("y", 6, two, "y-1"))
+	reached := func(from, to *vm) {
+		t.Helper()
+		eventually(t, from.name+" reaches "+to.name, func() error {
+			if got := from.ask(to.v4); got != to.ns {
+				return errors.New(got)
+			}
+			return nil
+		})
+	}
+	reached(x, y)
+	accept := refuseFlows(t, "h1")
+	p.create(p.endpoint("z", 7, one, "z-1")) // something new for the host
+	one.says("that it is not ready, and why", func(hs v1alpha1.HostState) bool {
+		return !ready(hs) && strings.Contains(hs.Status.Message, "flows of OVN are not in Open vSwitch")
+	})
+	if _, err := one.tryAttach("z-1", 7); err == nil {
+		t.Error("a new VM is attached to a host without its flows")
+	}
+	if got := x.ask(y.v4); got != y.ns {
+		t.Errorf("the VM that was there asks y: %s answers", got)
+	}
+	accept()
+	one.says("that it is ready", ready)
+	reached(one.run("z", 7, one.attach("z-1", 7)), y)
 }
 
 // The agent is killed again and again, wherever it is, and core and the provider go on with their work.

@@ -86,6 +86,7 @@ func newWorld(t *testing.T) *world {
 			}
 			cancel()
 			w.locals[h].Disconnect()
+			output("lab", "on", h, "ovn-nbctl", "--if-exists", "lr-del", "ectobase-marker", "--", "--if-exists", "ls-del", "ectobase-marker") // of every host, for good
 			if left := output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true"); left != "" {
 				t.Errorf("left on %s:\n%s", h, left)
 			}
