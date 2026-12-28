@@ -1,0 +1,243 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package ovnlocal
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/cenkalti/backoff/v4"
+	"github.com/go-logr/logr"
+	"github.com/ovn-kubernetes/libovsdb/client"
+	"github.com/ovn-kubernetes/libovsdb/model"
+	"github.com/ovn-kubernetes/libovsdb/ovsdb"
+)
+
+// The tables that we use, each with the columns that we use, the UUID first. A column that is not here is neither
+// read nor changed.
+type (
+	nbGlobal struct {
+		UUID  string `ovsdb:"_uuid"`
+		HvCfg int    `ovsdb:"hv_cfg"`
+	}
+	logicalRouter struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Ports       []string          `ovsdb:"ports"`
+		Options     map[string]string `ovsdb:"options"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	logicalRouterPort struct {
+		UUID          string            `ovsdb:"_uuid"`
+		Name          string            `ovsdb:"name"`
+		MAC           string            `ovsdb:"mac"`
+		Networks      []string          `ovsdb:"networks"`
+		Ipv6RaConfigs map[string]string `ovsdb:"ipv6_ra_configs"`
+	}
+	logicalSwitch struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Ports       []string          `ovsdb:"ports"`
+		ACLs        []string          `ovsdb:"acls"`
+		OtherConfig map[string]string `ovsdb:"other_config"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	logicalSwitchPort struct {
+		UUID          string            `ovsdb:"_uuid"`
+		Name          string            `ovsdb:"name"`
+		Type          string            `ovsdb:"type"`
+		Addresses     []string          `ovsdb:"addresses"`
+		PortSecurity  []string          `ovsdb:"port_security"`
+		Options       map[string]string `ovsdb:"options"`
+		Dhcpv4Options *string           `ovsdb:"dhcpv4_options"`
+		Dhcpv6Options *string           `ovsdb:"dhcpv6_options"`
+	}
+	dhcpOptions struct {
+		UUID        string            `ovsdb:"_uuid"`
+		CIDR        string            `ovsdb:"cidr"`
+		Options     map[string]string `ovsdb:"options"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	acl struct {
+		UUID      string `ovsdb:"_uuid"`
+		Direction string `ovsdb:"direction"`
+		Priority  int    `ovsdb:"priority"`
+		Match     string `ovsdb:"match"`
+		Action    string `ovsdb:"action"`
+	}
+
+	chassis struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Encaps      []string          `ovsdb:"encaps"`
+		OtherConfig map[string]string `ovsdb:"other_config"`
+	}
+	encap struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Type        string            `ovsdb:"type"`
+		IP          string            `ovsdb:"ip"`
+		Options     map[string]string `ovsdb:"options"`
+		ChassisName string            `ovsdb:"chassis_name"`
+	}
+	ovsRoot struct {
+		UUID        string            `ovsdb:"_uuid"`
+		CurCfg      int               `ovsdb:"cur_cfg"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	ovsBridge struct {
+		UUID  string   `ovsdb:"_uuid"`
+		Name  string   `ovsdb:"name"`
+		Ports []string `ovsdb:"ports"`
+	}
+	ovsPort struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Interfaces  []string          `ovsdb:"interfaces"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	ovsInterface struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+)
+
+var (
+	northbound = map[string]model.Model{
+		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{},
+		"Logical_Switch": &logicalSwitch{}, "Logical_Switch_Port": &logicalSwitchPort{},
+		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{},
+	}
+	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}}
+	openVSwitch = map[string]model.Model{
+		"Open_vSwitch": &ovsRoot{}, "Bridge": &ovsBridge{}, "Port": &ovsPort{}, "Interface": &ovsInterface{},
+	}
+)
+
+// connect opens a database and follows its tables. It connects again by itself, and reads anew then.
+func connect(ctx context.Context, name, at string, tables map[string]model.Model, log logr.Logger) (client.Client, error) {
+	db, err := model.NewClientDBModel(name, tables)
+	if err != nil {
+		return nil, err
+	}
+	log = log.WithValues("database", name)
+	c, err := client.NewOVSDBClient(db, client.WithEndpoint(at), client.WithLogger(&log),
+		client.WithReconnect(5*time.Second, backoff.NewConstantBackOff(200*time.Millisecond)))
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Connect(ctx); err != nil {
+		return nil, err
+	}
+	var follow []client.MonitorOption
+	for _, t := range tables {
+		// Without a list the library asks for all columns, and fails at the first one that is not in t.
+		var columns []any
+		for v, i := reflect.ValueOf(t).Elem(), 1; i < v.NumField(); i++ {
+			columns = append(columns, v.Field(i).Addr().Interface())
+		}
+		follow = append(follow, client.WithTable(t, columns...))
+	}
+	if _, err := c.Monitor(ctx, c.NewMonitor(follow...)); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func list[T any](ctx context.Context, c client.Client) ([]T, error) {
+	var rows []T
+	err := c.List(ctx, &rows)
+	return rows, err
+}
+
+// one returns the row of a table that has only one.
+func one[T any](ctx context.Context, c client.Client) (T, error) {
+	rows, err := list[T](ctx, c)
+	if err == nil && len(rows) != 1 {
+		err = fmt.Errorf("%T: %d rows in place of one", *new(T), len(rows))
+	}
+	if err != nil {
+		return *new(T), err
+	}
+	return rows[0], nil
+}
+
+func transact(ctx context.Context, c client.Client, ops []ovsdb.Operation) ([]ovsdb.OperationResult, error) {
+	if len(ops) == 0 {
+		return nil, nil
+	}
+	results, err := c.Transact(ctx, ops...)
+	if err != nil {
+		return nil, err
+	}
+	if wrong, err := ovsdb.CheckOperationResults(results, ops); err != nil {
+		return nil, fmt.Errorf("%w: %v", err, wrong)
+	}
+	return results, nil
+}
+
+// changes collects the operations of a transaction. The first mistake stays in err.
+type changes struct {
+	c    client.Client
+	ops  []ovsdb.Operation
+	left []string // see vpcChange
+	n    int
+	err  error
+}
+
+func (t *changes) add(ops []ovsdb.Operation, err error) {
+	t.ops = append(t.ops, ops...)
+	if t.err == nil {
+		t.err = err
+	}
+}
+
+// name is one for a new row, for the others in the transaction.
+func (t *changes) name() string { t.n++; return fmt.Sprintf("row%d", t.n) }
+
+func (t *changes) create(row model.Model)            { t.add(t.c.Create(row)) }
+func (t *changes) update(row model.Model, to ...any) { t.add(t.c.Where(row).Update(row, to...)) }
+func (t *changes) remove(row model.Model)            { t.add(t.c.Where(row).Delete()) }
+
+// refer adds references to other rows to a column of row, or takes them away. A row that nobody refers
+// to any more goes by itself, in the tables where we use this.
+func (t *changes) refer(row model.Model, column any, how ovsdb.Mutator, to []string) {
+	if len(to) > 0 {
+		t.add(t.c.Where(row).Mutate(row, model.Mutation{Field: column, Mutator: how, Value: to}))
+	}
+}
+
+// control gives a command to a program of Open vSwitch, as ovs-appctl does.
+func control(ctx context.Context, dir, program, command string) error {
+	pid, err := os.ReadFile(filepath.Join(dir, program+".pid"))
+	if err != nil {
+		return err
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", filepath.Join(dir, fmt.Sprintf("%s.%s.ctl", program, strings.TrimSpace(string(pid)))))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
+	if err := json.NewEncoder(conn).Encode(map[string]any{"id": 0, "method": command, "params": []string{}}); err != nil {
+		return err
+	}
+	var answer struct{ Error any }
+	if err := json.NewDecoder(conn).Decode(&answer); err != nil {
+		return fmt.Errorf("%s: %w", command, err)
+	}
+	if answer.Error != nil {
+		return fmt.Errorf("%s: %v", command, answer.Error)
+	}
+	return nil
+}

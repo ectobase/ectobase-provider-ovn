@@ -1,0 +1,264 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package ovnlocal brings the OVN and the Open vSwitch of one host to what the provider says. It
+// takes plain objects, and knows neither an API server nor ectobase.
+//
+// The order to close a port (Close) waits for nothing else. Whoever has to say that everything is in
+// effect calls Apply, and then Settled: OVN's own word comes too early.
+package ovnlocal
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/ovn-kubernetes/libovsdb/client"
+	"github.com/ovn-kubernetes/libovsdb/model"
+	"github.com/ovn-kubernetes/libovsdb/ovsdb"
+	"github.com/vishvananda/netlink"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+)
+
+// State is all that a host is told.
+type State struct {
+	// VPCs are those that have a VM here, or get one. All rows of any other VPC go.
+	VPCs map[types.UID]VPC
+	// Hosts are the TunnelHosts, by name. The host itself may be among them. One that is dropped,
+	// or not here, gets nothing from this host, and nothing that it sends is taken.
+	Hosts map[string]v1alpha1.TunnelHostSpec
+	// Taps are the taps of this host, by attachment. An attachment that has to be closed, or is
+	// not known to this boot, must not be here: a port opens only for one that is.
+	Taps map[string]string
+}
+
+// VPC is a VPC with its interfaces.
+type VPC struct {
+	v1alpha1.VPCStateSpec
+	// Endpoints are by name. All of the VPC, wherever they are.
+	Endpoints map[string]v1alpha1.EndpointSpec
+}
+
+// Config says where the OVN of the host is.
+type Config struct {
+	// Host is the name of the host's TunnelHost. OVN has to know the host by the same name
+	// (external_ids:system-id in Open vSwitch).
+	Host string
+	// Northbound, Southbound and OpenVSwitch are the databases, such as unix:/run/ovn/ovnnb_db.sock.
+	Northbound, Southbound, OpenVSwitch string
+	// RunDir is where ovs-vswitchd has its pid file and its control socket.
+	RunDir string
+	// Links is for the network namespace of the taps. Nil: that of the process.
+	Links *netlink.Handle
+	Log   logr.Logger
+}
+
+// Local is the OVN of this host. One Apply or Settled runs at a time, and Close beside them.
+type Local struct {
+	Config
+	nb, sb, ovs client.Client
+
+	turn sync.Mutex // of Apply and Settled
+	want *State     // what the last Apply wrote, if it wrote all
+
+	// ports is held for writes to Open vSwitch, never while waiting for ovs-vswitchd.
+	ports sync.Mutex
+	// taps is held for the moment in which a tap goes up or down, and for closed.
+	taps sync.Mutex
+	// closed are the attachments that Close was called for: an Apply that has an older State must
+	// not open them again. It only grows, by some 100 bytes for each.
+	closed map[string]bool
+}
+
+// New connects to the databases. It fails if they are not there, or are not set up for this host.
+func New(ctx context.Context, c Config) (*Local, error) {
+	if c.Links == nil {
+		c.Links = &netlink.Handle{}
+	}
+	l := &Local{Config: c, closed: map[string]bool{}}
+	for _, db := range []struct {
+		to       *client.Client
+		name, at string
+		tables   map[string]model.Model
+	}{
+		{&l.nb, "OVN_Northbound", c.Northbound, northbound},
+		{&l.sb, "OVN_Southbound", c.Southbound, southbound},
+		{&l.ovs, "Open_vSwitch", c.OpenVSwitch, openVSwitch},
+	} {
+		var err error
+		if *db.to, err = connect(ctx, db.name, db.at, db.tables, c.Log); err != nil {
+			l.Disconnect()
+			return nil, fmt.Errorf("%s at %s: %w", db.name, db.at, err)
+		}
+	}
+	root, err := one[ovsRoot](ctx, l.ovs)
+	if err == nil && (root.ExternalIDs["system-id"] != c.Host || root.ExternalIDs["ovn-is-interconn"] != "true") {
+		err = fmt.Errorf("open vSwitch is not set up for %s: it has %v", c.Host, root.ExternalIDs)
+	}
+	if err != nil {
+		l.Disconnect()
+		return nil, err
+	}
+	return l, nil
+}
+
+// Disconnect ends the connections. Everything stays as it is.
+func (l *Local) Disconnect() {
+	for _, c := range []client.Client{l.nb, l.sb, l.ovs} {
+		if c != nil {
+			c.Close()
+		}
+	}
+}
+
+// Apply writes what differs from want: first the ports that close, then the hosts, then each VPC in a
+// transaction of its own, then the ports that open. An error in one does not hold up the others.
+//
+// When it returns, the databases have it. Settled says when it is in effect.
+func (l *Local) Apply(ctx context.Context, want State) error {
+	l.turn.Lock()
+	defer l.turn.Unlock()
+	l.want = nil
+	open, wrong := openPorts(l.Host, want)
+	err := errors.Join(
+		wrong,
+		l.closeOthers(ctx, open),
+		l.applyHosts(ctx, want.Hosts),
+		l.applyVPCs(ctx, want.VPCs),
+		l.open(ctx, open),
+	)
+	if err == nil {
+		l.want = &want
+	}
+	return err
+}
+
+// Settled returns once the kernel handles every packet by what the last Apply wrote. Until then, a
+// host that is dropped may still be heard, and an address may still have the rights of its old owner.
+// It fails if that Apply failed, or if the databases no longer have what it wrote: then Apply again.
+func (l *Local) Settled(ctx context.Context) error {
+	l.turn.Lock()
+	defer l.turn.Unlock()
+	if l.want == nil {
+		return errors.New("not everything is applied")
+	}
+	// ovn-controller has computed and sent the flows ...
+	if err := l.ovnFollowed(ctx); err != nil {
+		return err
+	}
+	// ... and taken away the tunnels, which it does not count ...
+	peers := peersOf(l.Host, l.want.Hosts)
+	if err := until(ctx, "a tunnel to a dropped host is still there", func() (bool, error) {
+		ports, err := list[ovsPort](ctx, l.ovs)
+		return !slices.ContainsFunc(ports, func(p ovsPort) bool {
+			host, _, tunnel := strings.Cut(p.ExternalIDs["ovn-chassis-id"], "@")
+			return tunnel && peers[host] == ""
+		}), err
+	}); err != nil {
+		return err
+	}
+	// ... Open vSwitch has all of that, and the kernel has forgotten what it remembered from before.
+	if err := l.vswitchdFollowed(ctx); err != nil {
+		return err
+	}
+	if err := control(ctx, l.RunDir, "ovs-vswitchd", "revalidator/wait"); err != nil {
+		return err
+	}
+	// A database that began empty meanwhile confirms anything.
+	return l.unchanged(ctx)
+}
+
+// ovnFollowed waits until ovn-controller has computed and sent all flows for what the northbound database
+// says now.
+func (l *Local) ovnFollowed(ctx context.Context) error {
+	// A new database lacks the row. Whoever comes first makes it, as with ovn-nbctl.
+	if rows, err := list[nbGlobal](ctx, l.nb); err != nil {
+		return err
+	} else if len(rows) == 0 {
+		row := ovsdb.Operation{Op: ovsdb.OperationInsert, Table: "NB_Global", Row: ovsdb.Row{"nb_cfg": 0}}
+		if _, err := transact(ctx, l.nb, []ovsdb.Operation{row}); err != nil {
+			return err
+		}
+	}
+	n, err := bump(ctx, l.nb, "NB_Global", "nb_cfg")
+	if err != nil {
+		return err
+	}
+	return until(ctx, "OVN does not follow", func() (bool, error) {
+		g, err := one[nbGlobal](ctx, l.nb)
+		return err == nil && g.HvCfg >= n, err
+	})
+}
+
+// unchanged fails if the databases differ from the last Apply.
+func (l *Local) unchanged(ctx context.Context) error {
+	hosts, err := l.hostChanges(ctx, peersOf(l.Host, l.want.Hosts))
+	if err != nil {
+		return err
+	}
+	vpcs, err := l.vpcChanges(ctx, l.want.VPCs)
+	if err != nil {
+		return err
+	}
+	have, err := l.ourPorts(ctx)
+	if err != nil {
+		return err
+	}
+	open, _ := openPorts(l.Host, *l.want)
+	l.taps.Lock()
+	defer l.taps.Unlock()
+	for _, p := range open {
+		if _, there := have[p.attachment]; !there && !l.closed[p.attachment] {
+			return fmt.Errorf("the port of %s is gone since", p.endpoint)
+		}
+		delete(have, p.attachment)
+	}
+	if len(hosts)+len(vpcs)+len(have) > 0 {
+		return errors.New("the databases were changed since")
+	}
+	return nil
+}
+
+// until polls the local copy of a database.
+func until(ctx context.Context, what string, done func() (bool, error)) error {
+	for {
+		if ok, err := done(); err != nil || ok {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", what, ctx.Err())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// bump raises a counter that the other side follows, and returns its value.
+func bump(ctx context.Context, c client.Client, table, column string) (int, error) {
+	all := []ovsdb.Condition{ovsdb.NewCondition(column, ovsdb.ConditionGreaterThanOrEqual, 0)}
+	results, err := transact(ctx, c, []ovsdb.Operation{
+		{Op: ovsdb.OperationMutate, Table: table, Where: all, Mutations: []ovsdb.Mutation{
+			*ovsdb.NewMutation(column, ovsdb.MutateOperationAdd, 1),
+		}},
+		{Op: ovsdb.OperationSelect, Table: table, Where: all, Columns: []string{column}},
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(results) == 2 && len(results[1].Rows) == 1 {
+		switch n := results[1].Rows[0][column].(type) {
+		case int:
+			return n, nil
+		case float64:
+			return int(n), nil
+		}
+	}
+	return 0, fmt.Errorf("%s has no row yet", table)
+}

@@ -37,6 +37,7 @@ in
     # Programs of other people that ./programs may name go here, such as etcd.
     conntrack-tools
     curl
+    dhcpcd
     ethtool
     iproute2
     iputils

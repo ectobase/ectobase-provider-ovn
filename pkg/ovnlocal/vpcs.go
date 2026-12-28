@@ -1,0 +1,437 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package ovnlocal
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+	"strconv"
+
+	"github.com/ovn-kubernetes/libovsdb/client"
+	"github.com/ovn-kubernetes/libovsdb/ovsdb"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
+)
+
+type subnet = v1alpha1.SubnetState
+
+// vpcID marks a row as ours, and says of which VPC it is. subnetID is for those of a subnet.
+const vpcID, subnetID = "ovn.ectobase.dev/vpc", "ovn.ectobase.dev/subnet"
+
+// vpcRows are the rows of a VPC in the northbound database. They have no UUID, and refer to each other
+// by name.
+type vpcRows struct {
+	router      *logicalRouter
+	routerPorts map[string]*logicalRouterPort
+	switches    map[string]*switchRows
+	dhcp        map[string]*dhcpOptions // by dhcpKey
+}
+
+type switchRows struct {
+	row   *logicalSwitch
+	ports map[string]*logicalSwitchPort // Dhcpv4Options and Dhcpv6Options are a dhcpKey
+	acls  map[string]*acl               // by themselves
+}
+
+func routerPortName(s types.UID) string { return "router-" + string(s) }
+func switchPortName(s types.UID) string { return "switch-" + string(s) }
+func dhcpKey(s types.UID, family string) *string {
+	key := string(s) + " " + family
+	return &key
+}
+
+// rowsOf turns a VPC into its rows on this host.
+func rowsOf(host string, uid types.UID, v VPC) (*vpcRows, error) {
+	ids := map[string]string{vpcID: string(uid)}
+	r := &vpcRows{
+		router: &logicalRouter{
+			Name: string(uid), ExternalIDs: ids,
+			Options: map[string]string{"requested-tnl-key": strconv.Itoa(int(v.Number))},
+		},
+		routerPorts: map[string]*logicalRouterPort{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
+	}
+	for _, s := range v.Subnets {
+		if err := r.addSubnet(uid, v.MTU, s); err != nil {
+			return nil, fmt.Errorf("subnet %s: %w", s.UID, err)
+		}
+	}
+	for name, e := range v.Endpoints {
+		i := slices.IndexFunc(v.Subnets, func(s subnet) bool { return s.UID == e.Subnet })
+		if i < 0 || e.Place == nil {
+			continue // it is nowhere
+		}
+		r.switches[string(e.Subnet)].ports[name] = endpointPort(host, name, e, v.Subnets[i])
+	}
+	return r, nil
+}
+
+func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, s subnet) error {
+	ids := map[string]string{vpcID: string(vpc), subnetID: string(s.UID)}
+	// The router has the same MAC and addresses on each host, so each host is the gateway of its VMs.
+	mac := dataplane.MAC(s.Number, dataplane.RouterPort)
+	rp := &logicalRouterPort{Name: routerPortName(s.UID), MAC: mac}
+	mtuText := strconv.Itoa(int(mtu))
+	for _, text := range []string{s.IPv4, s.IPv6} {
+		if text == "" {
+			continue
+		}
+		cidr, err := netip.ParsePrefix(text)
+		if err != nil {
+			return err
+		}
+		gateway := ovn.Gateway(cidr)
+		rp.Networks = append(rp.Networks, netip.PrefixFrom(gateway, cidr.Bits()).String())
+		if gateway.Is4() {
+			r.dhcp[*dhcpKey(s.UID, "IPv4")] = &dhcpOptions{CIDR: cidr.Masked().String(), ExternalIDs: ids, Options: map[string]string{
+				"server_id": gateway.String(), "server_mac": mac, "router": gateway.String(), "lease_time": "3600", "mtu": mtuText,
+			}}
+			continue
+		}
+		r.dhcp[*dhcpKey(s.UID, "IPv6")] = &dhcpOptions{CIDR: cidr.Masked().String(), ExternalIDs: ids, Options: map[string]string{
+			"server_id": mac,
+		}}
+		rp.Ipv6RaConfigs = map[string]string{"address_mode": "dhcpv6_stateful", "send_periodic": "true", "mtu": mtuText}
+	}
+	r.routerPorts[rp.Name] = rp
+
+	sp := &logicalSwitchPort{Name: switchPortName(s.UID), Type: "router", Addresses: []string{"router"}, Options: map[string]string{
+		"router-port": rp.Name, "requested-tnl-key": strconv.Itoa(int(dataplane.RouterPort)),
+	}}
+	r.switches[string(s.UID)] = &switchRows{
+		row: &logicalSwitch{Name: string(s.UID), ExternalIDs: ids, OtherConfig: map[string]string{
+			"requested-tnl-key": strconv.Itoa(int(s.Number)),
+		}},
+		ports: map[string]*logicalSwitchPort{sp.Name: sp},
+		acls:  map[string]*acl{},
+	}
+	// There is no broadcast and no multicast. To other hosts the option of the remote ports sees to it,
+	// and on this one these rules, so that nobody relies on two VMs being together. OVN answers ARP, ND
+	// and DHCP itself. It lets ND through before it comes to the rules.
+	for _, a := range []*acl{
+		{Priority: 3001, Action: "allow", Match: fmt.Sprintf("inport == %q || (udp.src == 68 && udp.dst == 67) || (udp.src == 546 && udp.dst == 547)", sp.Name)},
+		{Priority: 3000, Action: "drop", Match: "eth.mcast && ip"},
+	} {
+		a.Direction = "from-lport"
+		r.switches[string(s.UID)].acls[a.key()] = a
+	}
+	return nil
+}
+
+func endpointPort(host, name string, e v1alpha1.EndpointSpec, s subnet) *logicalSwitchPort {
+	at := dataplane.MAC(s.Number, e.Number)
+	for _, a := range slices.Sorted(slices.Values(e.Addresses)) {
+		at += " " + a
+	}
+	p := &logicalSwitchPort{Name: name, Addresses: []string{at}, Options: map[string]string{
+		"requested-tnl-key": strconv.Itoa(int(e.Number)), "requested-chassis": e.Place.Host,
+	}}
+	if e.Place.Host != host {
+		p.Type = "remote"
+		// Else a flood goes to each. Above some 680 of them OVN gives up on it, and then nobody gets an
+		// answer to an IPv6 router solicitation.
+		p.Options["receive_multicast"] = "false"
+		return p
+	}
+	p.PortSecurity = []string{at}
+	p.Options["iface-id-ver"] = e.Place.Attachment
+	for _, a := range e.Addresses {
+		if ip, err := netip.ParseAddr(a); err != nil {
+			continue
+		} else if ip.Is4() {
+			p.Dhcpv4Options = dhcpKey(s.UID, "IPv4")
+		} else {
+			p.Dhcpv6Options = dhcpKey(s.UID, "IPv6")
+		}
+	}
+	return p
+}
+
+// The columns of a row are those that we set, but for the references to its parts. Its key is what is in
+// them.
+
+func (r *logicalRouter) columns() []any     { return []any{&r.Options, &r.ExternalIDs} }
+func (r *logicalRouterPort) columns() []any { return []any{&r.MAC, &r.Networks, &r.Ipv6RaConfigs} }
+func (r *logicalSwitch) columns() []any     { return []any{&r.OtherConfig, &r.ExternalIDs} }
+func (r *dhcpOptions) columns() []any       { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
+func (r *acl) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Action} }
+func (r *logicalSwitchPort) columns() []any {
+	return []any{&r.Type, &r.Addresses, &r.PortSecurity, &r.Options, &r.Dhcpv4Options, &r.Dhcpv6Options}
+}
+
+func (r *logicalRouter) key() string { return fmt.Sprintf("%q %q", r.Options, r.ExternalIDs) }
+func (r *logicalRouterPort) key() string {
+	return fmt.Sprintf("%q %q %q", r.MAC, slices.Sorted(slices.Values(r.Networks)), r.Ipv6RaConfigs)
+}
+func (r *logicalSwitch) key() string { return fmt.Sprintf("%q %q", r.OtherConfig, r.ExternalIDs) }
+func (r *dhcpOptions) key() string   { return fmt.Sprintf("%q %q %q", r.CIDR, r.Options, r.ExternalIDs) }
+func (r *acl) key() string {
+	return fmt.Sprintf("%s %d %q %s", r.Direction, r.Priority, r.Match, r.Action)
+}
+func (r *logicalSwitchPort) key() string {
+	return fmt.Sprintf("%q %q %q %q %q %q", r.Type, r.Addresses, r.PortSecurity, r.Options, text(r.Dhcpv4Options), text(r.Dhcpv6Options))
+}
+
+func text(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// applyVPCs brings the northbound database to want, with one transaction for each VPC that differs.
+func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC) error {
+	all, err := l.vpcChanges(ctx, want)
+	errs := []error{err}
+	// Those that have to wait for ovn-controller come last.
+	slices.SortStableFunc(all, func(a, b vpcChange) int { return cmp.Compare(len(a.left), len(b.left)) })
+	for _, c := range all {
+		err := l.released(ctx, c.left)
+		if err == nil {
+			_, err = transact(ctx, l.nb, c.ops)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("VPC %s: %w", c.vpc, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// released waits until ovn-controller let go of ports that were here, before they get a place on another
+// host. Else both write the place into the same row: northd the other host, and ovn-controller, as it lets
+// go, none. If it comes second, this host never again finds the way to the port.
+func (l *Local) released(ctx context.Context, ports []string) error {
+	if len(ports) == 0 {
+		return nil
+	}
+	if err := l.ovnFollowed(ctx); err != nil {
+		return err
+	}
+	none, err := ovsdb.NewOvsSet([]ovsdb.UUID{})
+	if err != nil {
+		return err
+	}
+	var bound []ovsdb.Operation
+	for _, p := range ports {
+		bound = append(bound, ovsdb.Operation{Op: ovsdb.OperationSelect, Table: "Port_Binding", Columns: []string{"logical_port"}, Where: []ovsdb.Condition{
+			ovsdb.NewCondition("logical_port", ovsdb.ConditionEqual, p),
+			ovsdb.NewCondition("type", ovsdb.ConditionEqual, ""),
+			ovsdb.NewCondition("chassis", ovsdb.ConditionNotEqual, none),
+		}})
+	}
+	return until(ctx, "ovn-controller does not let go of a port", func() (bool, error) {
+		results, err := transact(ctx, l.sb, bound)
+		return !slices.ContainsFunc(results, func(r ovsdb.OperationResult) bool { return len(r.Rows) > 0 }), err
+	})
+}
+
+type vpcChange struct {
+	vpc  types.UID
+	ops  []ovsdb.Operation
+	left []string // the ports that were here, and are on another host now
+}
+
+// vpcChanges returns what is to do for each VPC that differs. Those that go come first, as another may
+// have got their number. A VPC with a mistake in it is left as it is, and is in the error.
+func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC) ([]vpcChange, error) {
+	have, err := l.readVPCs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []vpcChange
+	var errs []error
+	done := func(uid types.UID, t changes) {
+		if t.err != nil {
+			errs = append(errs, fmt.Errorf("VPC %s: %w", uid, t.err))
+		} else if len(t.ops) > 0 {
+			out = append(out, vpcChange{uid, t.ops, t.left})
+		}
+	}
+	for _, uid := range slices.Sorted(maps.Keys(have)) {
+		if _, wanted := want[uid]; !wanted {
+			t := changes{c: l.nb}
+			t.vpc(have[uid], &vpcRows{})
+			done(uid, t)
+		}
+	}
+	for _, uid := range slices.Sorted(maps.Keys(want)) {
+		rows, err := rowsOf(l.Host, uid, want[uid])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("VPC %s: %w", uid, err))
+			continue
+		}
+		t := changes{c: l.nb}
+		t.vpc(cmp.Or(have[uid], &vpcRows{}), rows)
+		done(uid, t)
+	}
+	return out, errors.Join(errs...)
+}
+
+// vpc turns the rows that are there into want.
+func (t *changes) vpc(have, want *vpcRows) {
+	// The ports refer to the DHCP options by UUID, so these come first.
+	uuids := map[string]string{}
+	for _, k := range slices.Sorted(maps.Keys(want.dhcp)) {
+		row := want.dhcp[k]
+		if old := have.dhcp[k]; old == nil {
+			row.UUID = t.name()
+			t.create(row)
+		} else if row.UUID = old.UUID; row.key() != old.key() {
+			t.update(row, row.columns()...)
+		}
+		uuids[k] = row.UUID
+	}
+
+	if want.router == nil {
+		if have.router != nil {
+			t.remove(have.router)
+		}
+	} else {
+		if have.router == nil {
+			want.router.UUID = t.name()
+			t.create(want.router)
+		} else if want.router.UUID = have.router.UUID; want.router.key() != have.router.key() {
+			t.update(want.router, want.router.columns()...)
+		}
+		diff(t, want.router, &want.router.Ports, have.routerPorts, want.routerPorts,
+			func(p *logicalRouterPort) *string { return &p.UUID })
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(have.switches)) {
+		if want.switches[name] == nil {
+			t.remove(have.switches[name].row)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(want.switches)) {
+		s, old := want.switches[name], have.switches[name]
+		if old == nil {
+			old = &switchRows{}
+			s.row.UUID = t.name()
+			t.create(s.row)
+		} else if s.row.UUID = old.row.UUID; s.row.key() != old.row.key() {
+			t.update(s.row, s.row.columns()...)
+		}
+		for name, p := range s.ports {
+			if was := old.ports[name]; was != nil && was.Type == "" && p.Type == "remote" {
+				t.left = append(t.left, name)
+			}
+			for _, ref := range []**string{&p.Dhcpv4Options, &p.Dhcpv6Options} {
+				if *ref != nil {
+					uuid, there := uuids[**ref]
+					if *ref = &uuid; !there {
+						*ref = nil
+					}
+				}
+			}
+		}
+		diff(t, s.row, &s.row.Ports, old.ports, s.ports, func(p *logicalSwitchPort) *string { return &p.UUID })
+		diff(t, s.row, &s.row.ACLs, old.acls, s.acls, func(a *acl) *string { return &a.UUID })
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(have.dhcp)) {
+		if want.dhcp[k] == nil {
+			t.remove(have.dhcp[k])
+		}
+	}
+}
+
+// diff turns the rows that a column of parent refers to into want.
+func diff[T any, R interface {
+	*T
+	key() string
+	columns() []any
+}](t *changes, parent, column any, have, want map[string]R, uuid func(R) *string) {
+	var added, gone []string
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		row := want[name]
+		if old := have[name]; old == nil {
+			*uuid(row) = t.name()
+			t.create(row)
+			added = append(added, *uuid(row))
+		} else if *uuid(row) = *uuid(old); row.key() != old.key() {
+			t.update(row, row.columns()...)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if want[name] == nil {
+			gone = append(gone, *uuid(have[name]))
+		}
+	}
+	t.refer(parent, column, ovsdb.MutateOperationDelete, gone)
+	t.refer(parent, column, ovsdb.MutateOperationInsert, added)
+}
+
+func byUUID[T any](ctx context.Context, c client.Client, uuid func(T) string) (map[string]T, error) {
+	rows, err := list[T](ctx, c)
+	m := make(map[string]T, len(rows))
+	for _, r := range rows {
+		m[uuid(r)] = r
+	}
+	return m, err
+}
+
+// readVPCs returns the rows with our mark, from the local copy of the database. A row without it is
+// left alone.
+func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
+	routers, err1 := list[logicalRouter](ctx, l.nb)
+	routerPorts, err2 := byUUID(ctx, l.nb, func(r logicalRouterPort) string { return r.UUID })
+	switches, err3 := list[logicalSwitch](ctx, l.nb)
+	ports, err4 := byUUID(ctx, l.nb, func(r logicalSwitchPort) string { return r.UUID })
+	acls, err5 := byUUID(ctx, l.nb, func(r acl) string { return r.UUID })
+	dhcp, err6 := list[dhcpOptions](ctx, l.nb)
+	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+		return nil, err
+	}
+	out := map[types.UID]*vpcRows{}
+	of := func(ids map[string]string) *vpcRows {
+		uid := types.UID(ids[vpcID])
+		if uid == "" {
+			return nil
+		}
+		if out[uid] == nil {
+			out[uid] = &vpcRows{routerPorts: map[string]*logicalRouterPort{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{}}
+		}
+		return out[uid]
+	}
+	for _, r := range routers {
+		if v := of(r.ExternalIDs); v != nil {
+			v.router = &r
+			for _, id := range r.Ports {
+				p := routerPorts[id]
+				v.routerPorts[p.Name] = &p
+			}
+		}
+	}
+	for _, s := range switches {
+		if v := of(s.ExternalIDs); v != nil {
+			rows := &switchRows{row: &s, ports: map[string]*logicalSwitchPort{}, acls: map[string]*acl{}}
+			for _, id := range s.Ports {
+				p := ports[id]
+				rows.ports[p.Name] = &p
+			}
+			for _, id := range s.ACLs {
+				a := acls[id]
+				rows.acls[a.key()] = &a
+			}
+			v.switches[s.Name] = rows
+		}
+	}
+	for _, d := range dhcp {
+		if v := of(d.ExternalIDs); v != nil {
+			family := "IPv6"
+			if p, err := netip.ParsePrefix(d.CIDR); err == nil && p.Addr().Is4() {
+				family = "IPv4"
+			}
+			v.dhcp[*dhcpKey(types.UID(d.ExternalIDs[subnetID]), family)] = &d
+		}
+	}
+	return out, nil
+}
