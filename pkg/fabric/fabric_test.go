@@ -4,6 +4,7 @@
 package fabric
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -347,6 +348,69 @@ func TestAHostThatIsDeletedAndComesBack(t *testing.T) {
 	if !in() || h1.port[v.id(2)] != "closed" {
 		t.Fatalf("it takes part: %v, its old port is %s", in(), h1.port[v.id(2)])
 	}
+}
+
+// between calls fn after each object that was deleted.
+type between struct {
+	client.Client
+	fn func()
+}
+
+func (b between) Delete(ctx context.Context, o client.Object, opts ...client.DeleteOption) error {
+	err := b.Client.Delete(ctx, o, opts...)
+	b.fn()
+	return err
+}
+
+// The events of what ForgetHost deletes come at any time, and it may stop at any point. No
+// TunnelHost stays: nobody else would ever get its address.
+func TestAHostThatLeavesStaysAway(t *testing.T) {
+	none := func(t *testing.T, w *world) {
+		t.Helper()
+		all := &dataplanev1alpha1.TunnelHostList{}
+		if must(t, w.c.List(t.Context(), all)); len(all.Items) > 0 {
+			t.Fatalf("there is still %s with %s", all.Items[0].Name, all.Items[0].Spec.Address)
+		}
+	}
+	t.Run("an event between", func(t *testing.T) {
+		w := newWorld(t, "h1")
+		good := w.b.cfg.Client
+		w.b.cfg.Client = between{good, func() {
+			c := w.b.cfg.Client
+			w.b.cfg.Client = good
+			w.reconcile("h1")
+			w.b.cfg.Client = c
+		}}
+		must(t, w.b.ForgetHost(t.Context(), "c.h1"))
+		none(t, w)
+	})
+	t.Run("a crash between", func(t *testing.T) {
+		w := newWorld(t, "h1", "h2")
+		v := w.vm("v", "n")
+		must(t, v.commit(2, "h1", active))
+		w.settle()
+		w.hosts["h1"].silent = true
+		later(t, v.withdraw(2), "a Withdraw")
+		must(t, w.c.Delete(t.Context(), w.hosts["h1"].state()))
+		w.reconcile("h1")
+		w.reconcile("h1") // the event that the TunnelHost went
+		if e := w.record("v"); len(e.runs) > 0 {
+			t.Fatalf("nobody can reach the host any more, and the record has %v", e.runs)
+		}
+		must(t, w.b.ForgetHost(t.Context(), "c.h2"))
+		none(t, w)
+	})
+	t.Run("a watch that is behind", func(t *testing.T) {
+		w := newWorld(t, "h1")
+		must(t, w.c.Delete(t.Context(), w.tunnel("h1")))
+		hs := w.hosts["h1"].state()
+		must(t, w.c.Delete(t.Context(), hs))
+		if _, err := w.b.newHost(t.Context(), hs); err != nil {
+			t.Log(err)
+		}
+		w.reconcile("h1") // the event of what it made, or that the HostState is gone
+		none(t, w)
+	})
 }
 
 // Another leader goes on from the record, and gives each host the whole time again.

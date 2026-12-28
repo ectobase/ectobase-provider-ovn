@@ -156,8 +156,10 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 	}
 	key := client.ObjectKey{Name: name}
 	hs := &dataplanev1alpha1.HostState{}
-	if err := b.cfg.Client.Get(ctx, key, hs); err != nil {
-		return 0, client.IgnoreNotFound(err)
+	if err := b.cfg.Client.Get(ctx, key, hs); apierrors.IsNotFound(err) {
+		return 0, b.left(ctx, name)
+	} else if err != nil {
+		return 0, err
 	}
 	b.hear(hs)
 	all, err := b.closingAt(ctx, name)
@@ -212,6 +214,34 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 		return after, b.cfg.Client.Update(ctx, th)
 	}
 	return after, nil
+}
+
+// left cleans up after a host without a HostState: its TunnelHost goes, and then the runs that
+// have to be closed there, as nobody talks to it any more. ForgetHost may have stopped half way,
+// or newHost may have made the TunnelHost while the HostState went. The deletion of the one and
+// the creation of the other each bring ReconcileHost here, whichever is last.
+func (b *Backend) left(ctx context.Context, name string) error {
+	key := client.ObjectKey{Name: name}
+	if err := b.cfg.Live.Get(ctx, key, &dataplanev1alpha1.HostState{}); !apierrors.IsNotFound(err) {
+		return err // it is new, and that comes as an event
+	}
+	th := &dataplanev1alpha1.TunnelHost{}
+	switch err := b.cfg.Live.Get(ctx, key, th); {
+	case err == nil:
+		return b.remove(ctx, th) // that comes as an event too
+	case !apierrors.IsNotFound(err):
+		return err
+	}
+	all, err := b.closingAt(ctx, name)
+	if err != nil {
+		return err
+	}
+	for _, c := range all {
+		if err := b.forget(ctx, c.record, c.run); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // forget takes a run whose port is closed from its record. Its Endpoint goes first, or gets
@@ -441,7 +471,9 @@ func (b *Backend) ForgetHost(ctx context.Context, name string) error {
 			}
 		}
 	}
-	for _, o := range []client.Object{&dataplanev1alpha1.TunnelHost{}, &dataplanev1alpha1.HostState{}} {
+	// The HostState first: as long as it is there, ReconcileHost makes a TunnelHost. If only that
+	// is left, ReconcileHost deletes it.
+	for _, o := range []client.Object{&dataplanev1alpha1.HostState{}, &dataplanev1alpha1.TunnelHost{}} {
 		if err := b.cfg.Live.Get(ctx, client.ObjectKey{Name: name}, o); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
