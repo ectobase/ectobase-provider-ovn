@@ -74,12 +74,44 @@ type Config struct {
 	Renew time.Duration
 	// Repair is how often everything is compared and corrected when nothing changes.
 	Repair time.Duration
+	Limits Limits
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
 	// it is not ready, and tries again.
 	Patience time.Duration
 	// BootID names this boot of the host. Default: the kernel's.
 	BootID func() (string, error)
 	Log    logr.Logger
+}
+
+// Limits are how much a VM may send through each of its interfaces: a base for each of its vCPUs, up to a
+// ceiling. A base of 0 is no limit.
+type Limits struct {
+	MbitsPerVCPU, MbitsMax       int // a second
+	KpacketsPerVCPU, KpacketsMax int // 1000 packets, a second
+}
+
+// Check says what is wrong with them.
+func (l Limits) Check() error {
+	for _, k := range [][2]int{{l.MbitsPerVCPU, l.MbitsMax}, {l.KpacketsPerVCPU, l.KpacketsMax}} {
+		if k[0] < 0 || k[0] > k[1] && k[0] != 0 {
+			return fmt.Errorf("a limit of %d for each vCPU needs a ceiling of at least that, and it is %d", k[0], k[1])
+		}
+	}
+	return nil
+}
+
+// of is the limit of a VM. One whose vCPUs are not known counts as one with a single vCPU.
+func (l Limits) of(milliCPU int64) ovnlocal.Limit {
+	if milliCPU <= 0 {
+		milliCPU = 1000
+	}
+	rate := func(base, ceiling int) int {
+		if base == 0 {
+			return 0
+		}
+		return int(max(1, min(int64(base)*milliCPU/1000, int64(ceiling)))) // 0 would be no limit
+	}
+	return ovnlocal.Limit{Mbits: rate(l.MbitsPerVCPU, l.MbitsMax), Kpackets: rate(l.KpacketsPerVCPU, l.KpacketsMax)}
 }
 
 // bell wakes a loop up. Rung many times, it wakes it once.
@@ -442,7 +474,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 	if e := n.effect; e != nil && e.changes == s.changes && e.taps == n.taps && len(s.missing) == 0 {
 		return want, 0, true, nil
 	}
-	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Over: slices.Clone(n.over)}
+	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Limits: map[string]ovnlocal.Limit{}, Over: slices.Clone(n.over)}
 	for _, uid := range s.missing {
 		// At the start its rows may be there, of the time before. Later it is as it was, or not there yet.
 		if n.effect == nil {
@@ -456,7 +488,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 		// The order may be here before the agent began with it, and an Endpoint that still names the
 		// attachment comes from another watch.
 		if a.MTU > 0 && !n.rec.Closed[id] && !slices.Contains(s.close, id) {
-			want.Taps[id] = TapName(id)
+			want.Taps[id], want.Limits[id] = TapName(id), n.cfg.Limits.of(a.MilliCPU)
 		}
 	}
 	return want, n.taps, false, n.ensureTapsLocked()

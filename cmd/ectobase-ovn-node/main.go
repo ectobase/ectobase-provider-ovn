@@ -45,6 +45,7 @@ type options struct {
 	sysctl        string
 	renew         time.Duration
 	patience      time.Duration
+	limits        node.Limits
 	level         slog.Level
 }
 
@@ -67,6 +68,10 @@ func parse(args []string) (*options, error) {
 	fs.StringVar(&o.sysctl, "sysctl-dir", "/proc/sys/net", "The host's network sysctls. A container has them mounted elsewhere, as it may not write to its own.")
 	fs.DurationVar(&o.renew, "renew-interval", 4*time.Second, "How often the host gives a sign of life. The controller counts it as lost after --contact-timeout, so this has to be well below.")
 	fs.DurationVar(&o.patience, "ovn-timeout", 30*time.Second, "How long OVN and Open vSwitch have to follow a change, before the host says that it is not ready.")
+	fs.IntVar(&o.limits.MbitsPerVCPU, "vm-bandwidth-per-vcpu", 0, "What a VM may send through each of its interfaces for each of its vCPUs, in Mbit/s. What is above is dropped. 0: no limit. All hosts should have the same.")
+	fs.IntVar(&o.limits.MbitsMax, "vm-bandwidth-max", 0, "The most that a VM may send so, however many vCPUs it has.")
+	fs.IntVar(&o.limits.KpacketsPerVCPU, "vm-packets-per-vcpu", 0, "The same as --vm-bandwidth-per-vcpu for packets, in 1000 packets a second. Both limits hold.")
+	fs.IntVar(&o.limits.KpacketsMax, "vm-packets-max", 0, "The most packets, however many vCPUs it has.")
 	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -84,6 +89,9 @@ func parse(args []string) (*options, error) {
 	}
 	if o.renew <= 0 || o.patience <= 0 {
 		return nil, errors.New("--renew-interval and --ovn-timeout have to be above 0")
+	}
+	if err := o.limits.Check(); err != nil {
+		return nil, fmt.Errorf("--vm-bandwidth-* or --vm-packets-*: %w", err)
 	}
 	return o, nil
 }
@@ -125,6 +133,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 		Filled:   o.filled,
 		Renew:    o.renew,
 		Patience: o.patience,
+		Limits:   o.limits,
 		Log:      log,
 	})
 	if err != nil {

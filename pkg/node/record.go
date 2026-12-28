@@ -40,6 +40,8 @@ type attachment struct {
 	Bytes []byte `json:"bytes"`
 	// MTU is that of the tap. 0: there is no tap yet, and no port may open.
 	MTU int32 `json:"mtu,omitempty"`
+	// MilliCPU is 1000 for each vCPU of the VM. 0: core did not say.
+	MilliCPU int64 `json:"milliCPU,omitempty"`
 }
 
 // released is an attachment that was detached.
