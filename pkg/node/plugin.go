@@ -124,8 +124,14 @@ func (n *Node) Attach(ctx context.Context, req *networkpluginv1alpha1.AttachRequ
 			}
 		}
 		if !there {
-			r.Attachments[id] = attachment{owner: who, Context: c, Bytes: req.GetContext()}
+			old = attachment{owner: who, Context: c, Bytes: req.GetContext()}
 		}
+		// It says nothing about which attachment this is. The last one counts.
+		if old.MilliCPU != req.GetCpuMillis() {
+			old.MilliCPU = req.GetCpuMillis()
+			n.taps++
+		}
+		r.Attachments[id] = old
 		return nil
 	})
 	if err != nil {

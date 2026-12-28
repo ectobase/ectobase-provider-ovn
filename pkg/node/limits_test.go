@@ -6,6 +6,9 @@ package node
 import (
 	"testing"
 
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
+
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
@@ -31,6 +34,28 @@ func TestLimits(t *testing.T) {
 	} {
 		if err := l.Check(); (err == nil) != ok {
 			t.Errorf("%+v: %v", l, err)
+		}
+	}
+}
+
+// The limit follows the CPU of the last Attach, also after a restart of the agent.
+func TestLimitOfAttachment(t *testing.T) {
+	m := newMachine(t)
+	m.order()
+	who := owner{"m", "eth0", 1}
+	for _, milliCPU := range []int64{4000, 4000, 2000, 0} {
+		if _, err := m.Attach(t.Context(), &networkpluginv1alpha1.AttachRequest{AttachmentId: "a", Subject: subjectFor(who), Epoch: who.Epoch, Mode: active,
+			Context: m.context, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}, CpuMillis: milliCPU}); err != nil {
+			t.Fatal(err)
+		}
+		m.restart()
+		m.cfg.Limits = Limits{MbitsPerVCPU: 100, MbitsMax: 1000}
+		want, _, _, err := m.wantLocked(&seen{changes: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := want.Limits["a"].Mbits; got != int(max(milliCPU, 1000)/10) {
+			t.Errorf("%d: %d Mbit/s", milliCPU, got)
 		}
 	}
 }
