@@ -10,4 +10,4 @@ A draft runs only the linters. Mark the pull request ready for review to run eve
 
 ## Checklist
 
-- [ ] The change has its tests and the docs it affects.
+- [ ] The change has its tests, the docs it affects and the generated files (make generated).
