@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -209,7 +210,29 @@ func TestRandomRun(t *testing.T) {
 				ended(r)
 			}
 		case n < 40 && r != nil:
+			// Half of them for one that is open on a host that is dropped already, which comes back
+			// just then. By chance alone that is too rare.
+			back := false
+			if rnd.IntN(2) == 0 {
+				part := in()
+				for _, id := range slices.Sorted(maps.Keys(runs)) {
+					if o := runs[id]; !part["c."+o.host] && w.hosts[o.host].port[id] == "open" && (!back || !o.over) {
+						v, r, back = o.v, o, true
+					}
+				}
+			}
+			if back {
+				a = w.hosts[r.host]
+				if a.silent = false; rnd.IntN(2) == 0 {
+					a.close()
+				}
+				a.apply()
+				a.say()
+			}
 			err := v.fence(r.epoch)
+			if back {
+				_, _ = w.b.ReconcileHost(t.Context(), "c."+r.host)
+			}
 			if what = fmt.Sprintf("fence %s: %v", v.id(r.epoch), err); err == nil {
 				answers++
 				for _, o := range runs {

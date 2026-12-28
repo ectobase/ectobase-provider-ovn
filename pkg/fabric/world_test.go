@@ -192,8 +192,10 @@ func (a *agent) apply() {
 	must(t, a.w.c.List(ctx, hosts))
 	must(t, a.w.c.List(ctx, eps))
 	a.in = map[string]bool{}
+	isNew := false
 	for _, th := range hosts.Items {
 		a.in[th.Name] = len(th.Spec.DroppedFor) == 0
+		isNew = isNew || th.Name == a.name && slices.Contains(th.Spec.DroppedFor, string(a.state().UID))
 	}
 	named := map[string]bool{}
 	for _, ep := range eps.Items {
@@ -203,9 +205,10 @@ func (a *agent) apply() {
 			}
 		}
 	}
-	// A state in which it is dropped itself: it closes what that does not name. It must not go
-	// by its orders for that, as they are another object, and may come later.
-	if !a.in[a.name] {
+	// A state in which it is new: it closes what that does not name. It must not go by its orders
+	// for that, as they are another object, and may come later. The real one does so whenever it is
+	// dropped. Here it does only what the backend relies on, or that would hide a mistake there.
+	if isNew {
 		for id, p := range a.port {
 			if p == "open" && !named[id] {
 				a.port[id] = "closed"
