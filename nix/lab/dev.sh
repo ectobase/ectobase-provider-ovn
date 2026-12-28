@@ -155,6 +155,8 @@ check() {
   # shellcheck disable=SC2064 # the directory of now
   trap "rm -rf $dir" EXIT
   build "$dir/build"
+  # The last -smp counts.
+  if [ -n "${MEASURE_CPUS:-}" ]; then export QEMU_OPTS="${QEMU_OPTS:-} -smp $MEASURE_CPUS"; fi
   VMTEST_DIR=/var/tmp ECTOBASE_VMTEST_BIN=$dir/build ECTOBASE_VMTEST_RUN=${RUN:-} vmtest vm-ovn 2>&1 | tee "$dir/log" || rc=$?
   if [ -n "${KEEP:-}" ]; then mkdir -p bin; mv "$dir/log" bin/test-ovn.log; say "the log is bin/test-ovn.log"; fi
   [ $rc = 0 ] || fail "test-ovn FAILED after $((SECONDS - began)) s"

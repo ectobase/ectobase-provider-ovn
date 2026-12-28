@@ -28,8 +28,8 @@ import (
 
 // flood sends small packets, each to another address of a subnet, where nobody is. So each one is a new flow for
 // Open vSwitch. rate is per second, 0 is as many as it can. The function that it returns ends it and says how many
-// it sent.
-func (g *vm) flood(prefix netip.Prefix, rate int) func() int {
+// it sent. cpu is where all of it comes from, or -1 for wherever Linux puts it.
+func (g *vm) flood(prefix netip.Prefix, rate, cpu int) func() int {
 	g.w.t.Helper()
 	const senders = 2
 	stop, sent := make(chan struct{}), atomic.Int64{}
@@ -42,6 +42,7 @@ func (g *vm) flood(prefix netip.Prefix, rate int) func() int {
 		})
 		all.Go(func() {
 			defer func() { _ = unix.Close(fd) }()
+			stayOn(cpu)
 			to := &unix.SockaddrInet6{Addr: prefix.Addr().As16()}
 			packet := []byte{0x30, 0, 0x30, 0, 0, 12, 0, 0, 'm', 'a', 'n', 'y'}
 			began := time.Now()
@@ -67,6 +68,19 @@ func (g *vm) flood(prefix netip.Prefix, rate int) func() int {
 		close(stop)
 		all.Wait()
 		return int(sent.Load())
+	}
+}
+
+// stayOn keeps the goroutine on a CPU, until it ends. -1: it does nothing.
+func stayOn(cpu int) {
+	if cpu < 0 {
+		return
+	}
+	runtime.LockOSThread() // the thread ends with the goroutine
+	var one unix.CPUSet
+	one.Set(cpu)
+	if err := unix.SchedSetaffinity(0, &one); err != nil {
+		panic(err)
 	}
 }
 
@@ -119,10 +133,11 @@ func upcalls(t *testing.T, h string) (missed, lost int) {
 }
 
 // How many new flows does a host manage, and from which rate do the new connections of another VPC suffer? It is no
-// test: it takes two minutes, prints two tables, and runs only if it is named.
+// test: it takes three minutes, prints three tables, and runs only if it is named. MEASURE_CPUS=8 gives the VM
+// that many CPUs.
 func TestMeasureFlood(t *testing.T) {
 	if !strings.Contains(flag.Lookup("test.run").Value.String(), "Measure") {
-		t.Skip("make test-ovn RUN=TestMeasureFlood KEEP=1")
+		t.Skip("make test-ovn RUN=TestMeasureFlood KEEP=1 MEASURE_CPUS=4")
 	}
 	w := newWorld(t)
 	x := w.boot("a", "one", "a1", 11, "h1")
@@ -135,14 +150,23 @@ func TestMeasureFlood(t *testing.T) {
 	empty := netip.MustParsePrefix(w.vpcs["a"].Subnets[1].IPv6)
 
 	const seconds = 6
-	step := func(name string, rate int, floods bool) string {
+	// flooder and neighbour are CPUs, or -1.
+	step := func(name string, rate int, floods bool, flooder, neighbour int) string {
 		on(t, "h1", "ovs-appctl", "dpctl/del-flows")
 		missed, dropped := upcalls(t, "h1")
 		end := func() int { return 0 }
 		if floods {
-			end = x.flood(empty, rate)
+			end = x.flood(empty, rate, flooder)
 		}
-		took, lost := from.probe(to, seconds*time.Second)
+		var took []time.Duration
+		var lost int
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			stayOn(neighbour)
+			took, lost = from.probe(to, seconds*time.Second)
+		}()
+		<-done
 		sent := end()
 		m, d := upcalls(t, "h1")
 		slices.Sort(took)
@@ -160,16 +184,25 @@ func TestMeasureFlood(t *testing.T) {
 	out := &strings.Builder{}
 	fmt.Fprintf(out, "%d CPUs, %s\n", runtime.NumCPU(), model)
 	out.WriteString("\nOne VM sends each packet to a new address. New flows of a VM in another VPC on the same host:\n" + head)
-	out.WriteString(step("no flood", 0, false))
+	out.WriteString(step("no flood", 0, false, -1, -1))
 	for _, rate := range []int{1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000} {
-		out.WriteString(step(fmt.Sprintf("flood, %d/s", rate), rate, true))
+		out.WriteString(step(fmt.Sprintf("flood, %d/s", rate), rate, true, -1, -1))
 	}
-	out.WriteString(step("flood, all it can", 0, true))
+	out.WriteString(step("flood, all it can", 0, true, -1, -1))
 	out.WriteString("\nThe same VM sends all it can, with a limit:\n" + head)
 	for _, limit := range []int{1, 2, 5, 10, 20, 50} {
 		w.limits[x.attached] = ovnlocal.Limit{Kpackets: limit}
 		w.apply("h1")
-		out.WriteString(step(fmt.Sprintf("limit %d000/s", limit), 0, true))
+		out.WriteString(step(fmt.Sprintf("limit %d000/s", limit), 0, true, -1, -1))
+	}
+	// Open vSwitch has a thread for each CPU, which takes the new flows that come from there.
+	w.limits[x.attached] = ovnlocal.Limit{}
+	w.apply("h1")
+	last := runtime.NumCPU() - 1
+	fmt.Fprintf(out, "\nThe flood comes from CPU 0. The other VM sends from CPU %d, or from CPU 0 too:\n%s", last, head)
+	for _, rate := range []int{10_000, 20_000, 50_000, 100_000} {
+		out.WriteString(step(fmt.Sprintf("apart, %d/s", rate), rate, true, 0, last))
+		out.WriteString(step(fmt.Sprintf("same CPU, %d/s", rate), rate, true, 0, 0))
 	}
 	t.Logf("\n%s", out)
 }
