@@ -1,0 +1,212 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package v1alpha1
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// VPCStateSpec is what a host needs to know of a VPC, beside its Endpoints.
+type VPCStateSpec struct {
+	// Number is that of the VPC's router in the tunnels.
+	Number int32 `json:"number"`
+	// MTU is that of the VMs' interfaces, the same in every VPC.
+	MTU int32 `json:"mtu"`
+	// Subnets are the subnets of the VPC.
+	// +optional
+	// +listType=map
+	// +listMapKey=uid
+	Subnets []SubnetState `json:"subnets,omitempty"`
+}
+
+// SubnetState is a subnet as a host needs it. The gateway's addresses and MAC follow from it
+// (Gateway, MAC).
+type SubnetState struct {
+	// UID is that of the Subnet.
+	UID types.UID `json:"uid"`
+	// Number is that of the subnet's switch in the tunnels.
+	Number int32 `json:"number"`
+	// IPv4 is its range of IPv4 addresses, if it has one.
+	// +optional
+	IPv4 string `json:"ipv4,omitempty"`
+	// IPv6 is its range of IPv6 addresses, if it has one.
+	// +optional
+	IPv6 string `json:"ipv6,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// VPCState is a VPC for the hosts that have a VM in it. Its name is the UID of the VPC.
+type VPCState struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec VPCStateSpec `json:"spec"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// VPCStateList is a list of VPCStates.
+type VPCStateList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []VPCState `json:"items"`
+}
+
+// EndpointSpec is an interface of a VM, for every host that has a VM in the same VPC. Its MAC
+// follows from the numbers of the subnet and the interface (MAC).
+type EndpointSpec struct {
+	// VPC is the UID of its VPC. A host lists and watches by it (the field selector
+	// spec.vpc).
+	VPC types.UID `json:"vpc"`
+	// Subnet is the UID of its Subnet.
+	Subnet types.UID `json:"subnet"`
+	// Number is that of the interface in the tunnels. It is unique in the subnet, and stays
+	// the same wherever the VM is.
+	Number int32 `json:"number"`
+	// Addresses are its addresses, at most one of each family.
+	// +listType=set
+	Addresses []string `json:"addresses"`
+	// Place is where the interface is on the network. Without one it is nowhere: not yet, or
+	// not any more.
+	// +optional
+	Place *Place `json:"place,omitempty"`
+}
+
+// Place is an attachment on a host. Only that host opens a port for it, and only for this
+// attachment. All others send to that host.
+type Place struct {
+	// Host is the name of the TunnelHost.
+	Host string `json:"host"`
+	// Attachment is the attachment_id.
+	Attachment string `json:"attachment"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Endpoint is an interface of a VM. Its name is that of the interface (EndpointName).
+type Endpoint struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec EndpointSpec `json:"spec"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// EndpointList is a list of Endpoints.
+type EndpointList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []Endpoint `json:"items"`
+}
+
+// TunnelHostSpec is what the other hosts need to know of a host.
+type TunnelHostSpec struct {
+	// Address is the one that the host sends from, and gets tunnels at.
+	Address string `json:"address"`
+	// DroppedFor are the attachments that the host is dropped for: it did not say in time
+	// that it closed them. While there is one, no other host sends to it or takes a packet
+	// from it. They go all at once, when the host has closed them all and is up to date.
+	// +optional
+	// +listType=set
+	DroppedFor []string `json:"droppedFor,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// TunnelHost is a host, for all others. Every host has all of them. Its name is
+// <cell>.<host> (HostName).
+type TunnelHost struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec TunnelHostSpec `json:"spec"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// TunnelHostList is a list of TunnelHosts.
+type TunnelHostList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []TunnelHost `json:"items"`
+}
+
+// Version is a state of the provider's store. Versions of two histories say nothing about
+// each other.
+type Version struct {
+	// History names one life of the store: it gets another name when it comes back from a
+	// backup, as it then counts its versions again.
+	History string `json:"history"`
+	// ResourceVersion is the store's.
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+// HostStateSpec is what the provider tells one host alone.
+type HostStateSpec struct {
+	// VPCs are the UIDs of those that the host may read: it has a VM in them, or gets one.
+	// +optional
+	// +listType=set
+	VPCs []types.UID `json:"vpcs,omitempty"`
+	// Close are the attachments whose ports have to be closed for good. The host may read
+	// them here also when it may no longer read their VPC.
+	// +optional
+	// +listType=set
+	Close []string `json:"close,omitempty"`
+}
+
+// HostStateStatus is what the host says of itself. It writes it every few seconds as a sign
+// of life, and at once when it closed a port.
+type HostStateStatus struct {
+	// RenewTime is when the host wrote it. The provider goes by when it sees another one, so
+	// clocks need not agree.
+	// +optional
+	RenewTime metav1.MicroTime `json:"renewTime,omitempty"`
+	// TunnelAddress is the address that the host sends from.
+	// +optional
+	TunnelAddress string `json:"tunnelAddress,omitempty"`
+	// Closed are the attachments of spec.close whose ports are closed.
+	// +optional
+	// +listType=set
+	Closed []string `json:"closed,omitempty"`
+	// Applied is the version up to which everything that the host may read is in effect, in
+	// the kernel too.
+	// +optional
+	Applied *Version `json:"applied,omitempty"`
+	// Ready: the host can take a VM.
+	// +optional
+	Ready bool `json:"ready,omitempty"`
+	// Message says why it is not ready.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostState is between the provider and one host. No other host reads it. Its name is that of
+// the TunnelHost.
+type HostState struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +optional
+	Spec HostStateSpec `json:"spec,omitempty"`
+	// +optional
+	Status HostStateStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostStateList is a list of HostStates.
+type HostStateList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []HostState `json:"items"`
+}

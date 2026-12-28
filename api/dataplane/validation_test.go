@@ -1,0 +1,206 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package dataplane
+
+import (
+	"context"
+	"net"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+func wants(t *testing.T, errs field.ErrorList, want string) {
+	t.Helper()
+	switch {
+	case want == "" && len(errs) > 0:
+		t.Errorf("refused: %v", errs)
+	case want != "" && !strings.Contains(errs.ToAggregate().Error(), want):
+		t.Errorf("want %q, got %v", want, errs)
+	}
+}
+
+func TestMAC(t *testing.T) {
+	for _, c := range []struct {
+		subnet, port int32
+		want         string
+	}{
+		{FirstNumber, RouterPort, "02:0f:42:40:00:01"},
+		{FirstNumber + 1, FirstPort, "02:0f:42:41:00:02"},
+		{LastNumber, LastPort, "02:ff:00:00:7f:ff"},
+	} {
+		got := MAC(c.subnet, c.port)
+		if got != c.want {
+			t.Errorf("MAC(%d, %d) = %s, want %s", c.subnet, c.port, got, c.want)
+		}
+		if hw, err := net.ParseMAC(got); err != nil || hw[0]&3 != 2 {
+			t.Errorf("%s is not a unicast address of our own: %v", got, err)
+		}
+	}
+}
+
+func TestHostName(t *testing.T) {
+	if got := HostName("cell-1", "node.a"); got != "cell-1.node.a" {
+		t.Error(got)
+	}
+	if cell, host, ok := SplitHostName("cell-1.node.a"); cell != "cell-1" || host != "node.a" || !ok {
+		t.Error(cell, host, ok)
+	}
+	for _, bad := range []string{"", "cell-1", ".node", "cell-1."} {
+		if _, _, ok := SplitHostName(bad); ok {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}
+
+func TestVPCState(t *testing.T) {
+	good := &VPCState{Spec: VPCStateSpec{Number: FirstNumber, MTU: 1442, Subnets: []SubnetState{
+		{UID: "s1", Number: FirstNumber + 1, IPv4: "10.0.1.0/24"},
+		{UID: "s2", Number: FirstNumber + 2, IPv4: "10.0.2.0/24", IPv6: "fd00::/64"},
+	}}}
+	for name, c := range map[string]struct {
+		change func(*VPCStateSpec)
+		want   string
+	}{
+		"good":                  {func(*VPCStateSpec) {}, ""},
+		"no subnets":            {func(s *VPCStateSpec) { s.Subnets = nil }, ""},
+		"a number of OVN's own": {func(s *VPCStateSpec) { s.Number = 7 }, "spec.number"},
+		"too high":              {func(s *VPCStateSpec) { s.Subnets[0].Number = LastNumber + 1 }, "spec.subnets[0].number"},
+		"a number twice":        {func(s *VPCStateSpec) { s.Subnets[1].Number = FirstNumber }, "spec.subnets[1].number: Duplicate"},
+		"a subnet twice":        {func(s *VPCStateSpec) { s.Subnets[1].UID = "s1" }, "spec.subnets[1].uid: Duplicate"},
+		"no UID":                {func(s *VPCStateSpec) { s.Subnets[1].UID = "" }, "spec.subnets[1].uid: Required"},
+		"no range":              {func(s *VPCStateSpec) { s.Subnets[0].IPv4 = "" }, "spec.subnets[0]"},
+		"a bad range":           {func(s *VPCStateSpec) { s.Subnets[0].IPv4 = "10.0.1.1/24" }, "spec.subnets[0].ipv4"},
+		"too small an MTU":      {func(s *VPCStateSpec) { s.MTU = 1000 }, "spec.mtu"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := good.DeepCopy()
+			c.change(&v.Spec)
+			wants(t, v.Validate(context.Background()), c.want)
+			wants(t, v.ValidateUpdate(context.Background(), v), c.want)
+		})
+	}
+	other := good.DeepCopy()
+	other.Spec.Number = FirstNumber + 9
+	wants(t, other.ValidateUpdate(context.Background(), good), "immutable")
+	other = good.DeepCopy()
+	other.Spec.Subnets[0].Number = FirstNumber + 9
+	wants(t, other.ValidateUpdate(context.Background(), good), "immutable")
+}
+
+func TestEndpoint(t *testing.T) {
+	good := &Endpoint{Spec: EndpointSpec{VPC: "v", Subnet: "s", Number: FirstPort, Addresses: []string{"10.0.1.5", "fd00::5"}}}
+	for name, c := range map[string]struct {
+		change func(*EndpointSpec)
+		want   string
+	}{
+		"nowhere":             {func(*EndpointSpec) {}, ""},
+		"on a host":           {func(s *EndpointSpec) { s.Place = &Place{Host: "c.h", Attachment: "a"} }, ""},
+		"no VPC":              {func(s *EndpointSpec) { s.VPC = "" }, "spec.vpc: Required"},
+		"no subnet":           {func(s *EndpointSpec) { s.Subnet = "" }, "spec.subnet: Required"},
+		"the router's number": {func(s *EndpointSpec) { s.Number = RouterPort }, "spec.number"},
+		"a number for groups": {func(s *EndpointSpec) { s.Number = LastPort + 1 }, "spec.number"},
+		"no address":          {func(s *EndpointSpec) { s.Addresses = nil }, "spec.addresses: Required"},
+		"two of a family":     {func(s *EndpointSpec) { s.Addresses[1] = "10.0.1.6" }, "spec.addresses[1]"},
+		"no address in there": {func(s *EndpointSpec) { s.Addresses[0] = "x" }, "spec.addresses[0]"},
+		"a host without cell": {func(s *EndpointSpec) { s.Place = &Place{Host: "h", Attachment: "a"} }, "spec.place.host"},
+		"without attachment":  {func(s *EndpointSpec) { s.Place = &Place{Host: "c.h"} }, "spec.place.attachment: Required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := good.DeepCopy()
+			c.change(&e.Spec)
+			wants(t, e.Validate(context.Background()), c.want)
+		})
+	}
+	for name, c := range map[string]struct {
+		change func(*EndpointSpec)
+		want   string
+	}{
+		"it moves":        {func(s *EndpointSpec) { s.Place = &Place{Host: "c.h2", Attachment: "b"} }, ""},
+		"another VPC":     {func(s *EndpointSpec) { s.VPC = "w" }, "immutable"},
+		"another subnet":  {func(s *EndpointSpec) { s.Subnet = "w" }, "immutable"},
+		"another number":  {func(s *EndpointSpec) { s.Number++ }, "immutable"},
+		"another address": {func(s *EndpointSpec) { s.Addresses[0] = "10.0.1.9" }, "immutable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := good.DeepCopy()
+			c.change(&e.Spec)
+			wants(t, e.ValidateUpdate(context.Background(), good), c.want)
+		})
+	}
+	if got := good.SelectableFields().Get("spec.vpc"); got != "v" {
+		t.Errorf("spec.vpc = %q", got)
+	}
+}
+
+func TestTunnelHost(t *testing.T) {
+	host := func(address string, dropped ...string) *TunnelHost {
+		h := &TunnelHost{Spec: TunnelHostSpec{Address: address, DroppedFor: dropped}}
+		h.Name = "c.h"
+		return h
+	}
+	ctx := context.Background()
+	wants(t, host("192.0.2.1").Validate(ctx), "")
+	wants(t, host("2001:db8::1", "a").Validate(ctx), "")
+	wants(t, host("").Validate(ctx), "spec.address")
+	wants(t, host("192.0.2.1", "a", "a").Validate(ctx), "Duplicate")
+	wants(t, host("192.0.2.1", "").Validate(ctx), "spec.droppedFor[0]: Required")
+	bad := host("192.0.2.1")
+	bad.Name = "h"
+	wants(t, bad.Validate(ctx), "metadata.name")
+
+	wants(t, host("192.0.2.1", "a").ValidateUpdate(ctx, host("192.0.2.1")), "")
+	wants(t, host("192.0.2.1", "b", "a").ValidateUpdate(ctx, host("192.0.2.1", "a")), "")
+	wants(t, host("192.0.2.1").ValidateUpdate(ctx, host("192.0.2.1", "a", "b")), "")
+	// A host that is dropped for two is not taken back in by halves.
+	wants(t, host("192.0.2.1", "b").ValidateUpdate(ctx, host("192.0.2.1", "a", "b")), "spec.droppedFor")
+	wants(t, host("192.0.2.1", "c").ValidateUpdate(ctx, host("192.0.2.1", "a")), "spec.droppedFor")
+}
+
+func TestHostState(t *testing.T) {
+	ctx := context.Background()
+	h := &HostState{Spec: HostStateSpec{VPCs: []types.UID{"v", "w"}, Close: []string{"a"}}}
+	h.Name = "c.h"
+	wants(t, h.Validate(ctx), "")
+	said := h.DeepCopy()
+	said.Status = HostStateStatus{TunnelAddress: "192.0.2.1", Closed: []string{"a"}, Applied: &Version{History: "x", ResourceVersion: "12"}, Ready: true}
+	wants(t, said.ValidateUpdate(ctx, h), "")
+	for name, c := range map[string]struct {
+		change func(*HostState)
+		want   string
+	}{
+		"a VPC twice":          {func(h *HostState) { h.Spec.VPCs[1] = "v" }, "spec.vpcs[1]: Duplicate"},
+		"an order for nothing": {func(h *HostState) { h.Spec.Close[0] = "" }, "spec.close[0]: Required"},
+		"no address":           {func(h *HostState) { h.Status.TunnelAddress = "x" }, "status.tunnelAddress"},
+		"no history":           {func(h *HostState) { h.Status.Applied.History = "" }, "status.applied.history: Required"},
+		"no version":           {func(h *HostState) { h.Status.Applied.ResourceVersion = "new" }, "status.applied.resourceVersion"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := said.DeepCopy()
+			c.change(bad)
+			wants(t, bad.ValidateUpdate(ctx, h), c.want)
+		})
+	}
+}
+
+func TestVersionReached(t *testing.T) {
+	v := Version{History: "x", ResourceVersion: "100"}
+	for name, c := range map[string]struct {
+		has  *Version
+		want bool
+	}{
+		"nothing said":    {nil, false},
+		"before":          {&Version{"x", "99"}, false},
+		"the same":        {&Version{"x", "100"}, true},
+		"after":           {&Version{"x", "1000"}, true},
+		"another history": {&Version{"y", "1000"}, false},
+		"no number":       {&Version{"x", ""}, false},
+	} {
+		if got := v.ReachedBy(c.has); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}

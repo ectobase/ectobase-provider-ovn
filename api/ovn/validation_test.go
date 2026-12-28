@@ -1,0 +1,180 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package ovn
+
+import (
+	"context"
+	"net/netip"
+	"strings"
+	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+)
+
+// wants fails unless errs is empty (want ""), or one of them has want in it.
+func wants(t *testing.T, errs field.ErrorList, want string) {
+	t.Helper()
+	switch {
+	case want == "" && len(errs) > 0:
+		t.Errorf("refused: %v", errs)
+	case want != "" && !strings.Contains(errs.ToAggregate().Error(), want):
+		t.Errorf("want %q, got %v", want, errs)
+	}
+}
+
+func TestSubnet(t *testing.T) {
+	for name, c := range map[string]struct{ vpc, v4, v6, want string }{
+		"IPv4":                    {"blue", "10.0.1.0/24", "", ""},
+		"IPv6":                    {"blue", "", "fd12:3456:789a:1::/64", ""},
+		"both":                    {"blue", "192.168.0.0/16", "fd00::/64", ""},
+		"the smallest":            {"blue", "10.0.0.8/29", "", ""},
+		"the largest":             {"blue", "10.0.0.0/8", "", ""},
+		"an address of the world": {"blue", "203.0.113.0/24", "", ""},
+		"no range":                {"blue", "", "", "spec: Required"},
+		"no VPC":                  {"", "10.0.1.0/24", "", "spec.vpcRef.name: Required"},
+		"a bad VPC":               {"Blue", "10.0.1.0/24", "", "spec.vpcRef.name"},
+		"no prefix":               {"blue", "10.0.1.0", "", "spec.ipv4"},
+		"not the first address":   {"blue", "10.0.1.5/24", "", "did you mean 10.0.1.0/24"},
+		"too small":               {"blue", "10.0.1.0/30", "", "from /8 to /29"},
+		"too large":               {"blue", "10.0.0.0/7", "", "from /8 to /29"},
+		"IPv6 as IPv4":            {"blue", "fd00::/64", "", "not a range of IPv4"},
+		"IPv4 as IPv6":            {"blue", "", "10.0.1.0/24", "not a range of IPv6"},
+		"IPv4 in IPv6":            {"blue", "", "::ffff:10.0.1.0/120", "not a range of IPv6"},
+		"loopback":                {"blue", "127.0.0.0/24", "", "cannot be used"},
+		"link local":              {"blue", "169.254.0.0/16", "", "cannot be used"},
+		"multicast":               {"blue", "224.0.0.0/8", "", "cannot be used"},
+		"this network":            {"blue", "0.0.0.0/8", "", "cannot be used"},
+		"class E":                 {"blue", "240.0.0.0/8", "", "cannot be used"},
+		"public IPv6":             {"blue", "", "2001:db8::/64", "in fd00::/8"},
+		"fc00":                    {"blue", "", "fc00::/64", "in fd00::/8"},
+		"not a /64":               {"blue", "", "fd00::/48", "a /64"},
+		"IPv6 not shortest":       {"blue", "", "fd00:0::/64", "did you mean fd00::/64"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &Subnet{Spec: SubnetSpec{VPCRef: LocalReference{Name: c.vpc}, IPv4: c.v4, IPv6: c.v6}}
+			wants(t, s.Validate(context.Background()), c.want)
+		})
+	}
+}
+
+func TestSubnetNeverChanges(t *testing.T) {
+	old := &Subnet{Spec: SubnetSpec{VPCRef: LocalReference{Name: "blue"}, IPv4: "10.0.1.0/24"}}
+	for name, change := range map[string]func(*Subnet){
+		"the VPC":  func(s *Subnet) { s.Spec.VPCRef.Name = "red" },
+		"IPv4":     func(s *Subnet) { s.Spec.IPv4 = "10.0.2.0/24" },
+		"new IPv6": func(s *Subnet) { s.Spec.IPv6 = "fd00::/64" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := old.DeepCopy()
+			change(s)
+			wants(t, s.ValidateUpdate(context.Background(), old), "immutable")
+		})
+	}
+	s := old.DeepCopy()
+	s.Labels = map[string]string{"a": "b"}
+	s.Status.Conditions = []metav1.Condition{{Type: ConditionReady}}
+	wants(t, s.ValidateUpdate(context.Background(), old), "")
+}
+
+func TestOverlap(t *testing.T) {
+	for name, c := range map[string]struct {
+		a, b SubnetSpec
+		want bool
+	}{
+		"apart":            {SubnetSpec{IPv4: "10.0.1.0/24"}, SubnetSpec{IPv4: "10.0.2.0/24"}, false},
+		"the same":         {SubnetSpec{IPv4: "10.0.1.0/24"}, SubnetSpec{IPv4: "10.0.1.0/24"}, true},
+		"one in the other": {SubnetSpec{IPv4: "10.0.0.0/16"}, SubnetSpec{IPv4: "10.0.1.0/24"}, true},
+		"IPv6 only":        {SubnetSpec{IPv4: "10.0.1.0/24", IPv6: "fd00::/64"}, SubnetSpec{IPv4: "10.0.2.0/24", IPv6: "fd00::/64"}, true},
+		"two families":     {SubnetSpec{IPv4: "10.0.1.0/24"}, SubnetSpec{IPv6: "fd00::/64"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Overlap(c.a, c.b); got != c.want {
+				t.Errorf("Overlap = %v", got)
+			}
+			if got := Overlap(c.b, c.a); got != c.want {
+				t.Errorf("the other way round = %v", got)
+			}
+		})
+	}
+}
+
+func TestGateway(t *testing.T) {
+	for r, want := range map[string]string{"10.0.1.0/24": "10.0.1.1", "10.0.0.8/29": "10.0.0.9", "fd00:0:0:1::/64": "fd00:0:0:1::1"} {
+		if got := Gateway(netip.MustParsePrefix(r)); got.String() != want {
+			t.Errorf("Gateway(%s) = %s, want %s", r, got, want)
+		}
+	}
+}
+
+func TestIPAddress(t *testing.T) {
+	for name, c := range map[string]struct {
+		subnet string
+		family IPFamily
+		addr   string
+		want   string
+	}{
+		"any IPv4":       {"web", IPv4, "", ""},
+		"any IPv6":       {"web", IPv6, "", ""},
+		"a chosen one":   {"web", IPv4, "10.0.1.5", ""},
+		"a chosen IPv6":  {"web", IPv6, "fd00::5", ""},
+		"no subnet":      {"", IPv4, "", "spec.subnetRef.name: Required"},
+		"neither":        {"web", "", "", "spec.family: Required"},
+		"another family": {"web", "IPv5", "", "spec.family: Unsupported"},
+		"they differ":    {"web", IPv6, "10.0.1.5", "not an IPv6 address"},
+		"no address":     {"web", IPv4, "web-1", "spec.address"},
+		"a range":        {"web", IPv4, "10.0.1.0/24", "spec.address"},
+		"another form":   {"web", IPv6, "FD00::5", "did you mean fd00::5"},
+		"a zone":         {"web", IPv6, "fe80::1%eth0", "spec.address"},
+		"IPv4 as IPv6":   {"web", IPv6, "::ffff:10.0.1.5", "spec.address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &IPAddress{Spec: IPAddressSpec{SubnetRef: LocalReference{Name: c.subnet}, Family: c.family, Address: c.addr}}
+			wants(t, a.Validate(context.Background()), c.want)
+		})
+	}
+}
+
+func TestIPAddressGetsItsFamily(t *testing.T) {
+	for addr, want := range map[string]IPFamily{"10.0.1.5": IPv4, "fd00::5": IPv6, "": "", "x": ""} {
+		a := &IPAddress{Spec: IPAddressSpec{Address: addr}, Status: IPAddressStatus{Address: "10.9.9.9"}}
+		a.PrepareForCreate(context.Background())
+		if a.Spec.Family != want || a.Status.Address != "" {
+			t.Errorf("%q: family %q, status %+v", addr, a.Spec.Family, a.Status)
+		}
+	}
+}
+
+func TestIPAddressUpdate(t *testing.T) {
+	old := &IPAddress{
+		Spec:   IPAddressSpec{SubnetRef: LocalReference{Name: "web"}, Family: IPv4, Ephemeral: true},
+		Status: IPAddressStatus{Address: "10.0.1.5"},
+	}
+	for name, c := range map[string]struct {
+		change func(*IPAddress)
+		want   string
+	}{
+		"nothing":                 {func(*IPAddress) {}, ""},
+		"keep it":                 {func(a *IPAddress) { a.Spec.Ephemeral = false }, ""},
+		"a user":                  {func(a *IPAddress) { a.Status.UsedBy = &AddressUser{Kind: "Machine", Name: "a", UID: "u"} }, ""},
+		"another subnet":          {func(a *IPAddress) { a.Spec.SubnetRef.Name = "db" }, "immutable"},
+		"another family":          {func(a *IPAddress) { a.Spec.Family = IPv6 }, "immutable"},
+		"choose an address later": {func(a *IPAddress) { a.Spec.Address = "10.0.1.6" }, "immutable"},
+		"another address":         {func(a *IPAddress) { a.Status.Address = "10.0.1.6" }, "status.address"},
+		"the address goes":        {func(a *IPAddress) { a.Status.Address = "" }, "status.address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := old.DeepCopy()
+			c.change(a)
+			wants(t, a.ValidateUpdate(context.Background(), old), c.want)
+		})
+	}
+	kept := old.DeepCopy()
+	kept.Spec.Ephemeral = false
+	wants(t, old.ValidateUpdate(context.Background(), kept), "spec.ephemeral")
+	chosen := &IPAddress{Spec: IPAddressSpec{SubnetRef: LocalReference{Name: "web"}, Family: IPv4, Address: "10.0.1.5"}}
+	other := chosen.DeepCopy()
+	other.Status.Address = "10.0.1.6"
+	wants(t, other.ValidateUpdate(context.Background(), chosen), "status.address")
+}

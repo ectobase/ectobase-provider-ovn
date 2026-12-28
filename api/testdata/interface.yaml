@@ -1,0 +1,10 @@
+# An entry of spec.interfaces of a Machine. Without parameters it gets free addresses.
+name: eth0
+attachment:
+  className: ovn
+  ref:
+    apiGroup: ovn.ectobase.dev
+    kind: Subnet
+    name: web
+  parameters:
+    addresses: [web-1, web-1-v6]

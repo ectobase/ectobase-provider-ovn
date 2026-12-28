@@ -1,0 +1,35 @@
+# A network with one VM in it: what a user writes.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: VPC
+metadata:
+  name: shop
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: Subnet
+metadata:
+  name: web
+spec:
+  vpcRef:
+    name: shop
+  ipv4: 10.0.1.0/24
+  ipv6: fd12:3456:789a:1::/64
+---
+# Only for an address that you choose, or that stays when the VM goes.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata:
+  name: web-1
+spec:
+  subnetRef:
+    name: web
+  address: 10.0.1.10
+---
+# Or: any free one, which stays yours.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata:
+  name: web-1-v6
+spec:
+  subnetRef:
+    name: web
+  family: IPv6

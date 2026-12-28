@@ -1,0 +1,98 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package ovn
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"go.opendefense.cloud/kit/apiserver/resource"
+	"go.opendefense.cloud/kit/apiserver/rest"
+)
+
+func groupResource(resource string) schema.GroupResource {
+	return SchemeGroupVersion.WithResource(resource).GroupResource()
+}
+
+var (
+	_ resource.Object      = &VPC{}
+	_ rest.Validater       = &VPC{}
+	_ rest.ValidateUpdater = &VPC{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *VPC) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *VPC) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *VPC) New() runtime.Object { return &VPC{} }
+
+// NewList returns an empty list.
+func (o *VPC) NewList() runtime.Object { return &VPCList{} }
+
+// GetSingularName is the name of one.
+func (o *VPC) GetSingularName() string { return "vpc" }
+
+// GetGroupResource is its resource.
+func (o *VPC) GetGroupResource() schema.GroupResource { return groupResource("vpcs") }
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *VPC) CopyStatusTo(obj runtime.Object) { obj.(*VPC).Status = o.Status }
+
+var (
+	_ resource.Object      = &Subnet{}
+	_ rest.Validater       = &Subnet{}
+	_ rest.ValidateUpdater = &Subnet{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *Subnet) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *Subnet) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *Subnet) New() runtime.Object { return &Subnet{} }
+
+// NewList returns an empty list.
+func (o *Subnet) NewList() runtime.Object { return &SubnetList{} }
+
+// GetSingularName is the name of one.
+func (o *Subnet) GetSingularName() string { return "subnet" }
+
+// GetGroupResource is its resource.
+func (o *Subnet) GetGroupResource() schema.GroupResource { return groupResource("subnets") }
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *Subnet) CopyStatusTo(obj runtime.Object) { obj.(*Subnet).Status = o.Status }
+
+var (
+	_ resource.Object      = &IPAddress{}
+	_ rest.Validater       = &IPAddress{}
+	_ rest.ValidateUpdater = &IPAddress{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *IPAddress) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *IPAddress) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *IPAddress) New() runtime.Object { return &IPAddress{} }
+
+// NewList returns an empty list.
+func (o *IPAddress) NewList() runtime.Object { return &IPAddressList{} }
+
+// GetSingularName is the name of one.
+func (o *IPAddress) GetSingularName() string { return "ipaddress" }
+
+// GetGroupResource is its resource.
+func (o *IPAddress) GetGroupResource() schema.GroupResource { return groupResource("ipaddresses") }
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *IPAddress) CopyStatusTo(obj runtime.Object) { obj.(*IPAddress).Status = o.Status }

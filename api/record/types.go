@@ -1,0 +1,142 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package record
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+)
+
+// RunState is how far a run is on or off the network.
+type RunState string
+
+const (
+	// RunTarget is the target of a live move. Its port is closed.
+	RunTarget RunState = "Target"
+	// RunPlaced is where the interface is: the Endpoint's place.
+	RunPlaced RunState = "Placed"
+	// RunClosing has to go, and its host has not yet said that its port is closed.
+	RunClosing RunState = "Closing"
+)
+
+// Run is an attachment that was committed. It goes from the record once its host said that
+// its port is closed.
+type Run struct {
+	// Attachment is the attachment_id.
+	Attachment string
+	// Epoch is that of the Machine.
+	Epoch int64
+	// Host is the name of its TunnelHost.
+	Host string
+	// State is Target, Placed or Closing.
+	State RunState
+}
+
+// InterfaceRecordSpec is all that the provider has to remember of an interface.
+type InterfaceRecordSpec struct {
+	// MachineID and Interface are the subject in ERI.
+	MachineID string
+	Interface string
+	// Subject is the state of eri/subject, as JSON: epochs, holders, delegations, and up to
+	// which epoch it is fenced.
+	Subject *runtime.RawExtension
+	// Runs are the attachments that may be on the network.
+	Runs []Run
+	// LeaderToken is that of the leader that wrote it last. It never gets lower, so a leader
+	// that was replaced can no longer write.
+	LeaderToken int64
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// InterfaceRecord is the provider's own record of an interface. Its name is that of the
+// Endpoint.
+type InterfaceRecord struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec InterfaceRecordSpec
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// InterfaceRecordList is a list of InterfaceRecords.
+type InterfaceRecordList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []InterfaceRecord
+}
+
+// ClaimSpec is one address or number, and who has it.
+type ClaimSpec struct {
+	// Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, or
+	// one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector
+	// spec.scope).
+	Scope string
+	// Value is the address or the number.
+	Value string
+	// Owner is who has it: the UID of a VPC, Subnet or IPAddress, or the name of an Endpoint.
+	Owner string
+	// FreedAt is the version from which on the owner has it no more. The claim goes once
+	// every host with contact applied that version. Until then nobody else gets the value.
+	FreedAt *dataplane.Version
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Claim is an address or a number that somebody has. Its name is that of the scope and the
+// value (ClaimName), so nobody else can have the same.
+type Claim struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec ClaimSpec
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// ClaimList is a list of Claims.
+type ClaimList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []Claim
+}
+
+// HistoryName is the name of the one History.
+const HistoryName = "history"
+
+// HistorySpec is about the store itself.
+type HistorySpec struct {
+	// ID names this life of the store (Version.history). A restore gives it another one.
+	ID string
+	// Served: the hosts get the state, and calls are answered. After a restore it is false
+	// until the cells said which VMs run.
+	Served bool
+	// LeaderToken is the last one that a leader took. Each takes the next one.
+	LeaderToken int64
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// History is one object, named HistoryName.
+type History struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec HistorySpec
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HistoryList is a list of Histories.
+type HistoryList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []History
+}

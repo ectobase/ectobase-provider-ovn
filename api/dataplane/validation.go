@@ -1,0 +1,219 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package dataplane
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
+)
+
+var (
+	specPath   = field.NewPath("spec")
+	statusPath = field.NewPath("status")
+)
+
+// ReachedBy says whether has, what a host applied, is v or a later one of the same history.
+func (v Version) ReachedBy(has *Version) bool {
+	if has == nil || has.History != v.History {
+		return false
+	}
+	c, err := resourceversion.CompareResourceVersion(has.ResourceVersion, v.ResourceVersion)
+	return err == nil && c >= 0
+}
+
+// ValidateVersion checks a Version.
+func ValidateVersion(v Version, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	if v.History == "" {
+		errs = append(errs, field.Required(path.Child("history"), ""))
+	}
+	if _, err := resourceversion.CompareResourceVersion(v.ResourceVersion, v.ResourceVersion); err != nil {
+		errs = append(errs, field.Invalid(path.Child("resourceVersion"), v.ResourceVersion, err.Error()))
+	}
+	return errs
+}
+
+// ValidateNumber checks the number of a router or a switch.
+func ValidateNumber(n int32, path *field.Path) field.ErrorList {
+	return between(n, FirstNumber, LastNumber, path)
+}
+
+// ValidatePort checks the number of an interface.
+func ValidatePort(n int32, path *field.Path) field.ErrorList {
+	return between(n, FirstPort, LastPort, path)
+}
+
+func between(n, first, last int32, path *field.Path) field.ErrorList {
+	if n < first || n > last {
+		return field.ErrorList{field.Invalid(path, n, fmt.Sprintf("must be from %d to %d", first, last))}
+	}
+	return nil
+}
+
+// ValidateAddresses checks the addresses of an interface: one of each family at most.
+func ValidateAddresses(addresses []string, path *field.Path) field.ErrorList {
+	if len(addresses) == 0 {
+		return field.ErrorList{field.Required(path, "")}
+	}
+	var errs field.ErrorList
+	seen := map[ovn.IPFamily]bool{}
+	for i, s := range addresses {
+		_, family, err := ovn.ParseAddress(s)
+		switch {
+		case err != nil:
+			errs = append(errs, field.Invalid(path.Index(i), s, err.Error()))
+		case seen[family]:
+			errs = append(errs, field.Invalid(path.Index(i), s, fmt.Sprintf("there is another %s address", family)))
+		}
+		seen[family] = true
+	}
+	return errs
+}
+
+// ValidateHostName checks the name of a host, <cell>.<host>.
+func ValidateHostName(name string, path *field.Path) field.ErrorList {
+	if _, _, ok := SplitHostName(name); !ok {
+		return field.ErrorList{field.Invalid(path, name, "must be <cell>.<host>")}
+	}
+	return nil
+}
+
+// validateSet checks that nothing is empty or there twice.
+func validateSet[T ~string](set []T, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	seen := make(map[T]bool, len(set))
+	for i, s := range set {
+		switch {
+		case s == "":
+			errs = append(errs, field.Required(path.Index(i), ""))
+		case seen[s]:
+			errs = append(errs, field.Duplicate(path.Index(i), s))
+		}
+		seen[s] = true
+	}
+	return errs
+}
+
+func required(s types.UID, path *field.Path) field.ErrorList {
+	if s == "" {
+		return field.ErrorList{field.Required(path, "")}
+	}
+	return nil
+}
+
+// Validate checks a VPCState.
+func (o *VPCState) Validate(context.Context) field.ErrorList {
+	errs := ValidateNumber(o.Spec.Number, specPath.Child("number"))
+	// IPv6 needs 1280 everywhere.
+	errs = append(errs, between(o.Spec.MTU, 1280, 9000, specPath.Child("mtu"))...)
+	numbers, uids := map[int32]bool{o.Spec.Number: true}, map[types.UID]bool{}
+	for i, s := range o.Spec.Subnets {
+		p := specPath.Child("subnets").Index(i)
+		errs = append(errs, required(s.UID, p.Child("uid"))...)
+		errs = append(errs, ValidateNumber(s.Number, p.Child("number"))...)
+		errs = append(errs, ovn.ValidateRanges(s.IPv4, s.IPv6, p)...)
+		if uids[s.UID] {
+			errs = append(errs, field.Duplicate(p.Child("uid"), s.UID))
+		}
+		if numbers[s.Number] {
+			errs = append(errs, field.Duplicate(p.Child("number"), s.Number))
+		}
+		uids[s.UID], numbers[s.Number] = true, true
+	}
+	return errs
+}
+
+// ValidateUpdate lets subnets come and go. None changes.
+func (o *VPCState) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	was := old.(*VPCState)
+	errs := append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec.Number, was.Spec.Number, specPath.Child("number"))...)
+	for i, s := range o.Spec.Subnets {
+		if j := slices.IndexFunc(was.Spec.Subnets, func(w SubnetState) bool { return w.UID == s.UID }); j >= 0 {
+			errs = append(errs, apivalidation.ValidateImmutableField(s, was.Spec.Subnets[j], specPath.Child("subnets").Index(i))...)
+		}
+	}
+	return errs
+}
+
+// SelectableFields lets a host follow the Endpoints of a VPC.
+func (o *Endpoint) SelectableFields() fields.Set { return fields.Set{"spec.vpc": string(o.Spec.VPC)} }
+
+// Validate checks an Endpoint.
+func (o *Endpoint) Validate(context.Context) field.ErrorList {
+	errs := required(o.Spec.VPC, specPath.Child("vpc"))
+	errs = append(errs, required(o.Spec.Subnet, specPath.Child("subnet"))...)
+	errs = append(errs, ValidatePort(o.Spec.Number, specPath.Child("number"))...)
+	errs = append(errs, ValidateAddresses(o.Spec.Addresses, specPath.Child("addresses"))...)
+	if pl := o.Spec.Place; pl != nil {
+		p := specPath.Child("place")
+		errs = append(errs, ValidateHostName(pl.Host, p.Child("host"))...)
+		if pl.Attachment == "" {
+			errs = append(errs, field.Required(p.Child("attachment"), ""))
+		}
+	}
+	return errs
+}
+
+// ValidateUpdate lets the place change, and nothing else.
+func (o *Endpoint) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	spec, before := o.Spec, old.(*Endpoint).Spec
+	spec.Place, before.Place = nil, nil
+	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(spec, before, specPath)...)
+}
+
+// Validate checks a TunnelHost.
+func (o *TunnelHost) Validate(context.Context) field.ErrorList {
+	errs := ValidateHostName(o.Name, field.NewPath("metadata", "name"))
+	if _, _, err := ovn.ParseAddress(o.Spec.Address); err != nil {
+		errs = append(errs, field.Invalid(specPath.Child("address"), o.Spec.Address, err.Error()))
+	}
+	return append(errs, validateSet(o.Spec.DroppedFor, specPath.Child("droppedFor"))...)
+}
+
+// ValidateUpdate lets a host be dropped for more, or be taken back in. It cannot be taken
+// back for some of them: whoever clears the list has to know all that is in it.
+func (o *TunnelHost) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs := o.Validate(ctx)
+	if len(o.Spec.DroppedFor) == 0 {
+		return errs
+	}
+	for _, a := range old.(*TunnelHost).Spec.DroppedFor {
+		if !slices.Contains(o.Spec.DroppedFor, a) {
+			errs = append(errs, field.Invalid(specPath.Child("droppedFor"), o.Spec.DroppedFor, fmt.Sprintf("%s is missing: they go all at once", a)))
+		}
+	}
+	return errs
+}
+
+// Validate checks a HostState.
+func (o *HostState) Validate(context.Context) field.ErrorList {
+	errs := ValidateHostName(o.Name, field.NewPath("metadata", "name"))
+	errs = append(errs, validateSet(o.Spec.VPCs, specPath.Child("vpcs"))...)
+	errs = append(errs, validateSet(o.Spec.Close, specPath.Child("close"))...)
+	errs = append(errs, validateSet(o.Status.Closed, statusPath.Child("closed"))...)
+	if a := o.Status.TunnelAddress; a != "" {
+		if _, _, err := ovn.ParseAddress(a); err != nil {
+			errs = append(errs, field.Invalid(statusPath.Child("tunnelAddress"), a, err.Error()))
+		}
+	}
+	if v := o.Status.Applied; v != nil {
+		errs = append(errs, ValidateVersion(*v, statusPath.Child("applied"))...)
+	}
+	return errs
+}
+
+// ValidateUpdate checks the same.
+func (o *HostState) ValidateUpdate(ctx context.Context, _ runtime.Object) field.ErrorList {
+	return o.Validate(ctx)
+}

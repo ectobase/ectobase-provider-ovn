@@ -11,8 +11,12 @@ all: build
 build: ## Build every package
 	$(GO) build ./...
 
+.PHONY: generate
+generate: ## Write the generated code of the API types (after every change of them)
+	hack/update-codegen.sh
+
 .PHONY: generated
-generated: tidy vendor-hash ## Bring every generated file up to date (CI checks it)
+generated: tidy generate vendor-hash ## Bring every generated file up to date (CI checks it)
 
 .PHONY: ci
 ci: ## Run a group of CI, GROUP=NAME, or list the groups

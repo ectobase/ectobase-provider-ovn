@@ -1,0 +1,116 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package dataplane
+
+import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"go.opendefense.cloud/kit/apiserver/resource"
+	"go.opendefense.cloud/kit/apiserver/rest"
+)
+
+func groupResource(resource string) schema.GroupResource {
+	return SchemeGroupVersion.WithResource(resource).GroupResource()
+}
+
+var (
+	_ resource.Object      = &VPCState{}
+	_ rest.Validater       = &VPCState{}
+	_ rest.ValidateUpdater = &VPCState{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *VPCState) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *VPCState) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *VPCState) New() runtime.Object { return &VPCState{} }
+
+// NewList returns an empty list.
+func (o *VPCState) NewList() runtime.Object { return &VPCStateList{} }
+
+// GetSingularName is the name of one.
+func (o *VPCState) GetSingularName() string { return "vpcstate" }
+
+// GetGroupResource is its resource.
+func (o *VPCState) GetGroupResource() schema.GroupResource { return groupResource("vpcstates") }
+
+var (
+	_ resource.Object      = &Endpoint{}
+	_ rest.Validater       = &Endpoint{}
+	_ rest.ValidateUpdater = &Endpoint{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *Endpoint) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *Endpoint) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *Endpoint) New() runtime.Object { return &Endpoint{} }
+
+// NewList returns an empty list.
+func (o *Endpoint) NewList() runtime.Object { return &EndpointList{} }
+
+// GetSingularName is the name of one.
+func (o *Endpoint) GetSingularName() string { return "endpoint" }
+
+// GetGroupResource is its resource.
+func (o *Endpoint) GetGroupResource() schema.GroupResource { return groupResource("endpoints") }
+
+var (
+	_ resource.Object      = &TunnelHost{}
+	_ rest.Validater       = &TunnelHost{}
+	_ rest.ValidateUpdater = &TunnelHost{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *TunnelHost) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *TunnelHost) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *TunnelHost) New() runtime.Object { return &TunnelHost{} }
+
+// NewList returns an empty list.
+func (o *TunnelHost) NewList() runtime.Object { return &TunnelHostList{} }
+
+// GetSingularName is the name of one.
+func (o *TunnelHost) GetSingularName() string { return "tunnelhost" }
+
+// GetGroupResource is its resource.
+func (o *TunnelHost) GetGroupResource() schema.GroupResource { return groupResource("tunnelhosts") }
+
+var (
+	_ resource.Object      = &HostState{}
+	_ rest.Validater       = &HostState{}
+	_ rest.ValidateUpdater = &HostState{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *HostState) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *HostState) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *HostState) New() runtime.Object { return &HostState{} }
+
+// NewList returns an empty list.
+func (o *HostState) NewList() runtime.Object { return &HostStateList{} }
+
+// GetSingularName is the name of one.
+func (o *HostState) GetSingularName() string { return "hoststate" }
+
+// GetGroupResource is its resource.
+func (o *HostState) GetGroupResource() schema.GroupResource { return groupResource("hoststates") }
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *HostState) CopyStatusTo(obj runtime.Object) { obj.(*HostState).Status = o.Status }
