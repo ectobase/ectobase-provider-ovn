@@ -20,7 +20,9 @@ import (
 
 // The marker shows that what the northbound database says is in Open vSwitch. OVN's own counter (hv_cfg)
 // does not: once ovn-controller has lost its connection to Open vSwitch, the counter says that all is
-// done, whatever became of the flows.
+// done, whatever became of the flows. That is a fault of OVN (seen in 26.09): ofctrl_seqno_flush in
+// controller/ofctrl.c starts the numbers again, but not the one that says how far Open vSwitch has come. Once OVN
+// has a fix, hv_cfg is enough, and the marker can go.
 //
 // It is a port of one more switch, of no VPC, with a random MAC. Each time it gets another one. northd takes
 // the transactions in their order, and ovn-controller too. ovn-controller changes the flows of one round all
