@@ -54,8 +54,13 @@ func TestNetworkRuntimeConformance(t *testing.T) {
 		Dial: func(*testing.T) grpc.ClientConnInterface { return conn },
 		NewContext: func(t *testing.T, s *corev1alpha1.NetworkSubject) []byte {
 			sum := sha256.Sum256([]byte(s.GetMachineId() + "/" + s.GetInterface()))
-			b, err := ovncontext.Context{VPC: ovncontext.Numbered{UID: "vpc", Number: 1000000}, Subnet: ovncontext.Numbered{UID: "subnet", Number: 1000001},
-				Interface: ovncontext.Numbered{UID: types.UID(fmt.Sprintf("%x", sum[:8])), Number: 2 + int32(sum[9])}, Addresses: []string{fmt.Sprintf("10.0.%d.%d", sum[10], sum[11])}}.Encode()
+			b, err := ovncontext.Context{
+				Namespace: "default",
+				VPC:       ovncontext.Numbered{UID: "vpc", Number: 1000000, Name: "main"},
+				Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: "subnet", Number: 1000001, Name: "web"}, IPv4: "10.0.0.0/16"},
+				Interface: ovncontext.Numbered{UID: types.UID(fmt.Sprintf("%x", sum[:8])), Number: 2 + int32(sum[9]), Name: "n"},
+				Addresses: []ovncontext.Address{{Name: "n", Address: fmt.Sprintf("10.0.%d.%d", sum[10], sum[11])}},
+			}.Encode()
 			must(t, err)
 			return b
 		},

@@ -254,8 +254,13 @@ func (v vm) subject() *corev1alpha1.NetworkSubject {
 }
 
 func (v vm) network() ovncontext.Context {
-	return ovncontext.Context{VPC: ovncontext.Numbered{UID: "vpc", Number: 1000000}, Subnet: ovncontext.Numbered{UID: "subnet", Number: 1000001},
-		Interface: ovncontext.Numbered{UID: types.UID(v.nic), Number: 2}, Addresses: []string{"10.0.1.5"}}
+	return ovncontext.Context{
+		Namespace: "default",
+		VPC:       ovncontext.Numbered{UID: "vpc", Number: 1000000, Name: "main"},
+		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: "subnet", Number: 1000001, Name: "web"}, IPv4: "10.0.0.0/16"},
+		Interface: ovncontext.Numbered{UID: types.UID(v.nic), Number: 2, Name: v.nic},
+		Addresses: []ovncontext.Address{{Name: v.nic, Address: "10.0.1.5"}},
+	}
 }
 
 func (v vm) context() []byte {
