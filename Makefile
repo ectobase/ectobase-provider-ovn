@@ -43,6 +43,14 @@ envtest-assets:
 test: ## Run every test
 	$(GO) test -timeout $(TEST_TIMEOUT) ./... $(testargs)
 
+.PHONY: models
+models: ## Check the quick models of models/tla (seconds)
+	models/tla/check.sh quick
+
+.PHONY: models-all
+models-all: ## Check every model of models/tla, and that each mutation breaks one (minutes)
+	models/tla/check.sh
+
 # The package whose vendor directory nix/vendor-hash pins.
 VENDOR_PACKAGE := ectobase-provider-ovn
 

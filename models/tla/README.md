@@ -27,13 +27,13 @@ answered (`waitsForAll`), and with one, every Fence of a lost rack would take th
 ## Running
 
 ```
-./check.sh quick      # with every change of what is modelled here
-./check.sh            # everything
+./check.sh quick      # with every change of what is modelled here (make models)
+./check.sh            # everything (make models-all)
 ./check.sh mutations  # each drops one rule, and must break its property
 ./run.sh MCCutOff CutOffMove -difftrace   # one configuration
 ```
 
-They need `tlc` 2.18: the package `tlaplus18` of nixpkgs. The package `tlaplus` there does not know the option `-noGenerateSpecTE`.
+They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkgs. The package `tlaplus` there does not know the option `-noGenerateSpecTE`.
 `check.sh` knows what each configuration has to give: `pass`, or the property that has to break.
 `TLC_WORKERS`, `TLC_HEAP` (3g) and `TLC_OFFHEAP` (2g) set what it takes.
 

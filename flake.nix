@@ -50,6 +50,8 @@
             golangci-lint
             gnumake
             git
+            # TLC for models/tla. The package tlaplus is older, and lacks an option that check.sh uses.
+            tlaplus18
           ];
         };
       });

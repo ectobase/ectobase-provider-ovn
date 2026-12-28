@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the configurations of a set, and compares each outcome with the expected one: "pass", or the
-# property that has to break. Needs tlc on PATH (core's dev shell has it).
+# property that has to break. Needs tlc on PATH (nix develop has it).
 #
 #   ./check.sh            the full set
 #   ./check.sh quick      a few minutes: with every change of what is modelled here
