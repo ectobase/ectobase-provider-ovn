@@ -49,6 +49,12 @@ A host that learns of the move later has a longer gap for what it sends to the V
 
 Open connections through a **gateway host** end when that host fails.
 
+## After a VM was cut off { #cut-off }
+
+If a host still runs but does not answer, the other hosts may take packets of a VM's old run for 1 to 3 seconds after its new one may
+start, and longer on a host that knows very many VMs. [Cutting off a VM](index.md#cut-off) says why. A host that has lost the provider
+keeps its last state until it is back.
+
 ## On a host
 
 - **OVN will come in containers of this provider.** The released versions in Ubuntu and Debian are too old: each new VM elsewhere

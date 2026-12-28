@@ -13,41 +13,42 @@ export JDK_JAVA_OPTIONS="${JDK_JAVA_OPTIONS:-} -Xmx${TLC_HEAP:-3g} -XX:MaxDirect
 # spec config expected
 quick=(
   "MCCutOff CutOffTwoVMs pass"
-  "MCCutOff CutOffRestart pass"
   "MCCutOff CutOffMove pass"
   "MCCutOff CutOffNextRun pass"
   "MCCutOff CutOffRestore pass"
+  "MCCutOff CutOffGap NoGap"
   "MCCutOff CutOffLive pass"
-  "MCCutOff CutOffLiveRestart pass"
-  "MCCutOff CutOffRecorded CutOff"
-  "MCCutOff CutOffRecordedLetter pass"
+  "MCCutOff CutOffLiveFaults pass"
   "AddressReuse AddressReuse pass"
   "AddressReuse AddressReuseLive pass"
 )
 large=(
-  "MCCutOff CutOffNextRunLarge pass"
   "MCCutOff CutOffMoveLarge pass"
-  "MCCutOff CutOffMoveRestore pass"
+  "MCCutOff CutOffNextRunLarge pass"
+  "MCCutOff CutOffAllRuns pass"
   "MCCutOff CutOffRestoreLarge pass"
+  "MCCutOff CutOffMoveRestore pass"
+  "MCCutOff CutOffNextRunRestore pass"
   "MCCutOff CutOffLiveMove pass"
+  "MCCutOff CutOffLiveNextRun pass"
   "MCCutOff CutOffLiveRestore pass"
-  "MCCutOff CutOffRecordedLive pass"
   "AddressReuse AddressReuseLarge pass"
 )
 mutations=(
-  "MCCutOff CutOff_byTime CutOff"
-  "MCCutOff CutOff_ovnsWord CutOff"
-  "MCCutOff CutOff_saysFirst CutOff"
-  "MCCutOff CutOff_backTooEarly NoOldPortBack"
+  "MCCutOff CutOff_byTime AnswerHolds"
+  "MCCutOff CutOff_saysFirst AnswerHolds"
+  "MCCutOff CutOff_openAtAttach AnswerHolds"
+  "MCCutOff CutOff_forgetsSource AnswerHolds"
+  "MCCutOff CutOff_answersUnasked AnswerHolds"
+  "MCCutOff CutOff_staleList StaysSilent"
+  "MCCutOff CutOff_servesAtOnce StaysSilent"
+  "MCCutOff CutOff_backWithOpenPort NoOldPortBack"
   "MCCutOff CutOff_backOnOldFacts NoOldPortBack"
   "MCCutOff CutOff_leansSilently NoOldPortBack"
-  "MCCutOff CutOff_forgetsSource CutOff"
-  "MCCutOff CutOff_openAtAttach CutOff"
-  "MCCutOff CutOff_staleList CutOff"
-  "MCCutOff CutOff_servesAtOnce CutOff"
-  "MCCutOff CutOff_answersUnasked CutOff"
-  "MCCutOff CutOff_numbersGoOn CutOff"
-  "MCCutOff CutOff_neverGivesUp temporal"
+  "MCCutOff CutOff_backBehind BackUpToDate"
+  "MCCutOff CutOff_ovnsWord BackUpToDate"
+  "MCCutOff CutOff_numbersGoOn BackUpToDate"
+  "MCCutOff CutOff_waitsForAll temporal"
   "MCCutOff CutOff_forgetsClosed pass"
   "AddressReuse AddressReuse_givesAtOnce NoOldRights"
   "AddressReuse AddressReuse_ovnsWord NoOldRights"
@@ -75,11 +76,14 @@ for run in "${runs[@]}"; do
   read -r spec cfg want <<<"$run"
   start=$SECONDS
   tlc -workers "${TLC_WORKERS:-auto}" -noGenerateSpecTE -cleanup -metadir "$dir/$cfg" -config "$cfg.cfg" "$spec.tla" >"$dir/$cfg.log" 2>&1
-  # TLC does not name the property of a temporal violation: a mutation's configuration has only one.
-  case $? in
+  # TLC names an invariant or a step that is violated, but not a temporal property: there, the
+  # configuration of a mutation has only one.
+  rc=$?
+  got=$(sed -n 's/^Error: \(Invariant\|Action property\) \([A-Za-z]*\) is violated.*/\2/p' "$dir/$cfg.log")
+  case $rc in
     0) got=pass ;;
-    13) got=temporal ;;
-    *) got=$(sed -n 's/^Error: Invariant \(.*\) is violated.*/\1/p' "$dir/$cfg.log"); got=${got:-error} ;;
+    13) got=${got:-temporal} ;;
+    *) got=${got:-error} ;;
   esac
   states=$(sed -n 's/.* generated, \([0-9]*\) distinct states found, .*/\1/p' "$dir/$cfg.log" | tail -1)
   if [ "$got" = "$want" ]; then r=ok; else r=WRONG; failed=1; fi

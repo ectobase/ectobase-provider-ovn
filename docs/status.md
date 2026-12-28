@@ -26,7 +26,7 @@ real hosts.
 
 ## The order { #order }
 
-1. A model of the cut-off, which checks the rules before there is code.
+1. A [model of the cut-off](https://github.com/ectobase/ectobase-provider-ovn/tree/main/models/tla), which checks the rules before there is code. **Done.**
 2. VPCs, subnets and addresses, with moves and the cut-off. This is done when it passes the
    [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes.
 3. Security groups.

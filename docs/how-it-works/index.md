@@ -66,7 +66,7 @@ Before a VM starts again on another host, its old run must have no way into the 
 flowchart TB
   f["the old run has to go"]:::central --> q{"does its host<br/>confirm in time?"}:::neutral
   q -- "yes" --> a["the host has closed<br/>the port of this VM"]:::cell
-  q -- "no" --> b["all other hosts<br/>drop the whole host"]:::cell
+  q -- "no" --> b["it is recorded that all others<br/>drop the whole host"]:::cell
   a --> d["cut off"]:::central
   b --> d
   classDef central fill:#FFE4D0,stroke:#D95F0E,color:#042D31
@@ -79,6 +79,10 @@ flowchart TB
 2. **If the host does not confirm, all others drop it.** They take it out of their list of hosts, so nobody sends to it, and what
    comes from it is thrown away. This hits every VM on that host. Of some 5,000 packets that a dropped host still sent, none
    reached a VM.
+
+The Fence is over once the host confirmed, or once the provider has recorded that it is dropped. **Nobody waits until every other host has
+applied that**, as one slow host of many would hold up the VM's new start. So there is a gap: if the old host still runs but does not
+answer, the others take packets of the old run until each has dropped it, 1 to 3 seconds in the experiment. If the old host confirmed, or is really gone, there is none.
 
 A host that is back first closes what it has to close. Then the others take it in again.
 
