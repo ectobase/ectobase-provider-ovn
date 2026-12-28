@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -22,14 +23,14 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
 )
 
-func meta(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: "shop", Name: name} }
+func named(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: "shop", Name: name} }
 
 func subnet(name, vpc, v4, v6 string) *ovn.Subnet {
-	return &ovn.Subnet{ObjectMeta: meta(name), Spec: ovn.SubnetSpec{VPCRef: ovn.LocalReference{Name: vpc}, IPv4: v4, IPv6: v6}}
+	return &ovn.Subnet{ObjectMeta: named(name), Spec: ovn.SubnetSpec{VPCRef: ovn.LocalReference{Name: vpc}, IPv4: v4, IPv6: v6}}
 }
 
 func address(name, subnet string) *ovn.IPAddress {
-	return &ovn.IPAddress{ObjectMeta: meta(name), Spec: ovn.IPAddressSpec{SubnetRef: ovn.LocalReference{Name: subnet}}}
+	return &ovn.IPAddress{ObjectMeta: named(name), Spec: ovn.IPAddressSpec{SubnetRef: ovn.LocalReference{Name: subnet}}}
 }
 
 func tunnelHost(name, address string, dropped ...string) *dataplane.TunnelHost {
@@ -43,8 +44,13 @@ func TestChecks(t *testing.T) {
 		subnet("web", "shop", "10.0.1.0/24", "fd00:1::/64"), subnet("db", "shop", "10.0.2.0/24", ""), subnet("new", "shop", "10.0.3.0/24", ""), other,
 		tunnelHost("a.h1", "192.0.2.1", "att"), tunnelHost("a.h2", "192.0.2.2"),
 	}
+	going := subnet("going", "shop", "10.0.9.0/24", "")
+	going.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+	goingVPC := &ovn.VPC{ObjectMeta: named("old")}
+	goingVPC.DeletionTimestamp = going.DeletionTimestamp
+	stored = append(stored, going, goingVPC)
 	list := func(ctx context.Context, res string, sel fields.Selector) (runtime.Object, error) {
-		lists := map[string]runtime.Object{"subnets": &ovn.SubnetList{}, "tunnelhosts": &dataplane.TunnelHostList{}}
+		lists := map[string]runtime.Object{"vpcs": &ovn.VPCList{}, "subnets": &ovn.SubnetList{}, "tunnelhosts": &dataplane.TunnelHostList{}}
 		for _, o := range stored {
 			_, fs, err := rest.GetAttrs(o)
 			if err != nil {
@@ -54,6 +60,9 @@ func TestChecks(t *testing.T) {
 				continue
 			}
 			switch o := o.(type) {
+			case *ovn.VPC:
+				l := lists[res].(*ovn.VPCList)
+				l.Items = append(l.Items, *o)
 			case *ovn.Subnet:
 				l := lists[res].(*ovn.SubnetList)
 				l.Items = append(l.Items, *o)
@@ -77,21 +86,25 @@ func TestChecks(t *testing.T) {
 		obj, old resource.Object
 		want     string
 	}{
-		"a range of its own":          {create, subnet("x", "shop", "10.0.4.0/24", "fd00:4::/64"), nil, ""},
-		"the same range":              {create, subnet("x", "shop", "10.0.1.0/24", ""), nil, "10.0.1.0/24 of the Subnet web"},
-		"a range around it":           {create, subnet("x", "shop", "10.0.0.0/16", ""), nil, "of the Subnet"},
-		"a part of it":                {create, subnet("x", "shop", "10.0.2.128/25", ""), nil, "of the Subnet db"},
-		"the same range of IPv6":      {create, subnet("x", "shop", "10.0.4.0/24", "fd00:1::/64"), nil, "fd00:1::/64 of the Subnet web"},
-		"the same range, another VPC": {create, subnet("x", "test", "10.0.1.0/24", ""), nil, ""},
-		"the same range, elsewhere":   {create, subnet("x", "shop", "10.9.1.0/24", ""), nil, ""},
-		"a namespace that ends":       {create, in("ending", subnet("x", "shop", "10.0.4.0/24", "")), nil, "being deleted"},
-		"a namespace nobody knows":    {create, in("unknown", subnet("x", "shop", "10.0.4.0/24", "")), nil, "central is away"},
-		"an address, the same":        {create, address("x", "web"), nil, ""},
-		"a new host":                  {create, tunnelHost("a.h3", "192.0.2.3"), nil, ""},
-		"with the address of another": {create, tunnelHost("a.h3", "192.0.2.2"), nil, ""},
-		"with that of a dropped one":  {create, tunnelHost("a.h3", "192.0.2.1"), nil, "a.h1, which is dropped"},
-		"a host moves there":          {update, tunnelHost("a.h2", "192.0.2.1"), tunnelHost("a.h2", "192.0.2.2"), "a.h1, which is dropped"},
-		"the dropped one, once more":  {update, tunnelHost("a.h1", "192.0.2.1", "att", "b"), tunnelHost("a.h1", "192.0.2.1", "att"), ""},
+		"a range of its own":                 {create, subnet("x", "shop", "10.0.4.0/24", "fd00:4::/64"), nil, ""},
+		"the same range":                     {create, subnet("x", "shop", "10.0.1.0/24", ""), nil, "10.0.1.0/24 of the Subnet web"},
+		"a range around it":                  {create, subnet("x", "shop", "10.0.0.0/16", ""), nil, "of the Subnet"},
+		"a part of it":                       {create, subnet("x", "shop", "10.0.2.128/25", ""), nil, "of the Subnet db"},
+		"the same range of IPv6":             {create, subnet("x", "shop", "10.0.4.0/24", "fd00:1::/64"), nil, "fd00:1::/64 of the Subnet web"},
+		"the same range, another VPC":        {create, subnet("x", "test", "10.0.1.0/24", ""), nil, ""},
+		"the same range, elsewhere":          {create, subnet("x", "shop", "10.9.1.0/24", ""), nil, ""},
+		"a namespace that ends":              {create, in("ending", subnet("x", "shop", "10.0.4.0/24", "")), nil, "being deleted"},
+		"a namespace nobody knows":           {create, in("unknown", subnet("x", "shop", "10.0.4.0/24", "")), nil, "central is away"},
+		"in a VPC that goes":                 {create, subnet("x", "old", "10.0.4.0/24", ""), nil, "the VPC old is being deleted"},
+		"an address of a subnet that goes":   {create, address("x", "going"), nil, "the Subnet going is being deleted"},
+		"an interface in a subnet that goes": {create, &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "going"}}}, nil, "the Subnet going is being deleted"},
+		"an interface before its subnet":     {create, &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "none"}}}, nil, ""},
+		"an address, the same":               {create, address("x", "web"), nil, ""},
+		"a new host":                         {create, tunnelHost("a.h3", "192.0.2.3"), nil, ""},
+		"with the address of another":        {create, tunnelHost("a.h3", "192.0.2.2"), nil, ""},
+		"with that of a dropped one":         {create, tunnelHost("a.h3", "192.0.2.1"), nil, "a.h1, which is dropped"},
+		"a host moves there":                 {update, tunnelHost("a.h2", "192.0.2.1"), tunnelHost("a.h2", "192.0.2.2"), "a.h1, which is dropped"},
+		"the dropped one, once more":         {update, tunnelHost("a.h1", "192.0.2.1", "att", "b"), tunnelHost("a.h1", "192.0.2.1", "att"), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			some := c.obj

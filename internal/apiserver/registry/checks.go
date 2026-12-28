@@ -11,6 +11,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/internalversion"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -55,7 +56,14 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		}
 		switch o := a.GetObject().(type) {
 		case *ovn.Subnet:
+			if err := c.stays(ctx, a, "vpcs", "VPC", o.Spec.VPCRef.Name); err != nil {
+				return err
+			}
 			return c.overlap(ctx, a, o)
+		case *ovn.NetworkInterface:
+			return c.stays(ctx, a, "subnets", ovn.KindSubnet, o.Spec.SubnetRef.Name)
+		case *ovn.IPAddress:
+			return c.stays(ctx, a, "subnets", ovn.KindSubnet, o.Spec.SubnetRef.Name)
 		case *dataplane.TunnelHost:
 			return c.dropped(ctx, a, o)
 		}
@@ -65,6 +73,21 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		}
 	}
 	return nil
+}
+
+// stays refuses what would join something that is being deleted, as that might never go then. One
+// that is not there yet may come later.
+func (c *Checks) stays(ctx context.Context, a admission.Attributes, resource, kind, name string) error {
+	all, err := c.List(ctx, resource, fields.OneTermEqualSelector("metadata.name", name))
+	if err != nil {
+		return err
+	}
+	return meta.EachListItem(all, func(o runtime.Object) error {
+		if m, err := meta.Accessor(o); err != nil || !m.GetDeletionTimestamp().IsZero() {
+			return admission.NewForbidden(a, fmt.Errorf("the %s %s is being deleted", kind, name))
+		}
+		return nil
+	})
 }
 
 // overlap refuses a Subnet that has addresses of another one in the same VPC.
