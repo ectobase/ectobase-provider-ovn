@@ -38,14 +38,16 @@ lint: ## Run golangci-lint
 tidy: ## Tidy go.mod (never prompts for git credentials)
 	GOWORK=off GIT_TERMINAL_PROMPT=0 $(GO) mod tidy
 
-# hack/ci.sh asks for them. No test needs an API server yet.
+# The Kubernetes whose kube-apiserver and etcd the tests start.
+ENVTEST_K8S_VERSION ?= 1.33.0
+
 .PHONY: envtest-assets
-envtest-assets:
-	@:
+envtest-assets: ## Fetch kube-apiserver and etcd for the tests into bin/k8s, and print where they are
+	@$(GO) tool setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir $(CURDIR)/bin -p path
 
 .PHONY: test
 test: ## Run every test
-	$(GO) test -timeout $(TEST_TIMEOUT) ./... $(testargs)
+	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest-assets)" $(GO) test -timeout $(TEST_TIMEOUT) ./... $(testargs)
 
 # The VM of nix/lab: hosts as network namespaces, each with an OVN and an Open vSwitch of its own.
 HOSTS ?= 2

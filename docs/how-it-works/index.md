@@ -7,7 +7,7 @@ description: "An OVN on every host, one control plane above them, and how a VM i
 
 !!! note "This is the design"
 
-    None of it is built yet. Where a page says that something was tried, it was tried with OVN alone, in VMs on one laptop.
+    Only the API server is built. Where a page says that something was tried, it was tried with OVN alone, in VMs on one laptop.
     [Status and order](../status.md) says what comes when.
 
 **Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of

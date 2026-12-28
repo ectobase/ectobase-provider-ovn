@@ -1,0 +1,258 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package apiserver_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
+)
+
+func clientOf(t *testing.T, cfg *rest.Config) client.Client {
+	t.Helper()
+	c, err := client.New(cfg, client.Options{Scheme: env.scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func namespace(t *testing.T, name string) {
+	t.Helper()
+	if err := clientOf(t, env.admin).Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// refused checks that err is a refusal that says why.
+func refused(t *testing.T, what string, err error, why string) {
+	t.Helper()
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), why) {
+		t.Errorf("%s: want %q, got %v", what, why, err)
+	}
+}
+
+func object[T any, P interface {
+	*T
+	client.Object
+}](name string) P {
+	o := P(new(T))
+	o.SetNamespace("shop")
+	o.SetName(name)
+	return o
+}
+
+// A user makes a network through central's API, sees it, and takes it away again.
+func TestUserThroughCentral(t *testing.T) {
+	ctx := context.Background()
+	namespace(t, "shop")
+	cfg := env.user(t, "alice", "dev")
+	alice, controller := clientOf(t, cfg), env.controller(t)
+	b, err := os.ReadFile("../../api/testdata/web.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for doc := range bytes.SplitSeq(b, []byte("\n---\n")) {
+		var kind metav1.TypeMeta
+		if err := yaml.Unmarshal(doc, &kind); err != nil {
+			t.Fatal(err)
+		}
+		o, err := env.scheme.New(kind.GroupVersionKind())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.UnmarshalStrict(doc, o); err != nil {
+			t.Fatal(err)
+		}
+		o.(client.Object).SetNamespace("shop")
+		if err := alice.Create(ctx, o.(client.Object)); err != nil {
+			t.Fatalf("%v\n%s", err, doc)
+		}
+	}
+	if err := clientOf(t, env.user(t, "bob", "sales")).List(ctx, &v1alpha1.VPCList{}); !apierrors.IsForbidden(err) {
+		t.Errorf("a user without rights in central: %v", err)
+	}
+
+	// Only the provider says what an address is.
+	address := object[v1alpha1.IPAddress]("web-1")
+	if err := alice.Get(ctx, client.ObjectKeyFromObject(address), address); err != nil {
+		t.Fatal(err)
+	}
+	address.Status.Address = "10.0.1.99"
+	if err := alice.Status().Update(ctx, address.DeepCopy()); !apierrors.IsForbidden(err) {
+		t.Errorf("a user wrote a status: %v", err)
+	}
+	address.Status.Address = "10.0.1.10"
+	address.Status.UsedBy = &v1alpha1.AddressUser{Kind: v1alpha1.KindNetworkInterface, Name: "web-1", UID: "u"}
+	if err := controller.Status().Update(ctx, address); err != nil {
+		t.Fatal(err)
+	}
+	nic := object[v1alpha1.NetworkInterface]("web-1")
+	if err := controller.Get(ctx, client.ObjectKeyFromObject(nic), nic); err != nil {
+		t.Fatal(err)
+	}
+	nic.Status = v1alpha1.NetworkInterfaceStatus{Addresses: []string{"10.0.1.10"}, UsedBy: &v1alpha1.InterfaceUser{Kind: "Machine", Name: "vm-1", UID: "m", Interface: "eth0"},
+		Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}}
+	if err := controller.Status().Update(ctx, nic); err != nil {
+		t.Fatal(err)
+	}
+
+	// kubectl get
+	hc, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body := caller{hc}.do("GET", cfg.Host+users+"/namespaces/shop/networkinterfaces", "", map[string]string{"Accept": "application/json;as=Table;v=v1;g=meta.k8s.io"})
+	var table metav1.Table
+	if err := json.Unmarshal([]byte(body), &table); err != nil || code != 200 || len(table.Rows) != 1 {
+		t.Fatalf("%d %v %s", code, err, body)
+	}
+	cells := table.Rows[0].Cells
+	if cells[0] != "web-1" || cells[1] != "10.0.1.10" || cells[2] != "web" || cells[3] != "Machine/vm-1" || cells[4] != "True" {
+		t.Errorf("kubectl get shows %v", cells)
+	}
+
+	// What does not fit the others.
+	overlaps := object[v1alpha1.Subnet]("other")
+	overlaps.Spec = v1alpha1.SubnetSpec{VPCRef: v1alpha1.LocalReference{Name: "shop"}, IPv4: "10.0.0.0/16"}
+	refused(t, "a range that is taken", alice.Create(ctx, overlaps), "overlaps with 10.0.1.0/24 of the Subnet web")
+	refused(t, "a VPC with a subnet", alice.Delete(ctx, object[v1alpha1.VPC]("shop")), "the Subnet web is in it")
+	refused(t, "a subnet with an interface", alice.Delete(ctx, object[v1alpha1.Subnet]("web")), "the NetworkInterface web-1 is in it")
+	refused(t, "an interface in use", alice.Delete(ctx, nic), "the Machine vm-1 uses it")
+	refused(t, "an address in use", alice.Delete(ctx, address), "the NetworkInterface web-1 uses it")
+	refused(t, "the same for the controller", controller.Delete(ctx, nic), "the Machine vm-1 uses it")
+
+	// The VM goes, and then a namespace that is deleted gets empty in some rounds, in any order.
+	nic.Status.UsedBy, address.Status.UsedBy = nil, nil
+	if err := controller.Status().Update(ctx, nic); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Status().Update(ctx, address); err != nil {
+		t.Fatal(err)
+	}
+	lists := []client.ObjectList{&v1alpha1.VPCList{}, &v1alpha1.SubnetList{}, &v1alpha1.IPAddressList{}, &v1alpha1.NetworkInterfaceList{}}
+	of := []client.Object{&v1alpha1.VPC{}, &v1alpha1.Subnet{}, &v1alpha1.IPAddress{}, &v1alpha1.NetworkInterface{}}
+	left := -1
+	for round := 0; round < len(of) && left != 0; round++ {
+		left = 0
+		for i := range of {
+			_ = alice.DeleteAllOf(ctx, of[i], client.InNamespace("shop")) // refused while something is in it
+			if err := alice.List(ctx, lists[i], client.InNamespace("shop")); err != nil {
+				t.Fatal(err)
+			}
+			left += meta.LenList(lists[i])
+		}
+	}
+	if left != 0 {
+		t.Errorf("%d objects are left in the namespace", left)
+	}
+}
+
+// Nothing comes into a namespace that is not there or ends: nobody would take it away.
+func TestNamespaces(t *testing.T) {
+	ctx := context.Background()
+	alice := clientOf(t, env.user(t, "carol", "dev"))
+	vpc := func(ns string) *v1alpha1.VPC {
+		return &v1alpha1.VPC{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "x"}}
+	}
+	refused(t, "no namespace", alice.Create(ctx, vpc("nowhere")), "is not there")
+	namespace(t, "ending")
+	if err := alice.Create(ctx, vpc("ending")); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.Delete(ctx, vpc("ending")); err != nil {
+		t.Fatal(err)
+	}
+	if err := clientOf(t, env.admin).Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ending"}}); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "a namespace that ends", alice.Create(ctx, vpc("ending")), "being deleted")
+}
+
+// Central knows the kinds and their fields, and server-side apply works.
+func TestDiscoveryAndApply(t *testing.T) {
+	ctx := context.Background()
+	namespace(t, "apply")
+	d, err := discovery.NewDiscoveryClientForConfig(env.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := d.ServerResourcesForGroupVersion("ovn.ectobase.dev/v1alpha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, r := range l.APIResources {
+		names = append(names, r.Name+":"+r.SingularName)
+	}
+	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:"} {
+		if !strings.Contains(strings.Join(names, " ")+" ", want+" ") {
+			t.Errorf("%s is missing in %v", want, names)
+		}
+	}
+	poll(t, "central has the fields", func() error {
+		_, err := d.OpenAPIV3().Paths()
+		return err
+	})
+	hc, err := rest.HTTPClientFor(env.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := env.admin.Host + users + "/namespaces/apply/networkinterfaces/web-2"
+	apply := map[string]string{"Content-Type": "application/apply-patch+yaml"}
+	const nic = "apiVersion: ovn.ectobase.dev/v1alpha1\nkind: NetworkInterface\nmetadata: {name: web-2}\nspec: {subnetRef: {name: web}}\n"
+	if code, body := (caller{hc}).do("PATCH", url+"?fieldManager=a&fieldValidation=Strict", nic, apply); code != 201 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code, body := (caller{hc}).do("PATCH", url+"?fieldManager=b&fieldValidation=Strict", nic+"  adresses: [x]\n", apply); code == 200 {
+		t.Errorf("a field that is not there: %s", body)
+	}
+	if err := clientOf(t, env.admin).Get(ctx, client.ObjectKey{Namespace: "apply", Name: "web-2"}, &v1alpha1.NetworkInterface{}); err != nil {
+		t.Error(err)
+	}
+}
+
+// The controller elects its leader here, so not even that needs central.
+func TestLease(t *testing.T) {
+	ctx := context.Background()
+	c := env.controller(t)
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "ectobase-system", Name: "ectobase-ovn-controller"},
+		Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("one"), LeaseDurationSeconds: ptr.To[int32](15), RenewTime: ptr.To(metav1.NewMicroTime(time.Now()))}}
+	if err := c.Create(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	stale := lease.DeepCopy()
+	lease.Spec.HolderIdentity = ptr.To("two")
+	if err := c.Update(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, stale); !apierrors.IsConflict(err) {
+		t.Errorf("two leaders: %v", err)
+	}
+	stale.ResourceVersion = ""
+	if err := c.Update(ctx, stale); err == nil {
+		t.Error("two leaders: an update without a version was taken")
+	}
+	lease.Spec.LeaseDurationSeconds = ptr.To[int32](0)
+	if err := c.Update(ctx, lease); !apierrors.IsInvalid(err) {
+		t.Errorf("a Lease of no time: %v", err)
+	}
+}

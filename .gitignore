@@ -1,4 +1,6 @@
 /bin/
+# ectobase-ovn-apiserver writes a certificate into its working directory at every start.
+apiserver.local.config/
 *.coverprofile
 result
 result-*

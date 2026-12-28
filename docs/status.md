@@ -5,8 +5,8 @@ description: "What there is today, what was tried, and what is built in which or
 
 # Status and order
 
-**There is nothing to install.** Today this repository has these pages, the tools around the code, and the small part with which a
-provider tells ectobase its name. There is no release, no image and no chart.
+**There is nothing to install.** Today this repository has these pages, the tools around the code, and the API server, which
+stores networks but has nobody yet who makes them work. There is no release, no image and no chart.
 
 ## What was tried { #tried }
 
