@@ -50,7 +50,7 @@ CONSTANTS Hosts, Runs,
 Mutations == {"none", "byTime", "waitsForAll", "saysFirst", "ovnsWord", "backWithOpenPort", "backBehind",
               "backOnOldFacts", "leansSilently", "forgetsSource", "openAtAttach", "staleList",
               "forgetsClosed", "servesAtOnce", "answersUnasked", "numbersGoOn", "handsOverEarly",
-              "joinsAtOnce", "joinsWithOpenPort"}
+              "joinsAtOnce", "joinsWithOpenPort", "saysItRuns"}
 ASSUME /\ Mutation \in Mutations /\ Movers \subseteq Runs /\ Faults \subseteq {"silent", "stuck", "dead"}
 
 VARIABLES db, pend, gate, cell, bk, port, nb, ap, st, left
@@ -122,7 +122,7 @@ End(r, how) ==
     /\ how = "asked" \/ cell[r] # None      \* only a Fence is for what nobody committed
     /\ LET never == db.pl[r] \in {None, "target"} \/ (Mut("forgetsSource") /\ cell[r] = "left") IN
        /\ db' = [db EXCEPT !.pl[r] = "shut", !.fen[r] = IF never THEN "ok" ELSE how]
-       /\ cell' = [cell EXCEPT ![r] = IF never THEN "ended" ELSE @]
+       /\ cell' = [cell EXCEPT ![r] = IF never THEN "ended" ELSE IF Mut("saysItRuns") THEN @ ELSE "ending"]
     /\ UNCHANGED <<pend, gate, bk, host, left>>
 
 -----------------------------------------------------------------------------
@@ -204,11 +204,13 @@ Restore ==
     /\ pend' = [h |-> None, ok |-> FALSE]
     /\ UNCHANGED <<cell, bk, port, nb, st>>
 \* The cells say which runs there are and which are over. Each that is over is cut off once more.
+\* One whose end a cell asked for counts as over, also if the cell has no answer yet ("ending", which
+\* it writes down before it asks): its network interface may have passed on to another VM since.
 AskCells ==
     /\ gate = "closed" /\ gate' = "asked"
     /\ db' = [db EXCEPT
-         !.pl = [r \in Runs |-> IF cell[r] \in {"left", "ended"} THEN "shut" ELSE IF @[r] = "shut" THEN "shut" ELSE cell[r]],
-         !.fen = [r \in Runs |-> IF cell[r] = "ended" THEN IF @[r] = "ok" THEN "ok" ELSE "again" ELSE @[r]]]
+         !.pl = [r \in Runs |-> IF cell[r] \in {"left", "ending", "ended"} THEN "shut" ELSE IF @[r] = "shut" THEN "shut" ELSE cell[r]],
+         !.fen = [r \in Runs |-> IF cell[r] \in {"ending", "ended"} THEN IF @[r] = "ok" THEN "ok" ELSE "again" ELSE @[r]]]
     /\ UNCHANGED <<pend, cell, bk, host, left>>
 \* Until then no host gets anything but the order to close a port. Receivers go by what
 \* they have, and that has the old drops.
@@ -216,7 +218,8 @@ OpenGate ==
     /\ gate = "asked" /\ gate' = "open"
     /\ \A r \in Runs : db.fen[r] = "again" => r \in db.clo \/ (At[r] \notin db.in /\ r \in db.for[At[r]])
     /\ db' = [db EXCEPT !.fen = [r \in Runs |-> IF @[r] = "again" THEN "ok" ELSE @[r]]]
-    /\ UNCHANGED <<pend, cell, bk, host, left>>
+    /\ cell' = [r \in Runs |-> IF db.fen[r] = "again" THEN "ended" ELSE cell[r]]
+    /\ UNCHANGED <<pend, bk, host, left>>
 
 -----------------------------------------------------------------------------
 (* The hosts. "stuck": the agent works, but OVN or Open vSwitch does not.   *)

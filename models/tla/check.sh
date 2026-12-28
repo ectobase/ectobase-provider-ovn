@@ -47,6 +47,7 @@ mutations=(
   "MCCutOff CutOff_forgetsSource AnswerHolds"
   "MCCutOff CutOff_answersUnasked AnswerHolds"
   "MCCutOff CutOff_handsOverEarly OneMachine"
+  "MCCutOff CutOff_saysItRuns OneMachine"
   "MCCutOff CutOff_joinsAtOnce NoOldPortBack"
   "MCCutOff CutOff_joinsWithOpenPort NoOldPortBack"
   "MCCutOff CutOff_staleList StaysSilent"
