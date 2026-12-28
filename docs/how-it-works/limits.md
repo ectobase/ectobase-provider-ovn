@@ -36,14 +36,39 @@ that is taken in 3 to 8 seconds.
 ## One VM can disturb the others on its host { #flood }
 
 **A VM that sends very many packets to ever new addresses keeps other VMs on its host from opening connections**, also those in other
-VPCs. Connections that are already open go on. Each new address costs the host some work, and all VMs share that. In the
-experiment, one VM sent about 300,000 packets a second, and 1 of 5 new connections of another VPC worked. With 4,500 packets a second,
-all of them did. That was in a VM with 4 cores, so a real host will have other numbers.
+VPCs. Connections that are already open go on.
 
-`ectobase-ovn-node` can limit what a VM may send, by its number of vCPUs: `--vm-packets-per-vcpu` and `--vm-packets-max` count packets, and
-`--vm-bandwidth-per-vcpu` and `--vm-bandwidth-max` count Mbit/s. **Both are off by default**, until good numbers are measured. Only the limit
-for packets helps against such a flood. It does not stop it: within the limit, a VM may still send every packet to a new address. A limit is
-for each interface, and for what the VM sends, not for what it receives.
+The kernel knows the way of a packet only once Open vSwitch has seen one like it. So the first packet of each new flow goes to
+`ovs-vswitchd`, which takes much longer. It has one thread for this for each CPU of the host.
+
+**Whom it hits:** the VMs whose packets are handled on the same CPU as the flood. One CPU managed about 10,000 new flows a second in our
+measurement. Above that, first packets on this CPU get lost, whoever they are from. Linux moves the work of a VM between CPUs, so
+in practice a flood reaches many VMs. Your hosts will have other numbers.
+
+**How you see it:** the number after `lost` grows.
+
+```sh
+kubectl -n <namespace of the cell> exec daemonset/<release>-openvswitch -c vswitchd -- ovs-appctl dpctl/show
+```
+
+`missed` counts the first packets that reached `ovs-vswitchd`, and `lost` those that did not. The log of `ovs-vswitchd` says `lost packet on
+handler` then. To find the VM, look for the port with the most received packets in `ovs-ofctl -O OpenFlow15 dump-ports br-int`.
+
+**What helps:**
+
+- **`ovs-vswitchd` has no limit for memory and CPU** in the chart, and should not get one. It needs more memory during a flood. If it were
+  killed for that, all VMs of the host would lose their new connections, again and again.
+- **A limit for packets**, `--vm-packets-per-vcpu` and `--vm-packets-max` of `ectobase-ovn-node`. It is off by default. One that is low enough to
+  protect the host, about 10,000 a second for each VM in our measurement, also slows down a normal busy VM. Within the limit, a VM may
+  still send every packet to a new address.
+
+Open vSwitch has no setting that limits the new flows of one VM alone.
+
+## What a VM may send { #bandwidth }
+
+**Each interface of a VM may send 1 Gbit/s for each vCPU, and at most 10 Gbit/s.** What is above is dropped. What a VM receives has no
+limit. The flags `--vm-bandwidth-per-vcpu` and `--vm-bandwidth-max` of `ectobase-ovn-node` change it, in Mbit/s, and 0 for each vCPU turns it
+off. Give all hosts the same values, or a VM gets another limit when it moves.
 
 If a limit does not come into effect, for example as the kernel has no meters, the VM runs without it, and the message in the
 host's `HostState` says so.

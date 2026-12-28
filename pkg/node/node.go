@@ -91,6 +91,10 @@ type Limits struct {
 	KpacketsPerVCPU, KpacketsMax int // 1000 packets, a second
 }
 
+// DefaultLimits limit the bandwidth. They do not limit packets: a limit that protects the host from a flood of
+// new flows would slow down a busy VM too (docs/how-it-works/limits.md).
+var DefaultLimits = Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000}
+
 // Check says what is wrong with them.
 func (l Limits) Check() error {
 	for _, k := range [][2]int{{l.MbitsPerVCPU, l.MbitsMax}, {l.KpacketsPerVCPU, l.KpacketsMax}} {

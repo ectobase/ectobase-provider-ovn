@@ -38,6 +38,17 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+func TestDefaultLimits(t *testing.T) {
+	if err := DefaultLimits.Check(); err != nil {
+		t.Error(err)
+	}
+	for milliCPU, mbits := range map[int64]int{1000: 1000, 4000: 4000, 16_000: 10_000, 500: 500, 0: 1000} {
+		if got := DefaultLimits.of(milliCPU); got != (ovnlocal.Limit{Mbits: mbits}) {
+			t.Errorf("%d: %+v, not %d Mbit/s and any number of packets", milliCPU, got, mbits)
+		}
+	}
+}
+
 // The limit follows the CPU of the last Attach, also after a restart of the agent.
 func TestLimitOfAttachment(t *testing.T) {
 	m := newMachine(t)

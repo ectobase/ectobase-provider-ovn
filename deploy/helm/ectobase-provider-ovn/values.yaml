@@ -139,9 +139,10 @@ node:
     renew-interval: 4s
     state-dir: /var/lib/ectobase-ovn
     # What a VM may send through each interface for each of its vCPUs, and at most: Mbit/s, and 1000
-    # packets a second. 0: no limit. The same on all hosts.
-    vm-bandwidth-max: 0
-    vm-bandwidth-per-vcpu: 0
+    # packets a second. 0 for each vCPU: no limit. The same in all cells. A limit for packets protects the
+    # host from a flood of new flows, but may slow down a busy VM (docs/how-it-works/limits.md).
+    vm-bandwidth-max: 10000
+    vm-bandwidth-per-vcpu: 1000
     vm-packets-max: 0
     vm-packets-per-vcpu: 0
   extraArgs: []
