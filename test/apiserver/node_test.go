@@ -45,13 +45,17 @@ type fakeOVN struct {
 	last   *ovnlocal.State // that is in effect
 	opened map[string]bool // attachments whose port was open, ever
 	closed []string
+	over   map[string]bool // attachments that no later state may name
+	named  []string        // those of them that one did
 	taps   map[string]bool // whether a VM has it open
 	wrong  ovnlocal.Mistakes
 	fails  error
 	hangs  chan struct{} // Apply waits for it
 }
 
-func newFakeOVN() *fakeOVN { return &fakeOVN{opened: map[string]bool{}, taps: map[string]bool{}} }
+func newFakeOVN() *fakeOVN {
+	return &fakeOVN{opened: map[string]bool{}, over: map[string]bool{}, taps: map[string]bool{}}
+}
 
 func (f *fakeOVN) set(fails error, hangs chan struct{}) {
 	f.mu.Lock()
@@ -76,6 +80,14 @@ func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mist
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.last = &want
+	for _, id := range want.Over {
+		f.over[id] = true
+	}
+	for id := range want.Taps {
+		if f.over[id] {
+			f.named = append(f.named, id)
+		}
+	}
 	for _, vpc := range want.VPCs {
 		for _, e := range vpc.Endpoints {
 			if e.Place != nil && want.Taps[e.Place.Attachment] != "" {
@@ -175,7 +187,13 @@ func newAgent(t *testing.T, name string, vpcs ...types.UID) *agent {
 		t.Fatal(err)
 	}
 	a.sock = filepath.Join(dir, "s")
-	t.Cleanup(func() { a.kill(); _ = os.RemoveAll(dir) })
+	t.Cleanup(func() {
+		a.kill()
+		_ = os.RemoveAll(dir)
+		if len(a.ovn.named) > 0 {
+			t.Errorf("the agent said that they are over, and named them again: %v", a.ovn.named)
+		}
+	})
 	if a.conn, err = grpc.NewClient("unix://"+a.sock, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.WaitForReady(true))); err != nil {
 		t.Fatal(err)
 	}
@@ -365,6 +383,14 @@ func TestNodeFollows(t *testing.T) {
 	a.says("that the other one is closed", says("never-heard-of"))
 	a.order()
 	a.says("nothing more of them", func(hs dataplanev1alpha1.HostState) bool { return len(hs.Status.Closed) == 0 })
+	poll(t, "both are over", func() error {
+		a.ovn.mu.Lock()
+		defer a.ovn.mu.Unlock()
+		if !a.ovn.over["nf-1"] || !a.ovn.over["never-heard-of"] {
+			return fmt.Errorf("over are %v", a.ovn.over)
+		}
+		return nil
+	})
 	// The Endpoint still names it, and the order is gone. A restart must not open it either.
 	for range 2 {
 		time.Sleep(1200 * time.Millisecond) // longer than Repair

@@ -19,7 +19,7 @@ func full(t *testing.T, boot string) *record {
 	who := owner{"m", "eth0", 3}
 	r.Attachments["a"] = attachment{owner: who, Bytes: []byte("context"), MTU: 1400}
 	r.Closed["a"] = true
-	r.Released["b"] = owner{"m", "eth0", 2}
+	r.Released["b"] = released{owner: owner{"m", "eth0", 2}}
 	r.Applied = &v1alpha1.Version{}
 	tr, err := r.tracker()
 	if err != nil {

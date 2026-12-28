@@ -204,9 +204,13 @@ func (n *Node) Promote(_ context.Context, req *networkpluginv1alpha1.PromoteRequ
 	}
 	id := req.GetAttachmentId()
 	if err := n.change(func(r *record, t *subject.Tracker) error {
-		of, there := r.Released[id]
+		gone, there := r.Released[id]
+		of, there := gone.owner, there && !gone.Never
 		if a, attached := r.Attachments[id]; attached {
 			of, there = a.owner, true
+		}
+		if !there && who.Epoch < r.Subjects[who.key()].Active {
+			return t.Promote(who.key(), who.Epoch) // STALE_EPOCH, also if tidy took it away
 		}
 		if !there {
 			return status.Errorf(codes.NotFound, "the attachment %s is unknown", id)
@@ -235,6 +239,8 @@ func (n *Node) Detach(ctx context.Context, req *networkpluginv1alpha1.DetachRequ
 	if err != nil {
 		return nil, status.Errorf(codes.Unavailable, "closing the port of attachment %s: %v", id, err)
 	}
+	who, err := subjectOf(req.GetSubject(), req.GetEpoch())
+	known := err == nil
 	if err := n.change(func(r *record, t *subject.Tracker) error {
 		if err := n.cfg.Taps.Delete(TapName(id)); err != nil {
 			return status.Errorf(codes.Unavailable, "deleting the tap of attachment %s: %v", id, err)
@@ -243,13 +249,20 @@ func (n *Node) Detach(ctx context.Context, req *networkpluginv1alpha1.DetachRequ
 			t.Release(a.key(), id)
 			delete(r.Attachments, id)
 			n.taps++
-			r.Released[id] = a.owner
-		} else if who, err := subjectOf(req.GetSubject(), req.GetEpoch()); err == nil {
+			r.Released[id] = released{owner: a.owner}
+			known = true
+		} else if _, there := r.Released[id]; !there && known {
 			t.Tombstone(who.key(), id)
+			r.Released[id] = released{owner: who, Never: true}
 		}
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if known { // else nothing keeps a late Attach from it
+		n.mu.Lock()
+		n.over = append(n.over, id)
+		n.mu.Unlock()
 	}
 	n.work.ring()
 	return &networkpluginv1alpha1.DetachResponse{}, nil

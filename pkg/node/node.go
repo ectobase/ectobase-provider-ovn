@@ -126,6 +126,8 @@ type Node struct {
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
 	closing map[string]bool
+	// over are attachments that were closed, and that the record keeps from every later State.
+	over []string
 	// begun is the UID of the HostState, once a state is in effect in which this host is dropped for it: so
 	// it closed each port which that state does not name.
 	begun types.UID
@@ -254,6 +256,9 @@ func (n *Node) turnLocked() {
 
 // commitLocked writes a changed record to the disk, and then goes by it.
 func (n *Node) commitLocked(next *record) error {
+	if hs := n.follow.hostState(); hs != nil { // else nobody knows what is ordered
+		next.tidy(hs.Spec.Close)
+	}
 	if reflect.DeepEqual(next, n.rec) {
 		return nil
 	}
@@ -313,6 +318,7 @@ func (n *Node) close(ctx context.Context, local Local, id string) {
 			next.Closed[id] = true
 			if err = n.commitLocked(next); err == nil {
 				delete(n.closing, id)
+				n.over = append(n.over, id)
 				n.taps++
 			}
 			n.mu.Unlock()
@@ -378,6 +384,9 @@ func (n *Node) apply(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience)
 	defer cancel()
 	wrong, err := local.Apply(ctx, want)
+	n.mu.Lock()
+	n.over = slices.Delete(n.over, 0, len(want.Over))
+	n.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -433,7 +442,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 	if e := n.effect; e != nil && e.changes == s.changes && e.taps == n.taps && len(s.missing) == 0 {
 		return want, 0, true, nil
 	}
-	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}}
+	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Over: slices.Clone(n.over)}
 	for _, uid := range s.missing {
 		// At the start its rows may be there, of the time before. Later it is as it was, or not there yet.
 		if n.effect == nil {

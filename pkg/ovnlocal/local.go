@@ -38,6 +38,9 @@ type State struct {
 	// Taps are the taps of this host, by attachment. An attachment that has to be closed, or is
 	// not known to this boot, must not be here: a port opens only for one that is.
 	Taps map[string]string
+	// Over are attachments that Close was called for, and that neither this State nor a later one has in
+	// Taps. So Apply need not remember them.
+	Over []string
 }
 
 // Mistakes are what is wrong with single objects in a State. All else is written.
@@ -84,7 +87,7 @@ type Local struct {
 	// taps is held for the moment in which a tap goes up or down, and for closed.
 	taps sync.Mutex
 	// closed are the attachments that Close was called for: an Apply that has an older State must
-	// not open them again. It only grows, by some 100 bytes for each.
+	// not open them again. State.Over takes them away.
 	closed map[string]bool
 }
 
@@ -138,6 +141,11 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	l.turn.Lock()
 	defer l.turn.Unlock()
 	l.want, l.broken = nil, map[types.UID]error{}
+	l.taps.Lock()
+	for _, a := range want.Over {
+		delete(l.closed, a)
+	}
+	l.taps.Unlock()
 	open, wrong := openPorts(l.Host, want)
 	err := errors.Join(
 		l.closeOthers(ctx, open),
