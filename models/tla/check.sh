@@ -16,9 +16,12 @@ quick=(
   "MCCutOff CutOffMove pass"
   "MCCutOff CutOffNextRun pass"
   "MCCutOff CutOffRestore pass"
+  "MCCutOff CutOffHandOver pass"
+  "MCCutOff CutOffLeave pass"
   "MCCutOff CutOffGap NoGap"
   "MCCutOff CutOffLive pass"
   "MCCutOff CutOffLiveFaults pass"
+  "MCCutOff CutOffLiveLeave pass"
   "AddressReuse AddressReuse pass"
   "AddressReuse AddressReuseLive pass"
 )
@@ -29,6 +32,9 @@ large=(
   "MCCutOff CutOffRestoreLarge pass"
   "MCCutOff CutOffMoveRestore pass"
   "MCCutOff CutOffNextRunRestore pass"
+  "MCCutOff CutOffHandOverMove pass"
+  "MCCutOff CutOffHandOverRestore pass"
+  "MCCutOff CutOffLeaveRestore pass"
   "MCCutOff CutOffLiveMove pass"
   "MCCutOff CutOffLiveNextRun pass"
   "MCCutOff CutOffLiveRestore pass"
@@ -40,6 +46,9 @@ mutations=(
   "MCCutOff CutOff_openAtAttach AnswerHolds"
   "MCCutOff CutOff_forgetsSource AnswerHolds"
   "MCCutOff CutOff_answersUnasked AnswerHolds"
+  "MCCutOff CutOff_handsOverEarly OneMachine"
+  "MCCutOff CutOff_joinsAtOnce NoOldPortBack"
+  "MCCutOff CutOff_joinsWithOpenPort NoOldPortBack"
   "MCCutOff CutOff_staleList StaysSilent"
   "MCCutOff CutOff_servesAtOnce StaysSilent"
   "MCCutOff CutOff_backWithOpenPort NoOldPortBack"
@@ -56,7 +65,7 @@ mutations=(
   "AddressReuse AddressReuse_claimsFromBackup OneOwner"
   "AddressReuse AddressReuse_chasesNewest temporal"
   "AddressReuse AddressReuse_neverGivesUp temporal"
-  "AddressReuse AddressReuse_waitsForTheLate temporal"
+  "AddressReuse AddressReuse_skipsSilently NoOldRights"
 )
 case $mode in
   quick) runs=("${quick[@]}") ;;

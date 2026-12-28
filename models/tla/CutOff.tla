@@ -41,13 +41,16 @@ EXTENDS Integers, FiniteSets
 
 CONSTANTS Hosts, Runs,
           VM, Ep, At,   \* of each run: its VM, its epoch, its host
+          Nic,          \* and its network interface, which may pass from one VM to another
           Movers,       \* runs that come as the target of a live move
           Faults,       \* of "silent", "stuck", "dead"
+          Leavers,      \* hosts whose object may be deleted, and come back
           Restores,     \* how often the provider's etcd comes back from a backup
           Mutation
 Mutations == {"none", "byTime", "waitsForAll", "saysFirst", "ovnsWord", "backWithOpenPort", "backBehind",
               "backOnOldFacts", "leansSilently", "forgetsSource", "openAtAttach", "staleList",
-              "forgetsClosed", "servesAtOnce", "answersUnasked", "numbersGoOn"}
+              "forgetsClosed", "servesAtOnce", "answersUnasked", "numbersGoOn", "handsOverEarly",
+              "joinsAtOnce", "joinsWithOpenPort"}
 ASSUME /\ Mutation \in Mutations /\ Movers \subseteq Runs /\ Faults \subseteq {"silent", "stuck", "dead"}
 
 VARIABLES db, pend, gate, cell, bk, port, nb, ap, st, left
@@ -61,12 +64,14 @@ Out(d) == Senders \ d.in
 None == "none"
 On(h) == {r \in Runs : At[r] = h}
 Before(r) == {q \in Runs : VM[q] = VM[r] /\ Ep[q] < Ep[r]}
+Others(r) == {q \in Runs : Nic[q] = Nic[r] /\ VM[q] # VM[r]}   \* their epochs say nothing about r's
 
 \* db: in: who takes part; for: the runs that a host is dropped for; pl: the place of a run;
 \* fen: its Fence; clo: the runs whose host said "closed"; wd: the drops that a host said it has
+\* gone: the hosts without an object. Nobody has them in the list, so they are not in "in" either
 Init ==
     /\ db = [in |-> Senders, for |-> [h \in Senders |-> {}], pl |-> [r \in Runs |-> None],
-             fen |-> [r \in Runs |-> "no"], clo |-> {}, wd |-> [h \in Hosts |-> {}]]
+             fen |-> [r \in Runs |-> "no"], clo |-> {}, wd |-> [h \in Hosts |-> {}], gone |-> {}]
     /\ pend = [h |-> None, ok |-> FALSE] /\ gate = "open"
     /\ cell = [r \in Runs |-> None] /\ bk = <<>>
     /\ port = [r \in Runs |-> None] /\ nb = [h \in Hosts |-> Senders] /\ ap = [h \in Hosts |-> {}]
@@ -82,11 +87,18 @@ Attach(r) ==
     /\ UNCHANGED <<prov, cell, bk, nb, ap, st, left>>
 
 Serves == gate = "open"
+\* A run is out of the way for whoever gets its interface next: its port was never open, or is
+\* closed, or a drop is recorded for it. The same facts that answer a Fence.
+CutByDrop(d, r) ==
+    /\ At[r] \notin d.in /\ (r \in d.for[At[r]] \/ At[r] \in d.gone \/ Mut("leansSilently"))
+    /\ Mut("waitsForAll") => \A q \in Hosts \ {At[r]} : At[r] \in d.wd[q]
+Away(d, r) == d.pl[r] = None \/ d.fen[r] = "ok" \/ (d.pl[r] = "shut" /\ (r \in d.clo \/ CutByDrop(d, r)))
 Refused(r) == db.fen[r] # "no" \/ db.pl[r] = "shut"
 \* Only once every earlier run is over, or beside it as the target of a move.
 \* A host that is dropped takes no new one.
 Commit(r) ==
     /\ Serves /\ port[r] # None /\ db.pl[r] = None /\ ~Refused(r) /\ At[r] \in db.in
+    /\ \A q \in Others(r) : Away(db, q) \/ Mut("handsOverEarly")
     /\ \/ r \notin Movers /\ (\A q \in Before(r) : db.fen[q] = "ok") /\ cell' = [cell EXCEPT ![r] = "on"]
        \/ r \in Movers /\ (\E q \in Before(r) : db.pl[q] = "on") /\ cell' = [cell EXCEPT ![r] = "target"]
     /\ db' = [db EXCEPT !.pl[r] = cell'[r]]
@@ -132,25 +144,23 @@ Drop(x) ==
 \* The host is dropped already, for another run. The Fence relies on that, and says so in
 \* the record of the host: a write that a decision to take it back in does not survive.
 Lean(r) ==
-    /\ r \in ToCut(db) /\ At[r] \notin db.in /\ r \notin db.for[At[r]]
+    /\ r \in ToCut(db) /\ At[r] \notin db.in \cup db.gone /\ r \notin db.for[At[r]]
     /\ db' = [db EXCEPT !.for[At[r]] = @ \cup {r}] /\ Touched(At[r])
     /\ UNCHANGED <<gate, cell, bk, host, left>>
 
-CutByDrop(r) ==
-    /\ At[r] \notin db.in /\ (r \in db.for[At[r]] \/ Mut("leansSilently"))
-    /\ Mut("waitsForAll") => \A q \in Hosts \ {At[r]} : At[r] \in db.wd[q]
 \* The answer to the Fence. A Withdraw is answered by the same facts, but drops nobody.
 Answer(r) ==
     /\ Serves /\ db.fen[r] \in {"asked", "withdraw"}
-    /\ r \in db.clo \/ CutByDrop(r) \/ Mut("byTime")
+    /\ r \in db.clo \/ CutByDrop(db, r) \/ Mut("byTime")
     /\ db' = [db EXCEPT !.fen[r] = "ok"] /\ cell' = [cell EXCEPT ![r] = "ended"]
     /\ UNCHANGED <<pend, gate, bk, host, left>>
 
 \* A dropped host is taken back in: it closed all that it was dropped for, and is up to
 \* date. Two records (the host's word, and its entry) make two steps.
 Decide(h) ==
-    /\ h \notin db.in /\ pend.h = None /\ gate = "open"
-    /\ db.for[h] \subseteq db.clo \/ Mut("backWithOpenPort")
+    /\ h \notin db.in \cup db.gone /\ pend.h = None /\ gate = "open"
+    /\ db.for[h] \subseteq db.clo \cup {"new"} \/ Mut("backWithOpenPort")
+    /\ "new" \in db.for[h] => h \in db.wd[h]
     /\ Out(db) \ {h} \subseteq db.wd[h] \/ Mut("backBehind")
     /\ pend' = [h |-> h, ok |-> TRUE]
     /\ UNCHANGED <<db, gate, cell, bk, host, left>>
@@ -159,6 +169,23 @@ Land ==
     /\ db' = IF pend.ok \/ (Mut("backOnOldFacts") /\ pend.h \notin db.in)
              THEN [db EXCEPT !.in = @ \cup {pend.h}, !.for[pend.h] = {}] ELSE db
     /\ UNCHANGED <<gate, cell, bk, host, left>>
+
+\* The object of a host is deleted, once each run there is over and closed or cut off. The runs
+\* that were only cut off go from the record: nobody knows them any more.
+Leave(h) ==
+    /\ h \in Leavers \ db.gone /\ gate = "open" /\ \A r \in On(h) : cell[r] \in {None, "ended"}
+    /\ db' = [db EXCEPT !.in = @ \ {h}, !.for[h] = {}, !.gone = @ \cup {h}, !.pl = [r \in Runs |-> IF At[r] = h /\ @[r] = "shut" THEN "forgotten" ELSE @[r]],
+                       !.wd = [q \in Hosts |-> @[q] \ {h}]]
+    /\ Touched(h) /\ ap' = [q \in Hosts |-> ap[q] \ {h}]
+    /\ UNCHANGED <<gate, cell, bk, port, nb, st, left>>
+\* It comes back, or never went away. It begins as a host that is dropped, for "new": it gets in
+\* once it applied a version from after that, and with it closed what that version does not name.
+Join(h) ==
+    /\ h \in db.gone /\ gate = "open"
+    /\ db' = [db EXCEPT !.gone = @ \ {h}, !.in = IF Mut("joinsAtOnce") THEN @ \cup {h} ELSE @,
+                       !.for[h] = IF Mut("joinsAtOnce") THEN {} ELSE {"new"}, !.wd[h] = @ \ {h}]
+    /\ ap' = [ap EXCEPT ![h] = @ \ {h}]
+    /\ UNCHANGED <<pend, gate, cell, bk, port, nb, st, left>>
 
 -----------------------------------------------------------------------------
 (* The provider's etcd comes back from a backup.                            *)
@@ -219,8 +246,12 @@ Apply(h) ==
     /\ st[h] = "ok" /\ gate = "open"
     /\ \/ nb' = [nb EXCEPT ![h] = db.in] /\ ap' = [ap EXCEPT ![h] = Out(db)]
        \/ Mut("staleList") /\ bk # <<>> /\ nb' = [nb EXCEPT ![h] = bk[1].in] /\ ap' = [ap EXCEPT ![h] = {}]
-    /\ <<nb', ap'>> # <<nb, ap>>
-    /\ UNCHANGED <<prov, cell, bk, port, st, left>>
+    \* What the state does not name is closed with it. Only a host whose object was gone needs that:
+    \* any other has the order to close.
+    /\ port' = [r \in Runs |-> IF At[r] = h /\ port[r] = "open" /\ db.pl[r] # "on" /\ h \in Leavers /\ ~Mut("joinsWithOpenPort")
+                               THEN "closed" ELSE port[r]]
+    /\ <<nb', ap', port'>> # <<nb, ap, port>>
+    /\ UNCHANGED <<prov, cell, bk, st, left>>
 \* The host says what it has applied: with its next sign of life, so any time later.
 Say(h) ==
     /\ st[h] = "ok" /\ gate = "open"
@@ -241,7 +272,7 @@ Back(h) == st[h] # "ok" /\ st' = [st EXCEPT ![h] = "ok"] /\ UNCHANGED <<prov, ce
 -----------------------------------------------------------------------------
 Next ==
     \/ \E r \in Runs : Attach(r) \/ Commit(r) \/ Promote(r) \/ End(r, "asked") \/ End(r, "withdraw")
-    \/ \E x \in Senders : Drop(x) \/ Decide(x)
+    \/ \E x \in Senders : Drop(x) \/ Decide(x) \/ Leave(x) \/ Join(x)
     \/ \E r \in Runs : Lean(r) \/ Answer(r)
     \/ Land \/ AskCells \/ OpenGate \/ Backup \/ Restore
     \/ \E r \in Runs : Open(r) \/ Close(r) \/ CloseLate(r)
@@ -273,8 +304,12 @@ StaysSilent == [][\A r \in Runs, q \in Hosts : Over(r) /\ ~Takes(q, r) => ~Takes
 NoOldPortBack == gate = "open" => \A r \in Runs : Over(r) /\ At[r] \in db.in => port[r] # "open"
 \* When it is decided to take a host back in, it is up to date itself.
 BackUpToDate == [][pend.h = None /\ pend'.h # None => \A r \in Runs : Over(r) => ~Takes(pend'.h, r)]_vars
-\* Nobody drops a host but for a run that it did not close.
-DropHasReason == \A h \in Senders : h \notin db.in => db.for[h] # {}
+\* Nobody drops a host but for a run that it did not close, or while it is new.
+DropHasReason == \A h \in Senders : h \notin db.in \cup db.gone => db.for[h] # {}
+\* An interface that passes to another VM is on the network with one of them at a time. A port
+\* that is still open on a dropped host does not count: that is the gap of a Fence.
+OneMachine == gate = "open" => \A r \in Runs : \A q \in Others(r) :
+    ~(port[r] = "open" /\ At[r] \in db.in /\ port[q] = "open" /\ At[q] \in db.in)
 
 \* What does not hold: that a receiver which works takes nothing from the answer on.
 NoGap == \A r \in Runs, q \in Hosts : Over(r) /\ st[q] = "ok" => ~Takes(q, r)
@@ -285,7 +320,9 @@ FenceEnds == \A r \in Runs : (db.fen[r] = "asked") ~> (db.fen[r] # "asked")
 WithdrawEnds == \A r \in Runs : (db.fen[r] = "withdraw") ~> (db.fen[r] # "withdraw" \/ st[At[r]] \in {"silent", "dead"})
 \* A host that works in the end takes part in the end.
 Works(h) == <>[](st[h] = "ok")
-HostComesBack == \A h \in Senders : Works(h) => <>[](h \in db.in)
+HostComesBack == \A h \in Senders \ Leavers : Works(h) => <>[](h \in db.in)
+\* So does one that is new, or was deleted and is back.
+NewHostGetsIn == \A h \in Leavers : (Works(h) /\ <>[](h \notin db.gone)) => <>[](h \in db.in)
 \* The gap ends: a receiver that works drops the old run.
 SilentAtLast == \A r \in Runs, q \in Hosts : (Over(r) /\ Works(q)) => <>[](~Takes(q, r))
 \* The state is served again after a restore.
