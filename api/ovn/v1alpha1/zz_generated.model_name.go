@@ -34,13 +34,33 @@ func (in IPAddressStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
-func (in InterfaceParameters) OpenAPIModelName() string {
-	return "dev.ectobase.ovn.v1alpha1.InterfaceParameters"
+func (in InterfaceUser) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.InterfaceUser"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in LocalReference) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.LocalReference"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkInterface) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NetworkInterface"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkInterfaceList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NetworkInterfaceList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkInterfaceSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NetworkInterfaceSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NetworkInterfaceStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NetworkInterfaceStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

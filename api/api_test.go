@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"math/rand"
 	"os"
-	"slices"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/apitesting/fuzzer"
@@ -66,7 +65,7 @@ func TestExamples(t *testing.T) {
 		}
 		kinds++
 	}
-	if kinds != 4 {
+	if kinds != 5 {
 		t.Errorf("%d objects", kinds)
 	}
 }
@@ -76,20 +75,18 @@ func TestExampleInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var iface struct {
-		Attachment struct {
-			Ref        struct{ APIGroup, Kind string }
-			Parameters json.RawMessage
+	for doc := range bytes.SplitSeq(b, []byte("\n---\n")) {
+		var iface struct {
+			Attachment struct {
+				Ref        struct{ APIGroup, Kind string }
+				Parameters json.RawMessage
+			}
 		}
-	}
-	if err := yaml.Unmarshal(b, &iface); err != nil {
-		t.Fatal(err)
-	}
-	if r := iface.Attachment.Ref; r.APIGroup != v1alpha1.GroupName || r.Kind != v1alpha1.KindSubnet {
-		t.Errorf("ref = %+v", r)
-	}
-	p, err := v1alpha1.DecodeInterfaceParameters(iface.Attachment.Parameters)
-	if err != nil || !slices.Equal(p.Addresses, []string{"web-1", "web-1-v6"}) {
-		t.Errorf("parameters = %+v, %v", p, err)
+		if err := yaml.Unmarshal(doc, &iface); err != nil {
+			t.Fatal(err)
+		}
+		if err := v1alpha1.ValidateAttachment(iface.Attachment.Ref.APIGroup, iface.Attachment.Ref.Kind, iface.Attachment.Parameters); err != nil {
+			t.Errorf("%v\n%s", err, doc)
+		}
 	}
 }

@@ -96,3 +96,34 @@ func (o *IPAddress) GetGroupResource() schema.GroupResource { return groupResour
 
 // CopyStatusTo keeps the status when the spec is written, and the other way round.
 func (o *IPAddress) CopyStatusTo(obj runtime.Object) { obj.(*IPAddress).Status = o.Status }
+
+var (
+	_ resource.Object      = &NetworkInterface{}
+	_ rest.Validater       = &NetworkInterface{}
+	_ rest.ValidateUpdater = &NetworkInterface{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *NetworkInterface) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *NetworkInterface) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *NetworkInterface) New() runtime.Object { return &NetworkInterface{} }
+
+// NewList returns an empty list.
+func (o *NetworkInterface) NewList() runtime.Object { return &NetworkInterfaceList{} }
+
+// GetSingularName is the name of one.
+func (o *NetworkInterface) GetSingularName() string { return "networkinterface" }
+
+// GetGroupResource is its resource.
+func (o *NetworkInterface) GetGroupResource() schema.GroupResource {
+	return groupResource("networkinterfaces")
+}
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *NetworkInterface) CopyStatusTo(obj runtime.Object) {
+	obj.(*NetworkInterface).Status = o.Status
+}

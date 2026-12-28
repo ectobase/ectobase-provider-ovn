@@ -26,6 +26,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&VPC{}, &VPCList{},
 		&Subnet{}, &SubnetList{},
 		&IPAddress{}, &IPAddressList{},
+		&NetworkInterface{}, &NetworkInterfaceList{},
 	)
 	return nil
 }

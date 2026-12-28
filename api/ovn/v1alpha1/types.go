@@ -11,8 +11,15 @@ import (
 // ConditionReady is the condition of every kind here that says whether it can be used.
 const ConditionReady = "Ready"
 
-// KindSubnet is the kind that an interface of a Machine names in attachment.ref.
-const KindSubnet = "Subnet"
+// What an interface of a Machine names in attachment.ref: a NetworkInterface, or a Subnet as
+// the short form. For a Subnet the provider makes an ephemeral NetworkInterface.
+const (
+	KindNetworkInterface = "NetworkInterface"
+	KindSubnet           = "Subnet"
+)
+
+// KindMachine is the kind of the user of a NetworkInterface.
+const KindMachine = "Machine"
 
 // VPCStatus is what the provider says of a VPC.
 type VPCStatus struct {
@@ -76,9 +83,9 @@ type SubnetStatus struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Subnet is a range of addresses in a VPC. An interface of a Machine names it in
-// attachment.ref, and gets an address of each family that the subnet has. The ranges of a
-// VPC's subnets do not overlap. It cannot be deleted while an address of it is in use.
+// Subnet is a range of addresses in a VPC. A NetworkInterface in it gets an address of each
+// family that the subnet has. The ranges of a VPC's subnets do not overlap. It cannot be
+// deleted while it has a NetworkInterface or an IPAddress other than the gateway's.
 type Subnet struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -118,24 +125,21 @@ type IPAddressSpec struct {
 	// status.address says. It cannot be changed.
 	// +optional
 	Address string `json:"address,omitempty"`
-	// Ephemeral: the address goes when nobody uses it any more. The provider sets it on
-	// those that it makes for an interface without an address of its own. Set it to false to
-	// keep such an address. It cannot be set to true later.
+	// Ephemeral: the address goes with its user. The provider sets it on those that it makes
+	// for a NetworkInterface that names none. Set it to false to keep such an address. It
+	// cannot be set to true later.
 	// +optional
 	Ephemeral bool `json:"ephemeral,omitempty"`
 }
 
 // AddressUser is who has an address.
 type AddressUser struct {
-	// Kind is Machine, or Subnet for the gateway.
+	// Kind is NetworkInterface, or Subnet for the gateway.
 	Kind string `json:"kind"`
 	// Name of the user, in the same namespace.
 	Name string `json:"name"`
 	// UID of the user.
 	UID types.UID `json:"uid"`
-	// Interface is the name of the interface of a Machine.
-	// +optional
-	Interface string `json:"interface,omitempty"`
 }
 
 // IPAddressStatus is what the provider says of an IPAddress.
@@ -158,8 +162,7 @@ type IPAddressStatus struct {
 
 // IPAddress is one address of a Subnet that is in use or reserved. Everything that has an
 // address has one. Make one yourself to choose an address, or to keep it when its user goes:
-// an interface then names it in attachment.parameters (InterfaceParameters). It cannot be
-// deleted while somebody uses it.
+// a NetworkInterface then names it. It cannot be deleted while somebody uses it.
 type IPAddress struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -177,4 +180,75 @@ type IPAddressList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []IPAddress `json:"items"`
+}
+
+// NetworkInterfaceSpec says where an interface is, and with which addresses.
+type NetworkInterfaceSpec struct {
+	// SubnetRef names the Subnet that the interface is in. It cannot be changed.
+	SubnetRef LocalReference `json:"subnetRef"`
+	// Addresses are the names of IPAddresses of the subnet, at most one of each family. For a
+	// family of the subnet without one, the interface gets a free address, which stays the
+	// same as long as the interface is there. They cannot be changed.
+	// +optional
+	// +listType=set
+	Addresses []string `json:"addresses,omitempty"`
+	// Ephemeral: the interface goes with the VM that uses it. The provider sets it on those
+	// that it makes for a Machine that names a Subnet. Set it to false to keep such an
+	// interface, with its addresses. It cannot be set to true later.
+	// +optional
+	Ephemeral bool `json:"ephemeral,omitempty"`
+}
+
+// InterfaceUser is who uses a NetworkInterface.
+type InterfaceUser struct {
+	// Kind is Machine.
+	Kind string `json:"kind"`
+	// Name of the user, in the same namespace.
+	Name string `json:"name"`
+	// UID of the user.
+	UID types.UID `json:"uid"`
+	// Interface is its name in spec.interfaces of the Machine.
+	Interface string `json:"interface"`
+}
+
+// NetworkInterfaceStatus is what the provider says of a NetworkInterface.
+type NetworkInterfaceStatus struct {
+	// Addresses are its addresses, at most one of each family. One that is there never changes.
+	// +optional
+	// +listType=set
+	Addresses []string `json:"addresses,omitempty"`
+	// UsedBy is who uses the interface. Another VM that names it waits until this one is off
+	// the network. A Machine that moves stays the user. Empty: nobody.
+	// +optional
+	UsedBy *InterfaceUser `json:"usedBy,omitempty"`
+	// Conditions has Ready: the interface has its addresses, and a VM can use it. Its reason
+	// says why not, for example that somebody else has an address, or that the subnet is full.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NetworkInterface is an interface in a Subnet, for one VM at a time. A Machine names it in
+// attachment.ref. It keeps its addresses and its MAC when the VM goes, for the next one. It
+// cannot be deleted while a VM uses it.
+type NetworkInterface struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec NetworkInterfaceSpec `json:"spec"`
+	// +optional
+	Status NetworkInterfaceStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NetworkInterfaceList is a list of NetworkInterfaces.
+type NetworkInterfaceList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []NetworkInterface `json:"items"`
 }

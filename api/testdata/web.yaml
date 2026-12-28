@@ -33,3 +33,14 @@ spec:
   subnetRef:
     name: web
   family: IPv6
+---
+# An interface with these two. Without addresses it gets free ones. It keeps them when its VM
+# goes, so another VM can take over.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NetworkInterface
+metadata:
+  name: web-1
+spec:
+  subnetRef:
+    name: web
+  addresses: [web-1, web-1-v6]

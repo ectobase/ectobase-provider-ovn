@@ -157,7 +157,7 @@ func TestIPAddressUpdate(t *testing.T) {
 	}{
 		"nothing":                 {func(*IPAddress) {}, ""},
 		"keep it":                 {func(a *IPAddress) { a.Spec.Ephemeral = false }, ""},
-		"a user":                  {func(a *IPAddress) { a.Status.UsedBy = &AddressUser{Kind: "Machine", Name: "a", UID: "u"} }, ""},
+		"a user":                  {func(a *IPAddress) { a.Status.UsedBy = &AddressUser{Kind: "NetworkInterface", Name: "a", UID: "u"} }, ""},
 		"another subnet":          {func(a *IPAddress) { a.Spec.SubnetRef.Name = "db" }, "immutable"},
 		"another family":          {func(a *IPAddress) { a.Spec.Family = IPv6 }, "immutable"},
 		"choose an address later": {func(a *IPAddress) { a.Spec.Address = "10.0.1.6" }, "immutable"},
@@ -177,4 +177,78 @@ func TestIPAddressUpdate(t *testing.T) {
 	other := chosen.DeepCopy()
 	other.Status.Address = "10.0.1.6"
 	wants(t, other.ValidateUpdate(context.Background(), chosen), "status.address")
+}
+
+func TestNetworkInterface(t *testing.T) {
+	for name, c := range map[string]struct {
+		subnet    string
+		addresses []string
+		want      string
+	}{
+		"free addresses": {"web", nil, ""},
+		"one":            {"web", []string{"web-1"}, ""},
+		"both families":  {"web", []string{"web-1", "web-1-v6"}, ""},
+		"no subnet":      {"", nil, "spec.subnetRef.name: Required"},
+		"an address":     {"web", []string{"10.0.1.5/24"}, "not the name of an IPAddress"},
+		"IPv6":           {"web", []string{"fd00::5"}, "not the name of an IPAddress"},
+		"nothing":        {"web", []string{""}, "spec.addresses[0]"},
+		"twice":          {"web", []string{"web-1", "web-1"}, "spec.addresses[1]: Duplicate"},
+		"three":          {"web", []string{"a", "b", "c"}, "spec.addresses: Too many"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := &NetworkInterface{Spec: NetworkInterfaceSpec{SubnetRef: LocalReference{Name: c.subnet}, Addresses: c.addresses}}
+			wants(t, n.Validate(context.Background()), c.want)
+		})
+	}
+	n := &NetworkInterface{Status: NetworkInterfaceStatus{UsedBy: &InterfaceUser{Name: "a"}}}
+	if n.PrepareForCreate(context.Background()); n.Status.UsedBy != nil {
+		t.Error("a user can write a status")
+	}
+}
+
+func TestNetworkInterfaceUpdate(t *testing.T) {
+	user := InterfaceUser{Kind: KindMachine, Name: "web-1", UID: "u1", Interface: "eth0"}
+	old := &NetworkInterface{
+		Spec:   NetworkInterfaceSpec{SubnetRef: LocalReference{Name: "web"}, Addresses: []string{"web-1"}, Ephemeral: true},
+		Status: NetworkInterfaceStatus{Addresses: []string{"10.0.1.5"}, UsedBy: &user},
+	}
+	use := func(change func(*InterfaceUser)) func(*NetworkInterface) {
+		return func(n *NetworkInterface) {
+			u := user
+			change(&u)
+			n.Status.UsedBy = &u
+		}
+	}
+	for name, c := range map[string]struct {
+		change func(*NetworkInterface)
+		want   string
+	}{
+		"nothing":            {func(*NetworkInterface) {}, ""},
+		"a label":            {func(n *NetworkInterface) { n.Labels = map[string]string{"app": "web"} }, ""},
+		"keep it":            {func(n *NetworkInterface) { n.Spec.Ephemeral = false }, ""},
+		"its user goes":      {func(n *NetworkInterface) { n.Status.UsedBy = nil }, ""},
+		"the other family":   {func(n *NetworkInterface) { n.Status.Addresses = []string{"10.0.1.5", "fd00::5"} }, ""},
+		"another subnet":     {func(n *NetworkInterface) { n.Spec.SubnetRef.Name = "db" }, "immutable"},
+		"another address":    {func(n *NetworkInterface) { n.Spec.Addresses = []string{"web-2"} }, "immutable"},
+		"one more address":   {func(n *NetworkInterface) { n.Spec.Addresses = []string{"web-1", "web-1-v6"} }, "immutable"},
+		"its address goes":   {func(n *NetworkInterface) { n.Status.Addresses = nil }, "10.0.1.5 is missing"},
+		"it gets another":    {func(n *NetworkInterface) { n.Status.Addresses = []string{"10.0.1.6"} }, "10.0.1.5 is missing"},
+		"two of one family":  {func(n *NetworkInterface) { n.Status.Addresses = []string{"10.0.1.5", "10.0.1.6"} }, "another IPv4"},
+		"no address":         {func(n *NetworkInterface) { n.Status.Addresses = []string{"10.0.1.5", "x"} }, "status.addresses[1]"},
+		"another VM":         {use(func(u *InterfaceUser) { u.Name, u.UID = "web-2", "u2" }), "Machine web-1 uses it"},
+		"the VM made anew":   {use(func(u *InterfaceUser) { u.UID = "u2" }), "Machine web-1 uses it"},
+		"another interface":  {use(func(u *InterfaceUser) { u.Interface = "eth1" }), "Machine web-1 uses it"},
+		"a user without UID": {use(func(u *InterfaceUser) { u.UID = "" }), "status.usedBy.uid: Required"},
+		"another kind":       {use(func(u *InterfaceUser) { u.Kind = "Pod" }), "status.usedBy.kind"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := old.DeepCopy()
+			c.change(n)
+			wants(t, n.ValidateUpdate(context.Background(), old), c.want)
+		})
+	}
+	kept, free := old.DeepCopy(), old.DeepCopy()
+	kept.Spec.Ephemeral, free.Status.UsedBy = false, nil
+	wants(t, old.ValidateUpdate(context.Background(), kept), "spec.ephemeral")
+	wants(t, old.ValidateUpdate(context.Background(), free), "")
 }

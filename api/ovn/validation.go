@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/fields"
@@ -209,6 +210,77 @@ func (o *IPAddress) ValidateUpdate(_ context.Context, old runtime.Object) field.
 	default:
 		if _, family, err := ParseAddress(now); err != nil || family != o.Spec.Family || (o.Spec.Address != "" && now != o.Spec.Address) {
 			errs = append(errs, field.Invalid(p, now, "not the address that the spec asks for"))
+		}
+	}
+	return errs
+}
+
+// PrepareForCreate drops a status: only the provider writes one.
+func (o *NetworkInterface) PrepareForCreate(context.Context) { o.Status = NetworkInterfaceStatus{} }
+
+// SelectableFields lets the provider list the interfaces of a subnet.
+func (o *NetworkInterface) SelectableFields() fields.Set {
+	return fields.Set{"spec.subnetRef.name": o.Spec.SubnetRef.Name}
+}
+
+// Validate checks a new NetworkInterface alone, and not whether its addresses are there, of
+// its subnet and of two families.
+func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
+	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
+	p := specPath.Child("addresses")
+	if n := len(o.Spec.Addresses); n > 2 {
+		errs = append(errs, field.TooMany(p, n, 2))
+	}
+	for i, name := range o.Spec.Addresses {
+		for _, msg := range validation.IsDNS1123Subdomain(name) {
+			errs = append(errs, field.Invalid(p.Index(i), name, "not the name of an IPAddress: "+msg))
+		}
+		if slices.Contains(o.Spec.Addresses[:i], name) {
+			errs = append(errs, field.Duplicate(p.Index(i), name))
+		}
+	}
+	return errs
+}
+
+// ValidateUpdate lets an interface be kept, and nothing else of the spec change. It never
+// goes from one user straight to another: the provider takes it from the first once that one
+// is off the network, and only then gives it to the next.
+func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
+	was := old.(*NetworkInterface)
+	spec, before := o.Spec, was.Spec
+	spec.Ephemeral, before.Ephemeral = false, false
+	errs := apivalidation.ValidateImmutableField(spec, before, specPath)
+	if o.Spec.Ephemeral && !was.Spec.Ephemeral {
+		errs = append(errs, field.Invalid(specPath.Child("ephemeral"), true, "an interface that is kept does not become ephemeral again. Delete it instead"))
+	}
+	p, families := statusPath.Child("addresses"), map[IPFamily]bool{}
+	for i, s := range o.Status.Addresses {
+		_, family, err := ParseAddress(s)
+		switch {
+		case err != nil:
+			errs = append(errs, field.Invalid(p.Index(i), s, err.Error()))
+		case families[family]:
+			errs = append(errs, field.Invalid(p.Index(i), s, fmt.Sprintf("there is another %s address", family)))
+		}
+		families[family] = true
+	}
+	for _, s := range was.Status.Addresses {
+		if !slices.Contains(o.Status.Addresses, s) {
+			errs = append(errs, field.Invalid(p, o.Status.Addresses, s+" is missing: an address never changes"))
+		}
+	}
+	p = statusPath.Child("usedBy")
+	if u := o.Status.UsedBy; u != nil {
+		if u.Kind != KindMachine {
+			errs = append(errs, field.NotSupported(p.Child("kind"), u.Kind, []string{KindMachine}))
+		}
+		for name, v := range map[string]string{"name": u.Name, "uid": string(u.UID), "interface": u.Interface} {
+			if v == "" {
+				errs = append(errs, field.Required(p.Child(name), ""))
+			}
+		}
+		if w := was.Status.UsedBy; w != nil && *w != *u {
+			errs = append(errs, field.Forbidden(p, fmt.Sprintf("%s %s uses it", w.Kind, w.Name)))
 		}
 	}
 	return errs

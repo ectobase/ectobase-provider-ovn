@@ -43,8 +43,12 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		ovnv1alpha1.IPAddressList{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressList(ref),
 		ovnv1alpha1.IPAddressSpec{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref),
 		ovnv1alpha1.IPAddressStatus{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressStatus(ref),
-		ovnv1alpha1.InterfaceParameters{}.OpenAPIModelName():    schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceParameters(ref),
+		ovnv1alpha1.InterfaceUser{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceUser(ref),
 		ovnv1alpha1.LocalReference{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref),
+		ovnv1alpha1.NetworkInterface{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref),
+		ovnv1alpha1.NetworkInterfaceList{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceList(ref),
+		ovnv1alpha1.NetworkInterfaceSpec{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceSpec(ref),
+		ovnv1alpha1.NetworkInterfaceStatus{}.OpenAPIModelName(): schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceStatus(ref),
 		ovnv1alpha1.Subnet{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_ovn_v1alpha1_Subnet(ref),
 		ovnv1alpha1.SubnetList{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetList(ref),
 		ovnv1alpha1.SubnetSpec{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetSpec(ref),
@@ -875,7 +879,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.Refere
 				Properties: map[string]spec.Schema{
 					"kind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Kind is Machine, or Subnet for the gateway.",
+							Description: "Kind is NetworkInterface, or Subnet for the gateway.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -897,13 +901,6 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.Refere
 							Format:      "",
 						},
 					},
-					"interface": {
-						SchemaProps: spec.SchemaProps{
-							Description: "Interface is the name of the interface of a Machine.",
-							Type:        []string{"string"},
-							Format:      "",
-						},
-					},
 				},
 				Required: []string{"kind", "name", "uid"},
 			},
@@ -915,7 +912,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref common.Referenc
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: an interface then names it in attachment.parameters (InterfaceParameters). It cannot be deleted while somebody uses it.",
+				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface then names it. It cannot be deleted while somebody uses it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1037,7 +1034,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref common.Refe
 					},
 					"ephemeral": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Ephemeral: the address goes when nobody uses it any more. The provider sets it on those that it makes for an interface without an address of its own. Set it to false to keep such an address. It cannot be set to true later.",
+							Description: "Ephemeral: the address goes with its user. The provider sets it on those that it makes for a NetworkInterface that names none. Set it to false to keep such an address. It cannot be set to true later.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -1100,33 +1097,47 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressStatus(ref common.Re
 	}
 }
 
-func schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceParameters(ref common.ReferenceCallback) common.OpenAPIDefinition {
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceUser(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "InterfaceParameters is what an interface of a Machine may say in attachment.parameters. The Machine's API does not know its form, so a mistake shows in the Machine's status.",
+				Description: "InterfaceUser is who uses a NetworkInterface.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
-					"addresses": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "set",
-							},
-						},
+					"kind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Addresses are the names of IPAddresses that the interface gets, at most one of each family. For a family without one it gets a free address.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
+							Description: "Kind is Machine.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name of the user, in the same namespace.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"uid": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UID of the user.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"interface": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Interface is its name in spec.interfaces of the Machine.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
 						},
 					},
 				},
+				Required: []string{"kind", "name", "uid", "interface"},
 			},
 		},
 	}
@@ -1153,11 +1164,217 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref common.Ref
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkInterface is an interface in a Subnet, for one VM at a time. A Machine names it in attachment.ref. It keeps its addresses and its MAC when the VM goes, for the next one. It cannot be deleted while a VM uses it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.NetworkInterfaceSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.NetworkInterfaceStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.NetworkInterfaceSpec{}.OpenAPIModelName(), ovnv1alpha1.NetworkInterfaceStatus{}.OpenAPIModelName(), v1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkInterfaceList is a list of NetworkInterfaces.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.NetworkInterface{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.NetworkInterface{}.OpenAPIModelName(), v1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkInterfaceSpec says where an interface is, and with which addresses.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"subnetRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SubnetRef names the Subnet that the interface is in. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are the names of IPAddresses of the subnet, at most one of each family. For a family of the subnet without one, the interface gets a free address, which stays the same as long as the interface is there. They cannot be changed.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"ephemeral": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Ephemeral: the interface goes with the VM that uses it. The provider sets it on those that it makes for a Machine that names a Subnet. Set it to false to keep such an interface, with its addresses. It cannot be set to true later.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"subnetRef"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.LocalReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NetworkInterfaceStatus is what the provider says of a NetworkInterface.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are its addresses, at most one of each family. One that is there never changes.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"usedBy": {
+						SchemaProps: spec.SchemaProps{
+							Description: "UsedBy is who uses the interface. Another VM that names it waits until this one is off the network. A Machine that moves stays the user. Empty: nobody.",
+							Ref:         ref(ovnv1alpha1.InterfaceUser{}.OpenAPIModelName()),
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions has Ready: the interface has its addresses, and a VM can use it. Its reason says why not, for example that somebody else has an address, or that the subnet is full.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.InterfaceUser{}.OpenAPIModelName(), v1.Condition{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_Subnet(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Subnet is a range of addresses in a VPC. An interface of a Machine names it in attachment.ref, and gets an address of each family that the subnet has. The ranges of a VPC's subnets do not overlap. It cannot be deleted while an address of it is in use.",
+				Description: "Subnet is a range of addresses in a VPC. A NetworkInterface in it gets an address of each family that the subnet has. The ranges of a VPC's subnets do not overlap. It cannot be deleted while it has a NetworkInterface or an IPAddress other than the gateway's.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
