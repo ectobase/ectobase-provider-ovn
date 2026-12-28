@@ -50,7 +50,7 @@ CONSTANTS Hosts, Runs,
 Mutations == {"none", "byTime", "waitsForAll", "saysFirst", "ovnsWord", "backWithOpenPort", "backBehind",
               "backOnOldFacts", "leansSilently", "forgetsSource", "openAtAttach", "staleList",
               "forgetsClosed", "servesAtOnce", "answersUnasked", "numbersGoOn", "handsOverEarly",
-              "joinsAtOnce", "joinsWithOpenPort", "saysItRuns"}
+              "joinsAtOnce", "joinsWithOpenPort", "saysItRuns", "servesBoth", "goesByEpochs"}
 ASSUME /\ Mutation \in Mutations /\ Movers \subseteq Runs /\ Faults \subseteq {"silent", "stuck", "dead"}
 
 VARIABLES db, pend, gate, cell, bk, port, nb, ap, st, left
@@ -82,7 +82,7 @@ Init ==
 
 \* On the host. The port is made, and stays closed.
 Attach(r) ==
-    /\ port[r] = None /\ st[At[r]] = "ok" /\ cell[r] # "ended"
+    /\ port[r] = None /\ st[At[r]] = "ok" /\ cell[r] \notin {"ended", "unused"}
     /\ port' = [port EXCEPT ![r] = IF Mut("openAtAttach") THEN "open" ELSE "tap"]
     /\ UNCHANGED <<prov, cell, bk, nb, ap, st, left>>
 
@@ -104,14 +104,23 @@ Commit(r) ==
     /\ db' = [db EXCEPT !.pl[r] = cell'[r]]
     /\ UNCHANGED <<pend, gate, bk, host, left>>
 
+\* The cell writes down that the target is to be the active one, before it asks for that. The cell
+\* of the source may hear of it only later: until then it says that the source runs.
+Switch(r) ==
+    /\ cell[r] = "target" /\ cell' = [cell EXCEPT ![r] = "switching"]
+    /\ UNCHANGED <<prov, bk, host, left>>
 \* The target becomes the place, in one write with the end of the source. The source
 \* is not yet known to be closed, and that stays on record.
 Promote(r) ==
-    /\ Serves /\ db.pl[r] = "target"
+    /\ Serves /\ db.pl[r] = "target" /\ cell[r] = "switching"
     /\ LET old == {q \in Before(r) : db.pl[q] = "on"} IN
-       /\ db' = [db EXCEPT !.pl = [q \in Runs |-> IF q = r THEN "on" ELSE IF q \in old THEN "shut" ELSE @[q]]]
-       /\ cell' = [q \in Runs |-> IF q = r THEN "on" ELSE IF q \in old THEN "left" ELSE cell[q]]
-    /\ UNCHANGED <<pend, gate, bk, host, left>>
+       db' = [db EXCEPT !.pl = [q \in Runs |-> IF q = r THEN "on" ELSE IF q \in old THEN "shut" ELSE @[q]]]
+    /\ UNCHANGED <<pend, gate, cell, bk, host, left>>
+\* The answer to that, which may never arrive.
+Promoted(r) ==
+    /\ cell[r] = "switching" /\ db.pl[r] = "on"
+    /\ cell' = [q \in Runs |-> IF q = r THEN "on" ELSE IF q \in Before(r) /\ cell[q] = "on" THEN "left" ELSE cell[q]]
+    /\ UNCHANGED <<prov, bk, host, left>>
 
 \* A Fence, or a Withdraw, of one run. What was never on the network is over at once: its
 \* port was never open, and its Commit is refused from now on. After a restore the record may
@@ -122,7 +131,8 @@ End(r, how) ==
     /\ how = "asked" \/ cell[r] # None      \* only a Fence is for what nobody committed
     /\ LET never == db.pl[r] \in {None, "target"} \/ (Mut("forgetsSource") /\ cell[r] = "left") IN
        /\ db' = [db EXCEPT !.pl[r] = "shut", !.fen[r] = IF never THEN "ok" ELSE how]
-       /\ cell' = [cell EXCEPT ![r] = IF never THEN "ended" ELSE IF Mut("saysItRuns") THEN @ ELSE "ending"]
+       /\ cell' = [cell EXCEPT ![r] = IF never THEN IF @ \in {None, "target"} THEN "unused" ELSE "ended"
+                                       ELSE IF Mut("saysItRuns") \/ Mut("servesBoth") THEN @ ELSE "ending"]
     /\ UNCHANGED <<pend, gate, bk, host, left>>
 
 -----------------------------------------------------------------------------
@@ -173,7 +183,7 @@ Land ==
 \* The object of a host is deleted, once each run there is over and closed or cut off. The runs
 \* that were only cut off go from the record: nobody knows them any more.
 Leave(h) ==
-    /\ h \in Leavers \ db.gone /\ gate = "open" /\ \A r \in On(h) : cell[r] \in {None, "ended"}
+    /\ h \in Leavers \ db.gone /\ gate = "open" /\ \A r \in On(h) : cell[r] \in {None, "ended", "unused"}
     /\ db' = [db EXCEPT !.in = @ \ {h}, !.for[h] = {}, !.gone = @ \cup {h}, !.pl = [r \in Runs |-> IF At[r] = h /\ @[r] = "shut" THEN "forgotten" ELSE @[r]],
                        !.wd = [q \in Hosts |-> @[q] \ {h}]]
     /\ Touched(h) /\ ap' = [q \in Hosts |-> ap[q] \ {h}]
@@ -206,11 +216,21 @@ Restore ==
 \* The cells say which runs there are and which are over. Each that is over is cut off once more.
 \* One whose end a cell asked for counts as over, also if the cell has no answer yet ("ending", which
 \* it writes down before it asks): its network interface may have passed on to another VM since.
+\* A target that was never to be the active one ("unused") says nothing of the runs before it: they
+\* go on. It is closed or cut off once more like the others, by itself. That an earlier run counts as
+\* active does not show that its port was never open: the cell of that one may be behind.
+Off(r) == \/ cell[r] \in {"left", "ending", "ended", "unused"}
+          \/ cell[r] = "on" /\ \E q \in Runs : r \in Before(q) /\ cell[q] \in {"switching", "on", "ending", "ended"}
+NoPort(r) == Mut("goesByEpochs") /\ \E q \in Before(r) : cell[q] = "on"
+\* If the cells are wrong, two VMs have one interface. Nobody chooses: both are cut off, and the
+\* next run of either can have it. All others are served meanwhile.
+Has(r) == cell[r] \in {"on", "switching"} /\ ~Off(r)
+Contested(r) == Has(r) /\ (\E q \in Others(r) : Has(q)) /\ ~Mut("servesBoth")
 AskCells ==
     /\ gate = "closed" /\ gate' = "asked"
     /\ db' = [db EXCEPT
-         !.pl = [r \in Runs |-> IF cell[r] \in {"left", "ending", "ended"} THEN "shut" ELSE IF @[r] = "shut" THEN "shut" ELSE cell[r]],
-         !.fen = [r \in Runs |-> IF cell[r] \in {"ending", "ended"} THEN IF @[r] = "ok" THEN "ok" ELSE "again" ELSE @[r]]]
+         !.pl = [r \in Runs |-> IF Off(r) \/ Contested(r) \/ @[r] = "shut" THEN "shut" ELSE IF cell[r] = "switching" THEN "on" ELSE cell[r]],
+         !.fen = [r \in Runs |-> IF cell[r] \in {"ending", "ended", "unused"} \/ Contested(r) THEN IF @[r] = "ok" \/ NoPort(r) THEN "ok" ELSE "again" ELSE @[r]]]
     /\ UNCHANGED <<pend, cell, bk, host, left>>
 \* Until then no host gets anything but the order to close a port. Receivers go by what
 \* they have, and that has the old drops.
@@ -274,7 +294,7 @@ Back(h) == st[h] # "ok" /\ st' = [st EXCEPT ![h] = "ok"] /\ UNCHANGED <<prov, ce
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ \E r \in Runs : Attach(r) \/ Commit(r) \/ Promote(r) \/ End(r, "asked") \/ End(r, "withdraw")
+    \/ \E r \in Runs : Attach(r) \/ Commit(r) \/ Switch(r) \/ Promote(r) \/ Promoted(r) \/ End(r, "asked") \/ End(r, "withdraw")
     \/ \E x \in Senders : Drop(x) \/ Decide(x) \/ Leave(x) \/ Join(x)
     \/ \E r \in Runs : Lean(r) \/ Answer(r)
     \/ Land \/ AskCells \/ OpenGate \/ Backup \/ Restore
@@ -292,7 +312,7 @@ FairSpec ==
 (* Receiver q would take a packet of run r. Two VMs of one host are not     *)
 (* asked about: the contract lets them reach each other.                    *)
 Takes(q, r) == q # At[r] /\ st[q] # "dead" /\ port[r] = "open" /\ At[r] \in nb[q]
-Over(r) == cell[r] = "ended"
+Over(r) == cell[r] \in {"ended", "unused"}
 
 \* A Fence is answered only when it is in effect at the backend: the port is closed, or the
 \* state that everybody follows no longer has the host.

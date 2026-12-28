@@ -80,8 +80,14 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
    its number, its MAC and its addresses, so nobody has to be waited for: a host that still knows the old place sends to a closed port.
 10. **After a restore a run counts as over if its cell asked for its end**, also if the cell got no answer (`saysItRuns`). Its interface may have
     passed on by then. Core writes down that it wants an end before it asks (a `Fence`, or the deletion of the `NetworkAttachment`).
+    A target of a live move that is over says nothing of the source, which goes on. But if the target was to be the active one, the source is
+    over, also if its cell still says that it runs. So the cells say what a run was to be: that an earlier run is there does not
+    show that the target was never on the network (`goesByEpochs`).
 11. **A host that is new begins as dropped**, also one that was deleted and comes back (`joinsAtOnce`). It gets in once it applied the state, and
     with that closed each port that the state does not name: nobody else remembers those (`joinsWithOpenPort`).
+12. **What is wrong with one interface after a restore holds only that one.** If the cells name two VMs for one interface, both are cut off, and
+    the next run of either gets it (`servesBoth`). So `saysItRuns`, a cell that does not follow rule 10, breaks nothing any more: it costs these
+    two VMs their network, and the others are served.
 
 ## Results
 
@@ -89,33 +95,33 @@ TLC 2.18, 4 workers, on a laptop that did other work too. "States" are distinct 
 
 | Configuration | Set | What it has | Gives | States | Time |
 |---|---|---|---|---|---|
-| `CutOffTwoVMs` | quick | two VMs on one host, a receiver, a lost host | pass | 24,636 | 2 s |
-| `CutOffMove` | quick | a live move, a lost host | pass | 43,685 | 2 s |
-| `CutOffNextRun` | quick | the next run elsewhere, a lost host | pass | 17,377 | 2 s |
-| `CutOffRestore` | quick | one run, a lost host, a restore | pass | 13,777 | 1 s |
-| `CutOffHandOver` | quick | the network interface passes to another VM, a lost host | pass | 46,887 | 3 s |
-| `CutOffLeave` | quick | a host is deleted with an open port and comes back, a lost host | pass | 153,074 | 5 s |
-| `CutOffGap` | quick | that no receiver takes anything after the answer | **`NoGap` breaks** | 98 | 1 s |
-| `CutOffLive` | quick | nothing waits for ever: two VMs, a silent host | pass | 16,116 | 7 s |
-| `CutOffLiveFaults` | quick | the same: every fault | pass | 4,078 | 2 s |
-| `CutOffLiveLeave` | quick | the same: a host is deleted and comes back | pass | 3,692 | 3 s |
+| `CutOffTwoVMs` | quick | two VMs on one host, a receiver, a lost host | pass | 27,829 | 2 s |
+| `CutOffMove` | quick | a live move, a lost host | pass | 49,489 | 3 s |
+| `CutOffNextRun` | quick | the next run elsewhere, a lost host | pass | 18,331 | 1 s |
+| `CutOffRestore` | quick | one run, a lost host, a restore | pass | 13,903 | 2 s |
+| `CutOffHandOver` | quick | the network interface passes to another VM, a lost host | pass | 48,204 | 2 s |
+| `CutOffLeave` | quick | a host is deleted with an open port and comes back, a lost host | pass | 213,493 | 5 s |
+| `CutOffGap` | quick | that no receiver takes anything after the answer | **`NoGap` breaks** | 100 | 1 s |
+| `CutOffLive` | quick | nothing waits for ever: two VMs, a silent host | pass | 18,048 | 9 s |
+| `CutOffLiveFaults` | quick | the same: every fault | pass | 4,127 | 3 s |
+| `CutOffLiveLeave` | quick | the same: a host is deleted and comes back | pass | 4,296 | 2 s |
 | `AddressReuse`, `AddressReuseLive` | quick | 2 hosts, a restore | pass | 24,080 | 2 s, 14 s |
-| `CutOffMoveLarge` | full | a live move, 3 hosts, a lost host | pass | 570,143 | 15 s |
-| `CutOffNextRunLarge` | full | the next run, 3 hosts, a lost host | pass | 195,851 | 5 s |
-| `CutOffAllRuns` | full | a live move beside another VM, a lost host | pass | 1,584,646 | 52 s |
-| `CutOffRestoreLarge` | full | two VMs on one host, a lost host, a restore | pass | 1,643,147 | 37 s |
-| `CutOffMoveRestore` | full | a live move, a lost host, a restore | pass | 4,505,092 | 122 s |
-| `CutOffNextRunRestore` | full | the next run, a lost host, a restore | pass | 1,323,676 | 27 s |
-| `CutOffHandOverMove` | full | the interface passes on after a live move | pass | 981,764 | 31 s |
-| `CutOffHandOverRestore` | full | the interface passes on, a lost host, a restore | pass | 4,452,406 | 98 s |
-| `CutOffLeaveRestore` | full | a host is deleted and comes back, a restore | pass | 192,294 | 5 s |
-| `CutOffLiveMove` | full | nothing waits for ever: a live move, a silent host | pass | 42,612 | 47 s |
-| `CutOffLiveNextRun` | full | the same: the next run | pass | 14,548 | 6 s |
-| `CutOffLiveRestore` | full | the same: a restore | pass | 15,752 | 8 s |
+| `CutOffMoveLarge` | full | a live move, 3 hosts, a lost host | pass | 609,107 | 15 s |
+| `CutOffNextRunLarge` | full | the next run, 3 hosts, a lost host | pass | 202,109 | 6 s |
+| `CutOffAllRuns` | full | a live move beside another VM, a lost host | pass | 2,046,291 | 63 s |
+| `CutOffRestoreLarge` | full | two VMs on one host, a lost host, a restore | pass | 1,760,531 | 36 s |
+| `CutOffMoveRestore` | full | a live move, a lost host, a restore | pass | 4,792,416 | 119 s |
+| `CutOffNextRunRestore` | full | the next run, a lost host, a restore | pass | 1,366,740 | 29 s |
+| `CutOffHandOverMove` | full | the interface passes on after a live move | pass | 1,224,342 | 37 s |
+| `CutOffHandOverRestore` | full | the interface passes on, a lost host, a restore | pass | 4,538,446 | 105 s |
+| `CutOffLeaveRestore` | full | a host is deleted and comes back, a restore | pass | 230,496 | 5 s |
+| `CutOffLiveMove` | full | nothing waits for ever: a live move, a silent host | pass | 46,168 | 26 s |
+| `CutOffLiveNextRun` | full | the same: the next run | pass | 15,228 | 7 s |
+| `CutOffLiveRestore` | full | the same: a restore | pass | 15,812 | 3 s |
 | `AddressReuseLarge` | full | 3 hosts, a restore | pass | 1,649,600 | 12 s |
 
 
-The mutations take 40 seconds together. `check.sh` has the property that each must break:
+The mutations take two to three minutes together. `check.sh` has the property that each must break:
 
 | Mutation | What is dropped | Breaks |
 |---|---|---|
@@ -125,7 +131,9 @@ The mutations take 40 seconds together. `check.sh` has the property that each mu
 | `staleList`, `servesAtOnce` | rules 6 and 5 | `StaysSilent` |
 | `leansSilently`, `backOnOldFacts`, `backWithOpenPort` | rule 3 | `NoOldPortBack` |
 | `backBehind`, `ovnsWord`, `numbersGoOn` | rules 4 and 5 | `BackUpToDate` |
-| `handsOverEarly`, `saysItRuns` | rules 9 and 10 | `OneMachine` |
+| `handsOverEarly`, `servesBoth` | rules 9 and 12 | `OneMachine` |
+| `saysItRuns` | rule 10 | nothing, by rule 12 |
+| `goesByEpochs` | rule 10, for a target | `NoOldPortBack` |
 | `joinsAtOnce`, `joinsWithOpenPort` | rule 11 | `NoOldPortBack` |
 | `waitsForAll` | a Fence waits for the other hosts, without a limit | `FenceEnds` |
 | of `AddressReuse`: `givesAtOnce`, `ovnsWord`, `countsAtOnce`, `skipsSilently` | rules 7 and 8 | `NoOldRights` |
@@ -151,6 +159,9 @@ reads never names a closed run again. The note on the host stays as a second gua
 - The provider's record and the object for the hosts are one write here. In the code they are two: record first.
 - An interface of a VM that is given to another VM and back while the first one still has its delegation. The record of the interface
   has one holder at any time, so the first one asks for it like anybody else.
+- **That a Fence is for all epochs up to one.** Here each run is over by itself, so the models do not show that a Fence of a target would end its
+  source too. The tests of `pkg/fabric` do.
+- What an interface has wrong but for two owners: a record that cannot be read, or a delegation that cannot be. The tests have those.
 - Delegated ranges of epochs. Core's models have them (`Delegation.tla`, `CellAnswers.tla`), and `eri/subject` keeps them.
 - A cell that does not answer after a restore. The state stays closed until it does, or an operator says that it is gone.
 - `Detach`, security groups, load balancers and gateways.
