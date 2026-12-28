@@ -80,6 +80,10 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "ectobase.selectorLabels" (list . "apiserver") | nindent 14 }}
+        # The job after a restore.
+        - podSelector:
+            matchLabels:
+              {{- include "ectobase.selectorLabels" (list . "restored") | nindent 14 }}
       ports:
         - port: 2379
     - ports:
