@@ -127,6 +127,9 @@ func (s *site) start() {
 	s.write("central.kubeconfig", s.central.KubeConfig)
 
 	s.etcd = &envtest.Etcd{Path: filepath.Join(assets, "etcd")}
+	// A watch on which nothing happens learns how far it is only from this. Its default is ten minutes, and
+	// so long a host could not say that it applied what changed elsewhere.
+	s.etcd.Configure().Set("experimental-watch-progress-notify-interval", "5s")
 	check(s.etcd.Start())
 	s.server = s.serve(t, s.etcd.URL.String(), "central.kubeconfig")
 

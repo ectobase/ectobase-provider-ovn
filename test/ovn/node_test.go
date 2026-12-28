@@ -102,7 +102,7 @@ func newProvider(t *testing.T) *provider {
 	own, cell := pkitest.New(t, "own"), pkitest.New(t, "cell")
 	serving := own.Issue(t, "ectobase-ovn-apiserver")
 	const etcd = "http://127.0.0.1:2379"
-	daemon(t, "etcd", "--data-dir="+filepath.Join(p.dir, "etcd"), "--log-level=error", "--listen-client-urls="+etcd, "--advertise-client-urls="+etcd)
+	daemon(t, "etcd", "--data-dir="+filepath.Join(p.dir, "etcd"), "--log-level=error", "--watch-progress-notify-interval=5s", "--listen-client-urls="+etcd, "--advertise-client-urls="+etcd)
 	daemon(t, "ectobase-ovn-apiserver", "--etcd-servers="+etcd, "--bind-address="+central, "--secure-port=6443", "--cert-dir="+p.dir,
 		"--tls-cert-file="+write("serving.pem", serving.Cert), "--tls-private-key-file="+write("serving.key", serving.Key),
 		"--controller-ca-file="+write("own.pem", own.PEM),
