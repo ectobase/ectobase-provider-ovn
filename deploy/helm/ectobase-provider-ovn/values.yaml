@@ -148,8 +148,13 @@ node:
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 512Mi}
-  # Of ovs-vswitchd, of ovn-northd and of ovn-controller, each. docs/how-it-works/limits.md says how
-  # they grow with the number of VMs that a host knows.
+  # Of ovs-vswitchd. No limit, for memory or CPU: a VM that sends to ever new addresses makes it grow, and
+  # every VM of the host needs it. With a limit, one VM could get it killed again and again.
+  openvswitchResources:
+    requests: {cpu: 100m, memory: 512Mi}
+  # Of ovn-northd and of ovn-controller, each. They grow with the number of VMs that a host knows
+  # (docs/how-it-works/limits.md), and hardly with what these send: a router learns one address a second,
+  # and ovn-controller keeps packets for at most 1000 addresses that it looks for.
   ovnResources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 2Gi}

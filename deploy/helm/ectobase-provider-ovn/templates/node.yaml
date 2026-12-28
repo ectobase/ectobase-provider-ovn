@@ -100,7 +100,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [vswitchd]
           resources:
-            {{- toYaml $v.ovnResources | nindent 12 }}
+            {{- toYaml $v.openvswitchResources | nindent 12 }}
           # The kernel's datapath, tunnels and meters, and packet sockets.
           securityContext:
             allowPrivilegeEscalation: false

@@ -99,11 +99,9 @@ spec:
           imagePullPolicy: IfNotPresent
           args: [vswitchd]
           resources:
-            limits:
-              memory: 2Gi
             requests:
               cpu: 100m
-              memory: 128Mi
+              memory: 512Mi
           # The kernel's datapath, tunnels and meters, and packet sockets.
           securityContext:
             allowPrivilegeEscalation: false
