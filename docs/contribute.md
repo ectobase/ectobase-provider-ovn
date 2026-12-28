@@ -66,7 +66,7 @@ chart, `make chart-golden` writes down what it renders, so that the change is se
 
 `make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
 Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
-the host is ready, and restarts Open vSwitch and the agent. It starts no VM of a customer. CI does not run it.
+the host is ready, restarts Open vSwitch and the agent, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
 ## With all of ectobase, but no OVN { #sim }
 

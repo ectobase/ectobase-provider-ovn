@@ -2,7 +2,7 @@
 # it, and nix run .#docs-serve serves it while you edit.
 [project]
 site_name = "ectobase-provider-ovn"
-site_description = "VPCs for the VMs of ectobase, on OVN. Designed and tried out, and not built yet."
+site_description = "VPCs for the VMs of ectobase, on OVN. VPCs and subnets are built, and not released yet."
 site_url = "https://ovn.ectobase.dev/"
 repo_url = "https://github.com/ectobase/ectobase-provider-ovn"
 repo_name = "provider-ovn"
@@ -10,7 +10,10 @@ docs_dir = "docs"
 site_dir = "site"
 nav = [
   { "Home" = "index.md" },
-  { "How it will work" = [
+  { "Install" = "install.md" },
+  { "Use" = "use.md" },
+  { "Operate" = "operate.md" },
+  { "How it works" = [
     { "Overview" = "how-it-works/index.md" },
     { "Limits" = "how-it-works/limits.md" },
   ] },

@@ -3,22 +3,22 @@
 # ectobase-provider-ovn
 
 A network provider on [OVN](https://www.ovn.org/) that gives the VMs of [ectobase](https://github.com/ectobase/ectobase)
-full VPCs.
+VPCs.
 
-**There is nothing to install yet.** The design is decided, and its open questions were tried out with OVN. The code
-begins now.
+**There is no release yet.** VPCs and subnets with IPv4 and IPv6 are built, with moves and the cut-off of a lost host.
+Everything else on this page is planned.
 
-**Documentation: [ovn.ectobase.dev](https://ovn.ectobase.dev)** has the plan, its limits and what comes first.
+**Documentation: [ovn.ectobase.dev](https://ovn.ectobase.dev)** says how to install and use it, and has its limits and what comes next.
 
-## What it will do
+## What it does, and will do
 
 - VPCs with subnets, routing between them, and addresses that may overlap between VPCs
 - IPv4 and IPv6, and one address management for everything that has an address
-- security groups
-- load balancers, a shared way out, and public addresses
+- next: security groups
+- then load balancers, a shared way out, and public addresses
 - after the first release: private service connect, peering, multicast between VMs
 
-## How it will work
+## How it works
 
 - **Every host runs a complete OVN of its own.** No OVN database is shared between hosts.
 - **The control plane is the provider's.** It knows every VPC and where every VM is. Hosts watch only the VPCs that they

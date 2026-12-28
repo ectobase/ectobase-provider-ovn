@@ -96,11 +96,11 @@ mkdir -p -m 700 /run/controller
 for f in ca.crt tls.crt tls.key; do
   kubectl -n ectobase-providers get secret ovn-controller-api -o go-template="{{index .data \"$f\" | base64decode}}" > /run/controller/$f
 done
-host() {
+ovn_api() {
   kubectl --kubeconfig /dev/null --server "https://$ip:30643" --certificate-authority /run/controller/ca.crt \
-    --client-certificate /run/controller/tls.crt --client-key /run/controller/tls.key \
-    get hoststates.dataplane.ovn.ectobase.dev cell-a.host-1 -o json
+    --client-certificate /run/controller/tls.crt --client-key /run/controller/tls.key "$@"
 }
+host() { ovn_api get hoststates.dataplane.ovn.ectobase.dev cell-a.host-1 -o json; }
 # ready SINCE: the agent said after this moment that the host is ready.
 ready() { host | jq -e --arg since "$1" '.status.ready and .status.renewTime > $since'; }
 until_ok 120 "the host does not get ready" ready 0
@@ -117,6 +117,23 @@ done
 on_host() { kubectl -n $ns exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
 on_host ovs-appctl dpctl/show | grep "lookups:"
 on_host ovs-ofctl -O OpenFlow15 dump-ports br-int > /dev/null
+
+# What docs/operate.md says after a restore. The etcd is the same here, so nothing is lost.
+central=ectobase-providers
+kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --replicas=0
+kubectl -n $central wait pod --for=delete -l 'app.kubernetes.io/instance=ovn,app.kubernetes.io/component in (controller,apiserver)' --timeout=2m
+kubectl -n $central create job --from=cronjob/ovn-restored ovn-restored-1
+kubectl -n $central wait job/ovn-restored-1 --for=condition=Complete --timeout=2m
+kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --replicas=2
+served() { ovn_api get histories.record.ovn.ectobase.dev history -o json | jq -e .spec.served; }
+until_ok 120 "nothing is served after a restore" served
+until_ok 60 "the host does not get ready after a restore" ready "$(date -u +%Y-%m-%dT%H:%M:%S)"
+ovn_api patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec":{"goneCells":["cell-b"]}}' --dry-run=server
+kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
+say "it serves again after a restore"
+
+on_ovn() { kubectl -n $ns exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
+on_ovn ovn-nbctl show | grep -q ectobase-marker
 
 kubectl get pods -A -l app.kubernetes.io/name=ectobase-provider-ovn -o wide
 say "all is well"

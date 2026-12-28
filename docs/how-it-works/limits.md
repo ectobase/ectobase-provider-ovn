@@ -6,7 +6,7 @@ description: "What the first release will not have, how large it can get, and wh
 # Limits
 
 These are the limits of the design. They come from decisions, and from experiments with OVN 26.09 and Open vSwitch 4.0 in VMs on one
-laptop. **Nothing was measured with real hosts, or with the provider itself**, as it does not exist yet.
+laptop. **Nothing was measured with real hosts yet.**
 
 ## What the first release will not have
 
@@ -104,7 +104,7 @@ keeps its last state until it is back.
 
 ## On a host
 
-- **OVN will come in containers of this provider.** The released versions in Ubuntu and Debian are too old: each new VM elsewhere
+- **OVN comes in containers of this provider.** The released versions in Ubuntu and Debian are too old: each new VM elsewhere
   made OVN compute everything again.
 - **The kernel needs Open vSwitch and Geneve.**
 - **A VPC that the host cannot write into its OVN holds up only itself.** That takes a mistake of the provider. The VMs of that VPC

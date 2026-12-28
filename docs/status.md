@@ -5,10 +5,15 @@ description: "What there is today, what was tried, and what is built in which or
 
 # Status and order
 
-**There is nothing to install.** Today this repository has these pages, the tools around the code, and the three programs for
-step 2 below: the API server, the controller, and the agent of a host. Together they pass core's scenarios in
-[its simulator](contribute.md#sim), with a fake in place of OVN. They were not yet run together on real hosts. There is no release, no
-image and no chart.
+**There is no release.** You can [build and install](install.md) step 2 below: VPCs, subnets and addresses, with moves and the cut-off.
+
+| Tested | How |
+|---|---|
+| packets, moves, the cut-off and restarts, with real OVN and Open vSwitch | hosts as network namespaces in one VM |
+| core's scenarios, a restore, and programs that are killed all the time | [core's simulator](contribute.md#sim), with a fake in place of OVN |
+| the installation from the chart | [a Kubernetes with one node](contribute.md#chart) |
+
+Not tested yet: VMs of customers on several hosts with kernels of their own.
 
 ## What was tried { #tried }
 
@@ -30,7 +35,7 @@ real hosts.
 
 1. A [model of the cut-off](https://github.com/ectobase/ectobase-provider-ovn/tree/main/models/tla), which checks the rules before there is code. **Done.**
 2. VPCs, subnets and addresses, with moves and the cut-off. This is done when it passes the
-   [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes.
+   [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes. **Built, and these tests are what is left.**
 3. Security groups.
 4. Load balancers, NAT and public addresses. **This is the first release.**
 5. Private service connect.
