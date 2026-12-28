@@ -35,10 +35,10 @@ github.com/distribution/reference v0.6.0 h1:0IXCQ5g4/QMHHkarYzh5l+u8T3t73zM5Qvfr
 github.com/distribution/reference v0.6.0/go.mod h1:BbU0aIcezP1/5jX/8MP0YiH4SdvB5Y4f/wlDRiLyi3E=
 github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
 github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
-github.com/ectobase/ectobase v0.0.0-20261228142340-5b0e13c411f6 h1:wzwi/Ztgtm5EcPBhxo2+M/S5Q6LIq9bUi4uPWjPon7o=
-github.com/ectobase/ectobase v0.0.0-20261228142340-5b0e13c411f6/go.mod h1:/rR/evll5YTrk+sKQlCxgfVmtRk/qb4YiQLm1up6w88=
-github.com/ectobase/ectobase/eri v0.0.0-20261228142340-5b0e13c411f6 h1:vg55JO7r4rU4xMGtV76jcdad7CVN1tc5ELnq6jqFztE=
-github.com/ectobase/ectobase/eri v0.0.0-20261228142340-5b0e13c411f6/go.mod h1:YPKaYx+e37/CsaEMPDNLER0wkwHd0tx/lJoDsMCPLvw=
+github.com/ectobase/ectobase v0.0.0-20261228165726-04a9334b322d h1:KPmkPG+3E3K55UdSkuv5AK4MODeaCCLlDeE01D1a0rA=
+github.com/ectobase/ectobase v0.0.0-20261228165726-04a9334b322d/go.mod h1:XglZAuWnZOLp01DARw4HnmTijeeRcLtebnrMbaph4pM=
+github.com/ectobase/ectobase/eri v0.0.0-20261228165726-04a9334b322d h1:Wxuf7PM8iq4iZ6VKFVUlTJkgFsrTxz6BuPLPMFgxZEg=
+github.com/ectobase/ectobase/eri v0.0.0-20261228165726-04a9334b322d/go.mod h1:YPKaYx+e37/CsaEMPDNLER0wkwHd0tx/lJoDsMCPLvw=
 github.com/emicklei/go-restful/v3 v3.13.0 h1:C4Bl2xDndpU6nJ4bc1jXd+uTmYPVUwkD6bFY/oTyCes=
 github.com/emicklei/go-restful/v3 v3.13.0/go.mod h1:6n3XBCmQQb25CM2LCACGz8ukIrRry+4bhvbpWn3mrbc=
 github.com/evanphx/json-patch v0.5.2 h1:xVCHIVMUu1wtM/VkR9jVZ45N3FhZfYMMYGorLCR8P3k=

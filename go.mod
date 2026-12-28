@@ -4,8 +4,8 @@ go 1.27.4
 
 require (
 	github.com/cenkalti/backoff/v4 v4.3.0
-	github.com/ectobase/ectobase v0.0.0-20261228142340-5b0e13c411f6
-	github.com/ectobase/ectobase/eri v0.0.0-20261228142340-5b0e13c411f6
+	github.com/ectobase/ectobase v0.0.0-20261228165726-04a9334b322d
+	github.com/ectobase/ectobase/eri v0.0.0-20261228165726-04a9334b322d
 	github.com/go-logr/logr v1.4.4
 	github.com/ovn-kubernetes/libovsdb v0.9.1
 	github.com/spf13/pflag v1.1.0
