@@ -4,8 +4,8 @@ go 1.27.4
 
 require (
 	github.com/cenkalti/backoff/v4 v4.3.0
-	github.com/ectobase/ectobase v0.0.0-20261228165726-04a9334b322d
-	github.com/ectobase/ectobase/eri v0.0.0-20261228165726-04a9334b322d
+	github.com/ectobase/ectobase v0.0.0-20261228202613-5ad083ff95b9
+	github.com/ectobase/ectobase/eri v0.0.0-20261228202613-5ad083ff95b9
 	github.com/go-logr/logr v1.4.4
 	github.com/ovn-kubernetes/libovsdb v0.9.1
 	github.com/spf13/pflag v1.1.0
@@ -149,6 +149,6 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 )
 
-replace go.opendefense.cloud/kit => github.com/trevex/apiserver-kit v0.0.0-20261223194237-ac97333aab91
+replace go.opendefense.cloud/kit => github.com/trevex/apiserver-kit v0.0.0-20261228181021-773512250330
 
 tool sigs.k8s.io/controller-runtime/tools/setup-envtest
