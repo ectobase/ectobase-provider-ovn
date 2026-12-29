@@ -31,6 +31,7 @@ import (
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
 	"github.com/ectobase/ectobase/eri/fake"
+	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 	"github.com/ectobase/ectobase/eri/socket"
 	"github.com/ectobase/ectobase/eri/subject"
@@ -49,13 +50,14 @@ type wire struct {
 	w        *world
 	mu       sync.Mutex
 	hosts    map[string]*host
+	targets  map[string]bool // the attachments that were made for a live move
 	mistakes []string
 	asking   sync.WaitGroup
 	cells    atomic.Bool // whether a cell that is cut off has no way to us either
 }
 
 func newWire(w *world) *wire {
-	x := &wire{w: w, hosts: map[string]*host{}}
+	x := &wire{w: w, hosts: map[string]*host{}, targets: map[string]bool{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
 	all.Go(func() { x.power(ctx) })
@@ -318,6 +320,11 @@ func (h *host) run() error {
 		if now, err := h.sim.BootID(); err != nil || now != boot {
 			return nil, status.Error(codes.Unavailable, "the host rebooted")
 		}
+		if attach, ok := req.(*networkpluginv1alpha1.AttachRequest); ok && attach.GetMode() == corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET {
+			h.wire.mu.Lock()
+			h.wire.targets[attach.GetAttachmentId()] = true
+			h.wire.mu.Unlock()
+		}
 		detach, _ := req.(*networkpluginv1alpha1.DetachRequest)
 		if detach != nil {
 			h.mu.Lock()
@@ -391,13 +398,21 @@ func (h *host) Apply(_ context.Context, want ovnlocal.State) (ovnlocal.Mistakes,
 
 // contested looks into an interface that is open on two hosts: one of them has to be dropped. It is on
 // record before the other one opens, and it stays until the host closed everything.
+//
+// Only a live move is different. The guest on the old host has ended by then, so one write names the new
+// host and orders the old one to close, and that may take the old one a moment longer.
 func (x *wire) contested(name string, a, b *host, mine, theirs string) {
-	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		ha, hb := &dataplanev1alpha1.TunnelHost{}, &dataplanev1alpha1.TunnelHost{}
+	for end := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		ha, hb, ep := &dataplanev1alpha1.TunnelHost{}, &dataplanev1alpha1.TunnelHost{}, &dataplanev1alpha1.Endpoint{}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := errors.Join(x.w.ours.Get(ctx, client.ObjectKey{Name: a.name}, ha), x.w.ours.Get(ctx, client.ObjectKey{Name: b.name}, hb))
+		err := errors.Join(x.w.ours.Get(ctx, client.ObjectKey{Name: a.name}, ha), x.w.ours.Get(ctx, client.ObjectKey{Name: b.name}, hb),
+			client.IgnoreNotFound(x.w.ours.Get(ctx, client.ObjectKey{Name: name}, ep)))
 		cancel()
+		late := time.Now().After(end)
 		if err != nil {
+			if late {
+				return
+			}
 			continue // our API server is away
 		}
 		if len(ha.Spec.DroppedFor)+len(hb.Spec.DroppedFor) > 0 {
@@ -405,7 +420,11 @@ func (x *wire) contested(name string, a, b *host, mine, theirs string) {
 		}
 		x.mu.Lock()
 		both := a.open[name] == mine && b.open[name] == theirs
+		live := ep.Spec.Place != nil && x.targets[ep.Spec.Place.Attachment]
 		x.mu.Unlock()
+		if both && live && !late {
+			continue
+		}
 		if both {
 			x.wrong("the interface %s is open on two hosts, and neither is dropped: %s on %s, and %s on %s", name, mine, a.name, theirs, b.name)
 		}
