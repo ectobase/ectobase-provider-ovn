@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -402,6 +403,65 @@ func TestRestarts(t *testing.T) {
 	}
 }
 
+// A rollout of the chart: Open vSwitch goes with its database, and comes back seconds later, on one host after the other.
+// Meanwhile the kernel goes on with the connections that it knows: those whose second packet had an answer. The first ones have
+// kernel flows of their own.
+func TestOpenVSwitchRollout(t *testing.T) {
+	for _, groups := range []bool{false, true} {
+		t.Run(fmt.Sprintf("groups %v", groups), func(t *testing.T) {
+			w := newWorld(t)
+			x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "two", "a2", 12, "h2")
+			for _, g := range []*vm{x, y} {
+				g.place()
+				w.limits[g.attached] = ovnlocal.Limit{Mbits: 1000, Connections: 8000} // the default for one vCPU
+			}
+			if groups {
+				w.group("a", "x", v1alpha1.GroupStateSpec{Ingress: rule("y", ""), LimitsEgress: true, Egress: rule("y", "")})
+				w.group("a", "y", v1alpha1.GroupStateSpec{Ingress: rule("x", "")})
+				x.joins("x")
+				y.joins("y")
+			}
+			w.apply()
+			flows := map[string]*flow{"UDP from h1": x.sendTo(y), "UDP from h2": y.sendTo(x)}
+			pings := map[string]func() string{}
+			for _, a := range [][2]netip.Addr{{x.v4, y.v4}, {x.v6, y.v6}} {
+				flows["TCP to "+a[1].String()] = x.talk(y, a[1], false)
+				flows["TCP to "+a[0].String()] = y.talk(x, a[0], false)
+				pings[a[1].String()] = x.pingAll(a[1])
+				pings[a[0].String()] = y.pingAll(a[0])
+			}
+			for _, f := range flows {
+				f.starts(t)
+			}
+			time.Sleep(time.Second) // the pings too
+
+			began := time.Now()
+			for _, h := range []string{"h2", "h1"} {
+				run(t, "lab", "stop", h, "ovs-vswitchd")
+				run(t, "lab", "stop", h, "ovsdb-ovs")
+				time.Sleep(2 * time.Second)
+				run(t, "lab", "start", h, "ovsdb-ovs")
+				run(t, "lab", "start", h, "ovs-vswitchd")
+			}
+			w.apply()
+			t.Logf("after %v all is in effect again", time.Since(began).Round(time.Millisecond))
+			for name, f := range flows {
+				f.starts(t)
+				// A limited VM can send next to nothing from when OVN has put the meters back until the kernel's flows are made
+				// anew: these name the meters by numbers, and the numbers may have changed. TCP needs a moment more.
+				if gap := f.gap(began); gap > 500*time.Millisecond {
+					t.Errorf("%s: nothing for %v", name, gap)
+				}
+			}
+			for to, end := range pings {
+				if lost := end(); lost != "" {
+					t.Errorf("pings to %s without an answer: %s", to, lost)
+				}
+			}
+		})
+	}
+}
+
 // The database comes back empty. Settled must not say that all is in effect, though OVN says so.
 func TestEmptyDatabase(t *testing.T) {
 	w := newWorld(t)
@@ -492,12 +552,15 @@ func TestBrokenVPC(t *testing.T) {
 			}
 			x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2")
 			here, there := w.boot("a", "one", "a3", 13, "h1"), w.boot("a", "one", "a4", 14, "h2")
-			other := w.boot("b", "one", "b1", 11, "h1")
-			for _, g := range []*vm{x, y, here, there, other} {
+			other, member := w.boot("b", "one", "b1", 11, "h1"), w.boot("a", "one", "a6", 16, "h1")
+			for _, g := range []*vm{x, y, here, there, other, member} {
 				g.place()
 			}
+			w.group("a", "g", v1alpha1.GroupStateSpec{Ingress: append(rule("", "0.0.0.0/0"), rule("", "::/0")...)})
+			member.joins("g")
 			w.apply()
-			from, to := x.sendTo(y), y.sendTo(x)
+			from, to, revoked := x.sendTo(y), y.sendTo(x), y.sendTo(member)
+			revoked.starts(t)
 			from.starts(t)
 			to.starts(t)
 			x.reaches(there, there.ns)
@@ -508,6 +571,7 @@ func TestBrokenVPC(t *testing.T) {
 			bad := right
 			bad.Subnets = slices.Clone(right.Subnets)
 			spoil(&bad)
+			bad.Groups = map[string]v1alpha1.GroupStateSpec{"g": {}}
 			w.vpcs["a"] = bad
 			delete(bad.Endpoints, "a4")
 			delete(bad.Endpoints, "a3")
@@ -519,7 +583,11 @@ func TestBrokenVPC(t *testing.T) {
 			w.vpcs["a"] = bad
 			for range 2 {
 				h1()
+				ended := time.Now()
 				other.reaches(more, more.ns)
+				if n := revoked.after(ended.Add(100 * time.Millisecond)); n > 0 {
+					t.Errorf("a right was taken away, and %d packets come in", n)
+				}
 				x.reaches(late, "nobody")
 				for _, name := range []string{here.name, there.name} {
 					if left := on(t, "h1", "ovn-nbctl", "--columns=name", "--bare", "find", "Logical_Switch_Port", "name="+name); strings.TrimSpace(left) != "" {

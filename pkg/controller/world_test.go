@@ -356,6 +356,7 @@ type agent struct {
 	c             *cell
 	name, address string
 	silent        atomic.Bool
+	leftOut       atomic.Pointer[[]dataplanev1alpha1.LeftOut]
 	stop          func()
 	done          chan struct{}
 
@@ -392,6 +393,9 @@ func (a *agent) step(ctx context.Context) error {
 		return err
 	}
 	hs.Status = dataplanev1alpha1.HostStateStatus{RenewTime: metav1.NowMicro(), TunnelAddress: a.address, Closed: hs.Spec.Close, Applied: hs.Status.Applied, Ready: true}
+	if l := a.leftOut.Load(); l != nil {
+		hs.Status.LeftOut = *l
+	}
 	a.mu.Lock()
 	for _, id := range hs.Spec.Close {
 		delete(a.open, id)
@@ -588,6 +592,8 @@ func (w *world) condition(o client.Object) metav1.Condition {
 		all = o.Status.Conditions
 	case *ovnv1alpha1.NetworkInterface:
 		all = o.Status.Conditions
+	case *ovnv1alpha1.SecurityGroup:
+		all = o.Status.Conditions
 	}
 	if c := meta.FindStatusCondition(all, ovnv1alpha1.ConditionReady); c != nil {
 		return *c
@@ -607,8 +613,8 @@ func (w *world) nothing() {
 	w.Helper()
 	eventually(w, "nothing is left", func() error {
 		var left []string
-		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{},
-			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.ClaimList{}} {
+		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.SecurityGroupList{},
+			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.ClaimList{}} {
 			if err := w.own.List(w.Context(), l); err != nil {
 				return err
 			}

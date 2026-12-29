@@ -34,6 +34,10 @@ func (n *network) reconcileInterface(ctx context.Context, key client.ObjectKey) 
 	if err != nil || !there {
 		return err
 	}
+	// First, as it may take a right away, and nothing else that is wrong may keep that up.
+	if err := n.intoGroups(ctx, i); err != nil {
+		return err
+	}
 	before := i.DeepCopy()
 	done, err := n.takeBack(ctx, i)
 	if done || err != nil {
@@ -223,6 +227,16 @@ func (n *network) interfaceOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 	i.Status.Addresses = nil
 	for _, a := range addresses {
 		i.Status.Addresses = append(i.Status.Addresses, a.Status.Address)
+	}
+	if gone(i) {
+		return nil
+	}
+	for _, g := range i.Spec.SecurityGroups { // last: a VM that has the interface can go on without
+		if missing, err := n.noGroup(ctx, i.Namespace, s.Spec.VPCRef.Name, g); err != nil {
+			return err
+		} else if missing != "" {
+			return because(reasonNoGroup, "%s, so nothing is allowed by it", missing)
+		}
 	}
 	return nil
 }

@@ -155,6 +155,7 @@ func (o *Endpoint) Validate(context.Context) field.ErrorList {
 	errs = append(errs, required(o.Spec.Subnet, specPath.Child("subnet"))...)
 	errs = append(errs, ValidatePort(o.Spec.Number, specPath.Child("number"))...)
 	errs = append(errs, ValidateAddresses(o.Spec.Addresses, specPath.Child("addresses"))...)
+	errs = append(errs, validateSet(o.Spec.Groups, specPath.Child("groups"))...)
 	if o.Spec.Holder == "" {
 		errs = append(errs, field.Required(specPath.Child("holder"), ""))
 	}
@@ -168,7 +169,7 @@ func (o *Endpoint) Validate(context.Context) field.ErrorList {
 	return errs
 }
 
-// ValidateUpdate lets the place change, and the holder of one that is nowhere.
+// ValidateUpdate lets the place and the groups change, and the holder of one that is nowhere.
 func (o *Endpoint) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	spec, before := o.Spec, old.(*Endpoint).Spec
 	errs := o.Validate(ctx)
@@ -177,7 +178,53 @@ func (o *Endpoint) ValidateUpdate(ctx context.Context, old runtime.Object) field
 	}
 	spec.Place, before.Place = nil, nil
 	spec.Holder, before.Holder = "", ""
+	spec.Groups, before.Groups = nil, nil
 	return append(errs, apivalidation.ValidateImmutableField(spec, before, specPath)...)
+}
+
+// GroupStateName is the name of the GroupState of a group.
+func GroupStateName(vpc types.UID, group string) string { return string(vpc) + "." + group }
+
+// SelectableFields lets a host follow the GroupStates of a VPC.
+func (o *GroupState) SelectableFields() fields.Set { return fields.Set{"spec.vpc": string(o.Spec.VPC)} }
+
+// Validate checks a GroupState.
+func (o *GroupState) Validate(context.Context) field.ErrorList {
+	errs := required(o.Spec.VPC, specPath.Child("vpc"))
+	if o.Spec.Group == "" {
+		errs = append(errs, field.Required(specPath.Child("group"), ""))
+	}
+	if want := GroupStateName(o.Spec.VPC, o.Spec.Group); o.Name != want {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be "+want))
+	}
+	errs = append(errs, validateRules(o.Spec.Ingress, specPath.Child("ingress"))...)
+	if len(o.Spec.Egress) > 0 && !o.Spec.LimitsEgress {
+		errs = append(errs, field.Required(specPath.Child("limitsEgress"), "there are rules for it"))
+	}
+	return append(errs, validateRules(o.Spec.Egress, specPath.Child("egress"))...)
+}
+
+func validateRules(rules []GroupRule, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	for i, r := range rules {
+		p := path.Index(i)
+		if (r.Group == "") == (r.Prefix == "") {
+			errs = append(errs, field.Invalid(p, r.Group, "a group or a prefix, and not both"))
+		} else if r.Prefix != "" {
+			errs = append(errs, ovn.ValidatePrefix(r.Prefix, p.Child("prefix"))...)
+		}
+		ports := make([]ovn.PortRange, 0, len(r.Ports))
+		for _, x := range r.Ports {
+			ports = append(ports, ovn.PortRange{Protocol: ovn.Protocol(x.Protocol), Port: x.Port, EndPort: x.EndPort})
+		}
+		errs = append(errs, ovn.ValidatePorts(ports, p.Child("ports"))...)
+	}
+	return errs
+}
+
+// ValidateUpdate lets the rules change. Its name keeps the rest as it is.
+func (o *GroupState) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec.VPC, old.(*GroupState).Spec.VPC, specPath.Child("vpc"))...)
 }
 
 // Validate checks a TunnelHost.
@@ -216,6 +263,7 @@ func (o *HostState) Validate(context.Context) field.ErrorList {
 		errs = append(errs, ValidateVersion(*v, specPath.Child("catchUp"))...)
 	}
 	errs = append(errs, validateSet(o.Status.Closed, statusPath.Child("closed"))...)
+	errs = append(errs, validateLeftOut(o.Status.LeftOut, statusPath.Child("leftOut"))...)
 	if a := o.Status.TunnelAddress; a != "" {
 		if _, _, err := ovn.ParseAddress(a); err != nil {
 			errs = append(errs, field.Invalid(statusPath.Child("tunnelAddress"), a, err.Error()))
@@ -223,6 +271,22 @@ func (o *HostState) Validate(context.Context) field.ErrorList {
 	}
 	if v := o.Status.Applied; v != nil {
 		errs = append(errs, ValidateVersion(*v, statusPath.Child("applied"))...)
+	}
+	return errs
+}
+
+func validateLeftOut(all []LeftOut, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	seen := map[string]bool{}
+	for i, l := range all {
+		p := path.Index(i)
+		if l.Group == "" {
+			errs = append(errs, field.Required(p.Child("group"), ""))
+		} else if seen[l.Group] {
+			errs = append(errs, field.Duplicate(p.Child("group"), l.Group))
+		}
+		seen[l.Group] = true
+		errs = append(errs, validateSet(l.Peers, p.Child("peers"))...)
 	}
 	return errs
 }

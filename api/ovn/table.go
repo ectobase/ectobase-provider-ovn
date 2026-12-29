@@ -76,3 +76,8 @@ func (o *NetworkInterface) ConvertToTable(context.Context, runtime.Object) (*met
 	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"Addresses", "Its addresses.", strings.Join(o.Status.Addresses, ",")},
 		column{"Subnet", "The Subnet that it is in.", o.Spec.SubnetRef.Name}, column{"Used by", usedBy, user})
 }
+
+// ConvertToTable is what kubectl get shows.
+func (o *SecurityGroup) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
+	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"VPC", "The VPC that it is of.", o.Spec.VPCRef.Name})
+}

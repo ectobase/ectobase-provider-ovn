@@ -4,6 +4,7 @@
 package ovn
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -11,8 +12,10 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -32,16 +35,18 @@ import (
 // world is what the provider would say, with an ovnlocal on each host of the lab. A test changes it,
 // and then tells hosts of it (apply).
 type world struct {
-	t      *testing.T
-	vpcs   map[types.UID]ovnlocal.VPC
-	hosts  map[string]v1alpha1.TunnelHostSpec
-	taps   map[string]map[string]string // of each host
-	limits map[string]ovnlocal.Limit    // by attachment
-	locals map[string]*ovnlocal.Local
-	links  map[string]*netlink.Handle
+	t          *testing.T
+	vpcs       map[types.UID]ovnlocal.VPC
+	hosts      map[string]v1alpha1.TunnelHostSpec
+	groupFlows int
+	taps       map[string]map[string]string // of each host
+	limits     map[string]ovnlocal.Limit    // by attachment
+	moved      map[string]ovnlocal.Help     // by attachment
+	locals     map[string]*ovnlocal.Local
+	links      map[string]*netlink.Handle
 }
 
-const patience = 20 * time.Second
+var patience = 20 * time.Second
 
 // newWorld has two VPCs with the same ranges, for IPv4 and IPv6.
 func newWorld(t *testing.T) *world {
@@ -87,12 +92,40 @@ func newWorld(t *testing.T) *world {
 			cancel()
 			w.locals[h].Disconnect()
 			output("lab", "on", h, "ovn-nbctl", "--if-exists", "lr-del", "ectobase-marker", "--", "--if-exists", "ls-del", "ectobase-marker") // of every host, for good
-			if left := output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true"); left != "" {
+			if left := left(h); left != "" {
 				t.Errorf("left on %s:\n%s", h, left)
 			}
 		}
 	})
 	return w
+}
+
+// left is what of a test is still in OVN's databases.
+func left(h string) string {
+	return strings.TrimSpace(output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true") +
+		output("lab", "on", h, "ovn-nbctl", "--bare", "--columns=name", "list", "port_group", "--", "list", "address_set"))
+}
+
+// The check at the end of each test finds what is left, and only that.
+func TestLeft(t *testing.T) {
+	h := hosts(t)[0]
+	if got := left(h); got != "" {
+		t.Fatalf("before: %q", got)
+	}
+	for _, c := range [][2][]string{
+		{{"pg-add", "forgotten"}, {"pg-del", "forgotten"}},
+		{{"create", "address_set", "name=forgotten"}, {"destroy", "address_set", "forgotten"}},
+		{{"ls-add", "forgotten"}, {"ls-del", "forgotten"}},
+	} {
+		on(t, h, append([]string{"ovn-nbctl"}, c[0]...)...)
+		if got := left(h); !strings.Contains(got, "forgotten") {
+			t.Errorf("%v: it says %q", c[0], got)
+		}
+		on(t, h, append([]string{"ovn-nbctl"}, c[1]...)...)
+	}
+	if got := left(h); got != "" {
+		t.Errorf("after: %q", got)
+	}
 }
 
 func must(t *testing.T, err error) {
@@ -122,7 +155,7 @@ func (w *world) connect(h string) {
 	d := "/run/lab/hosts/" + h
 	l, err := ovnlocal.New(w.ctx(), ovnlocal.Config{
 		Host: h, Northbound: "unix:" + d + "/nb.sock", Southbound: "unix:" + d + "/sb.sock", OpenVSwitch: "unix:" + d + "/db.sock",
-		RunDir: d, Links: w.links[h], Log: testr.NewWithOptions(w.t, testr.Options{Verbosity: 0}),
+		RunDir: d, Links: w.links[h], GroupFlows: w.groupFlows, Log: testr.NewWithOptions(w.t, testr.Options{Verbosity: 0}),
 	})
 	must(w.t, err)
 	w.locals[h] = l
@@ -130,7 +163,7 @@ func (w *world) connect(h string) {
 
 // state is what the provider says to a host now: a copy.
 func (w *world) state(h string) ovnlocal.State {
-	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits)}
+	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved)}
 	for uid, v := range w.vpcs {
 		v.Endpoints = maps.Clone(v.Endpoints)
 		s.VPCs[uid] = v
@@ -194,7 +227,9 @@ func (w *world) boot(vpc types.UID, subnet, name string, n int32, h string) *vm 
 		w.vpcs[vpc].Endpoints[endpoint] = e
 	}
 	remove := func() {
-		output("ip", "-n", h, "link", "del", g.tap)
+		for on := range w.taps { // it may have moved
+			output("ip", "-n", on, "link", "del", g.tap)
+		}
 		output("ip", "netns", "del", g.ns)
 	}
 	remove() // of a run that was killed
@@ -235,10 +270,15 @@ func (g *vm) place() {
 // inside runs f in the network of the guest. What it opens stays there.
 func (g *vm) inside(f func() error) {
 	g.w.t.Helper()
+	must(g.w.t, in(g.ns, f))
+}
+
+// in runs f in a network namespace.
+func in(name string, f func() error) error {
 	done := make(chan error)
 	go func() {
 		runtime.LockOSThread() // and never unlocked: the thread ends with this goroutine
-		ns, err := netns.GetFromName(g.ns)
+		ns, err := netns.GetFromName(name)
 		if err == nil {
 			if err = netns.Set(ns); err == nil {
 				err = f()
@@ -247,7 +287,7 @@ func (g *vm) inside(f func() error) {
 		}
 		done <- err
 	}()
-	must(g.w.t, <-done)
+	return <-done
 }
 
 func (g *vm) socket(at string) (c *net.UDPConn) {
@@ -295,6 +335,39 @@ func (g *vm) ask(to netip.Addr) string {
 		}
 	}
 	return "nobody"
+}
+
+// pingAll pings an address ten times a second. The function that it returns ends it, and names those that got no answer, if they
+// are more than two in a row.
+func (g *vm) pingAll(to netip.Addr) func() string {
+	g.w.t.Helper()
+	var out bytes.Buffer
+	began := time.Now()
+	c := exec.Command("ip", "netns", "exec", g.ns, "ping", "-n", "-i", "0.1", to.String())
+	c.Stdout = &out
+	must(g.w.t, c.Start())
+	end := sync.OnceFunc(func() {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	})
+	g.w.t.Cleanup(end)
+	return func() string {
+		sent := int(time.Since(began) / (100 * time.Millisecond))
+		end()
+		var lost []string
+		last := 0
+		for _, m := range regexp.MustCompile(`icmp_seq=(\d+) `).FindAllStringSubmatch(out.String(), -1) {
+			n, _ := strconv.Atoi(m[1])
+			if n > last+3 {
+				lost = append(lost, fmt.Sprintf("%d to %d", last+1, n-1))
+			}
+			last = max(last, n)
+		}
+		if last+10 < sent {
+			lost = append(lost, fmt.Sprintf("all after %d", last))
+		}
+		return strings.Join(lost, ", ")
+	}
 }
 
 // reaches checks who answers at the addresses of a guest, IPv4 and IPv6.

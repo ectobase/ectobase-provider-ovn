@@ -44,3 +44,23 @@ spec:
   subnetRef:
     name: web
   addresses: [web-1, web-1-v6]
+  securityGroups: [web]
+---
+# What may reach the interfaces that name it. Without a group it is everything in the VPC, and nothing
+# from outside.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: web
+spec:
+  vpcRef:
+    name: shop
+  ingress:
+    - from:
+        prefix: 10.0.0.0/8
+      ports:
+        - protocol: TCP
+          port: 443
+    - from:
+        group:
+          name: web

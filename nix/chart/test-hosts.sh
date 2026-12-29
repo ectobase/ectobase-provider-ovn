@@ -8,6 +8,7 @@
 #   up       core, this provider, one for VMs and one for disks, two VPCs with the same addresses, and the VMs
 #            web (tenant one) and other (tenant two), both on host-1
 #   moves    a VM on host-2 has the network of its subnet, moves to host-1 and back
+#   groups   who reaches web, as its security group says: a rule comes while the VMs run, and one of them moves
 #   restarts Open vSwitch and OVN start again under open connections
 #   closed   host-2 is lost for core, but its agent hears of it: the VM starts again, and the old one is off the net
 #   dropped  the same, but the agent and OVN of host-2 are dead too
@@ -228,6 +229,59 @@ moves() {
   gone one/app
 }
 
+# in_groups VM GROUP...: gives the interface of a VM these groups, and no others.
+in_groups() {
+  local nic
+  nic=$(kubectl -n "${1%/*}" get networkinterfaces.ovn.ectobase.dev -o json | jq -r --arg vm "${1#*/}" '.items[] | select(.status.usedBy.name == $vm) | .metadata.name')
+  kubectl -n "${1%/*}" patch networkinterfaces.ovn.ectobase.dev "$nic" --type=merge -p "$(jq -cn '{spec: {securityGroups: $ARGS.positional}}' --args "${@:2}")"
+}
+# silent_for FROM TO: none of the two addresses of TO answers FROM.
+silent_for() { ! asks "$1" "$(address "$2" IPv4)" && ! asks "$1" "[$(address "$2" IPv6)]"; }
+asks() { guest "$1" "wget -qO- -T 2 http://$2/"; }
+pings() { guest "$1" "ping -c 2 -W 1 $(address "$2" IPv4)"; }
+
+groups() {
+  local before
+  kubectl -n one apply -f - <<'Y'
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata: {name: apps}
+spec: {vpcRef: {name: vpc}}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata: {name: web}
+spec: {vpcRef: {name: vpc}, ingress: [{from: {group: {name: apps}}, ports: [{protocol: TCP, port: 80}]}]}
+Y
+  kubectl -n one wait securitygroups.ovn.ectobase.dev/apps securitygroups.ovn.ectobase.dev/web --for=condition=Ready --timeout=60s
+  boot one/app Subnet/back host-2
+  reaches one/app one/web "$(name one/web)"
+  pings one/app one/web || fail "without a group, one/app does not reach one/web"
+
+  in_groups one/web web
+  until_ok 30 "one/web is open to all, though its group is not" silent_for one/app one/web
+  reaches one/web one/app "$(name one/app)" # sending is free
+  in_groups one/app apps
+  reaches one/app one/web "$(name one/web)"
+  ! pings one/app one/web || fail "the rule is for TCP, and a ping gets through"
+
+  before=$(epoch one/app)
+  drain host-2 true
+  until_ok 180 "one/app does not leave host-2" runs one/app host-1 "$before"
+  drain host-2 false
+  set_up one/app
+  reaches one/app one/web "$(name one/web)"
+  ! pings one/app one/web || fail "after a move the rule is not the same"
+
+  in_groups one/app
+  until_ok 30 "one/app has left the group, and still reaches one/web" silent_for one/app one/web
+  in_groups one/web
+  reaches one/app one/web "$(name one/web)"
+  gone one/app
+  kubectl -n one delete securitygroups.ovn.ectobase.dev apps web --timeout=60s
+  say "the groups decide who reaches one/web"
+}
+
 restarts() {
   local pods web sent
   boot one/app Subnet/back host-2
@@ -236,6 +290,10 @@ restarts() {
   guest one/app "(while :; do date +%s; sleep 1; done | nc $web 9) >/dev/null 2>&1 &"
   for pods in daemonset/ovn-openvswitch deployment/ovn-node-host-1 deployment/ovn-node-host-2; do
     guest one/app "ping -i 0.2 -c 300 $web > /tmp/ping 2>&1 &"
+    # The kernel knows a connection from its second answer on. A new one has to wait for Open vSwitch.
+    # shellcheck disable=SC2329 # until_ok calls it
+    known() { guest one/app 'grep seq=5 /tmp/ping'; }
+    until_ok 30 "the pings do not begin" known
     kubectl -n "$ns" rollout restart "$pods"
     kubectl -n "$ns" rollout status "$pods" --timeout=120s
     until_ok 60 "a host does not get ready again" both_in_service
@@ -243,7 +301,10 @@ restarts() {
     until_ok 120 "the pings do not end" pinged
     sent=$(pinged)
     say "over a restart of $pods: $sent"
-    [ "$(awk '{print $1 - $4}' <<< "$sent")" -le 10 ] || fail "more than two seconds without a network"
+    if [ "$(awk '{print $1 - $4}' <<< "$sent")" -gt 10 ]; then
+      guest one/app 'grep -o seq=.* /tmp/ping' | awk -F '[= ]' '$2 > last + 1 {print "no answer to ping " last + 1 " to " $2 - 1} {last = $2}'
+      fail "more than two seconds without a network"
+    fi
   done
   # shellcheck disable=SC2016 # for the guest
   guest one/web '[ $(($(date +%s) - $(tail -n 1 /tmp/stream))) -lt 10 ]' || fail "the open connection is gone"

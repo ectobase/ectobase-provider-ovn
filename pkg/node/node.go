@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -66,6 +67,9 @@ type Config struct {
 	// Connect returns the OVN of the host. It is called again until it does.
 	Connect func(ctx context.Context) (Local, error)
 	Taps    Taps
+	// Table keeps the host's table of connections as it should be (ConnectionTable). It is called again and again. nil:
+	// leave it alone.
+	Table func() error
 	// Filled is a file that is made once OVN's databases have everything, or "". If they began empty,
 	// ovn-controller may start only then: else it takes away the flows of running VMs. The file has to
 	// go with the databases.
@@ -76,6 +80,9 @@ type Config struct {
 	// Repair is how often everything is compared and corrected when nothing changes.
 	Repair time.Duration
 	Limits Limits
+	// Help is for how long a VM that came with a live move gets help for its open TCP connections (ovnlocal.Help).
+	// Default 5 minutes.
+	Help time.Duration
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
 	// it is not ready, and tries again.
 	Patience time.Duration
@@ -89,15 +96,18 @@ type Config struct {
 type Limits struct {
 	MbitsPerVCPU, MbitsMax       int // a second
 	KpacketsPerVCPU, KpacketsMax int // 1000 packets, a second
+	ConnectionsPerVCPU           int
+	ConnectionsMax               int
 }
 
-// DefaultLimits limit the bandwidth. They do not limit packets: a limit that protects the host from a flood of
+// DefaultLimits limit the bandwidth and the connections. With a limit, the kernel walks through all connections
+// of a VM for each new one, so the ceiling is not higher. They do not limit packets: a limit that protects the host from a flood of
 // new flows would slow down a busy VM too (docs/how-it-works/limits.md).
-var DefaultLimits = Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000}
+var DefaultLimits = Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, ConnectionsPerVCPU: 8000, ConnectionsMax: 32_000}
 
 // Check says what is wrong with them.
 func (l Limits) Check() error {
-	for _, k := range [][2]int{{l.MbitsPerVCPU, l.MbitsMax}, {l.KpacketsPerVCPU, l.KpacketsMax}} {
+	for _, k := range [][2]int{{l.MbitsPerVCPU, l.MbitsMax}, {l.KpacketsPerVCPU, l.KpacketsMax}, {l.ConnectionsPerVCPU, l.ConnectionsMax}} {
 		if k[0] < 0 || k[0] > k[1] && k[0] != 0 {
 			return fmt.Errorf("a limit of %d for each vCPU needs a ceiling of at least that, and it is %d", k[0], k[1])
 		}
@@ -119,7 +129,7 @@ func (l Limits) of(milliCPU int64) ovnlocal.Limit {
 		}
 		return int(max(1, min(int64(base)*milliCPU/1000, int64(ceiling)))) // 0 would be no limit
 	}
-	return ovnlocal.Limit{Mbits: rate(l.MbitsPerVCPU, l.MbitsMax), Kpackets: rate(l.KpacketsPerVCPU, l.KpacketsMax)}
+	return ovnlocal.Limit{Mbits: rate(l.MbitsPerVCPU, l.MbitsMax), Kpackets: rate(l.KpacketsPerVCPU, l.KpacketsMax), Connections: rate(l.ConnectionsPerVCPU, l.ConnectionsMax)}
 }
 
 // bell wakes a loop up. Rung many times, it wakes it once.
@@ -162,6 +172,8 @@ type Node struct {
 	trouble string
 	// flaw is what is wrong with single VPCs or VMs. The host is ready all the same.
 	flaw string
+	// leftOut are the rules of groups that are not in effect here.
+	leftOut []v1alpha1.LeftOut
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
@@ -175,7 +187,7 @@ type Node struct {
 
 // New reads the record. It changes nothing on the host yet.
 func New(cfg Config) (*Node, error) {
-	for d, def := range map[*time.Duration]time.Duration{&cfg.Renew: 4 * time.Second, &cfg.Repair: 10 * time.Second, &cfg.Patience: 30 * time.Second} {
+	for d, def := range map[*time.Duration]time.Duration{&cfg.Renew: 4 * time.Second, &cfg.Repair: 10 * time.Second, &cfg.Patience: 30 * time.Second, &cfg.Help: 5 * time.Minute} {
 		if *d <= 0 {
 			*d = def
 		}
@@ -426,6 +438,9 @@ func (n *Node) apply(ctx context.Context) error {
 	wrong, err := local.Apply(ctx, want)
 	n.mu.Lock()
 	n.over = slices.Delete(n.over, 0, len(want.Over))
+	if err == nil {
+		err = n.helpedLocked(want, wrong)
+	}
 	n.mu.Unlock()
 	if err != nil {
 		return err
@@ -445,6 +460,12 @@ func (n *Node) apply(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if n.cfg.Table != nil {
+		// The VMs go on without it, but may find the table full.
+		if err := n.cfg.Table(); err != nil {
+			unlimited = strings.TrimPrefix(unlimited+"; the table of connections is not as it should be: "+err.Error(), "; ")
+		}
+	}
 	n.mu.Lock()
 	// What the provider got wrong with a VPC is that VPC's. It has nothing left that the provider took back
 	// (ovnlocal.Mistakes), so the version counts as applied: else one VPC would keep all others from
@@ -453,6 +474,10 @@ func (n *Node) apply(ctx context.Context) error {
 	if flaw := flawOf(wrong, unlimited); flaw != n.flaw {
 		n.flaw = flaw
 		n.cfg.Log.Info("what is wrong with single VPCs or VMs", "now", flaw)
+	}
+	if !equality.Semantic.DeepEqual(n.leftOut, wrong.LeftOut) {
+		n.leftOut = wrong.LeftOut
+		n.cfg.Log.Info("what of the groups stays closed, as it needs too many flows", "now", n.leftOut)
 	}
 	if slices.Contains(s.close, string(s.uid)) && s.dropped(n.cfg.Host, string(s.uid)) {
 		n.begun = s.uid
@@ -489,7 +514,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 	if e := n.effect; e != nil && e.changes == s.changes && e.taps == n.taps && len(s.missing) == 0 {
 		return want, 0, true, nil
 	}
-	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Limits: map[string]ovnlocal.Limit{}, Over: slices.Clone(n.over)}
+	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Limits: map[string]ovnlocal.Limit{}, Moved: map[string]ovnlocal.Help{}, Over: slices.Clone(n.over)}
 	for _, uid := range s.missing {
 		// At the start its rows may be there, of the time before. Later it is as it was, or not there yet.
 		if n.effect == nil {
@@ -506,7 +531,58 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 			want.Taps[id], want.Limits[id] = TapName(id), n.cfg.Limits.of(a.MilliCPU)
 		}
 	}
-	return want, n.taps, false, n.ensureTapsLocked()
+	return want, n.taps, false, errors.Join(n.helpLocked(want), n.ensureTapsLocked())
+}
+
+// helpLocked says of each VM that came with a live move whether its open connections get help. The time
+// begins when its port opens.
+func (n *Node) helpLocked(want ovnlocal.State) error {
+	now, err := uptime()
+	if err != nil {
+		return err
+	}
+	next := n.rec
+	for id, a := range n.rec.Attachments {
+		if !a.Moved || want.Taps[id] == "" {
+			continue
+		}
+		if a.HelpUntil == 0 {
+			if p := want.VPCs[a.Context.VPC.UID].Endpoints[string(a.Context.Interface.UID)].Place; p == nil || p.Host != n.cfg.Host || p.Attachment != id {
+				continue
+			}
+			if next == n.rec {
+				next = n.rec.clone()
+			}
+			a.HelpUntil = int64((now + n.cfg.Help).Seconds())
+			next.Attachments[id] = a
+		}
+		switch {
+		case int64(now.Seconds()) >= a.HelpUntil:
+			want.Moved[id] = ovnlocal.HelpOver
+		case a.Helped:
+			want.Moved[id] = ovnlocal.HelpGoesOn
+		default:
+			want.Moved[id] = ovnlocal.HelpBegins
+		}
+	}
+	return n.commitLocked(next)
+}
+
+// helpedLocked notes that OVN had the help. From then on only OVN's database knows whether it goes on.
+func (n *Node) helpedLocked(want ovnlocal.State, wrong ovnlocal.Mistakes) error {
+	next := n.rec
+	for id, h := range want.Moved {
+		a, there := n.rec.Attachments[id]
+		if h != ovnlocal.HelpBegins || !there || wrong.VPCs[a.Context.VPC.UID] != nil {
+			continue
+		}
+		if next == n.rec {
+			next = n.rec.clone()
+		}
+		a.Helped = true
+		next.Attachments[id] = a
+	}
+	return n.commitLocked(next)
 }
 
 // ensureTapsLocked makes taps again that somebody deleted.
@@ -612,6 +688,7 @@ func (n *Node) report(ctx context.Context) error {
 	status := map[string]any{
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
 		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
+		"leftOut": n.leftOut,
 	}
 	n.mu.Unlock()
 	// Only if it is still the same HostState: another one begins anew.

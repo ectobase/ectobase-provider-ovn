@@ -288,8 +288,11 @@ spec:
             - "--tunnel-address=$(HOST_IP)"
             - "--vm-bandwidth-max=10000"
             - "--vm-bandwidth-per-vcpu=1000"
+            - "--vm-connections-max=32000"
+            - "--vm-connections-per-vcpu=8000"
             - "--vm-packets-max=0"
             - "--vm-packets-per-vcpu=0"
+            - "--vpc-group-flows=200000"
           env: *env
           resources:
             limits:
@@ -517,8 +520,11 @@ spec:
             - "--tunnel-address=fd00:18::4"
             - "--vm-bandwidth-max=10000"
             - "--vm-bandwidth-per-vcpu=1000"
+            - "--vm-connections-max=32000"
+            - "--vm-connections-per-vcpu=8000"
             - "--vm-packets-max=0"
             - "--vm-packets-per-vcpu=0"
+            - "--vpc-group-flows=200000"
           env: *env
           resources:
             limits:

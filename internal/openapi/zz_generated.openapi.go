@@ -26,11 +26,17 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Endpoint{}.OpenAPIModelName():                  schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Endpoint(ref),
 		v1alpha1.EndpointList{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointList(ref),
 		v1alpha1.EndpointSpec{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref),
+		v1alpha1.GroupRule{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupRule(ref),
+		v1alpha1.GroupState{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupState(ref),
+		v1alpha1.GroupStateList{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateList(ref),
+		v1alpha1.GroupStateSpec{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateSpec(ref),
 		v1alpha1.HostState{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostState(ref),
 		v1alpha1.HostStateList{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateList(ref),
 		v1alpha1.HostStateSpec{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateSpec(ref),
 		v1alpha1.HostStateStatus{}.OpenAPIModelName():           schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref),
+		v1alpha1.LeftOut{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_LeftOut(ref),
 		v1alpha1.Place{}.OpenAPIModelName():                     schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Place(ref),
+		v1alpha1.PortRange{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_PortRange(ref),
 		v1alpha1.SubnetState{}.OpenAPIModelName():               schema_ectobase_provider_ovn_api_dataplane_v1alpha1_SubnetState(ref),
 		v1alpha1.TunnelHost{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHost(ref),
 		v1alpha1.TunnelHostList{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostList(ref),
@@ -40,16 +46,24 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.VPCStateSpec{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_VPCStateSpec(ref),
 		v1alpha1.Version{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Version(ref),
 		ovnv1alpha1.AddressUser{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref),
+		ovnv1alpha1.EgressRule{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref),
 		ovnv1alpha1.IPAddress{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref),
 		ovnv1alpha1.IPAddressList{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressList(ref),
 		ovnv1alpha1.IPAddressSpec{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref),
 		ovnv1alpha1.IPAddressStatus{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressStatus(ref),
+		ovnv1alpha1.IngressRule{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_IngressRule(ref),
 		ovnv1alpha1.InterfaceUser{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceUser(ref),
 		ovnv1alpha1.LocalReference{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref),
 		ovnv1alpha1.NetworkInterface{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref),
 		ovnv1alpha1.NetworkInterfaceList{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceList(ref),
 		ovnv1alpha1.NetworkInterfaceSpec{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceSpec(ref),
 		ovnv1alpha1.NetworkInterfaceStatus{}.OpenAPIModelName(): schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceStatus(ref),
+		ovnv1alpha1.Peer{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_ovn_v1alpha1_Peer(ref),
+		ovnv1alpha1.PortRange{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_PortRange(ref),
+		ovnv1alpha1.SecurityGroup{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroup(ref),
+		ovnv1alpha1.SecurityGroupList{}.OpenAPIModelName():      schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroupList(ref),
+		ovnv1alpha1.SecurityGroupSpec{}.OpenAPIModelName():      schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroupSpec(ref),
+		ovnv1alpha1.SecurityGroupStatus{}.OpenAPIModelName():    schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroupStatus(ref),
 		ovnv1alpha1.Subnet{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_ovn_v1alpha1_Subnet(ref),
 		ovnv1alpha1.SubnetList{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetList(ref),
 		ovnv1alpha1.SubnetSpec{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetSpec(ref),
@@ -271,6 +285,25 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref common
 							},
 						},
 					},
+					"groups": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Groups are the names of its SecurityGroups. One that has no GroupState allows nothing. Without any name, everything from the VPC may come in.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"holder": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Holder is the interface of a Machine that has it (HolderName). It passes on only once each run of the holder is closed or cut off. The hosts need not know it.",
@@ -291,6 +324,218 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref common
 		},
 		Dependencies: []string{
 			v1alpha1.Place{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "GroupRule allows something from or to a group or a prefix.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group is the name of a group of the VPC. Its members are the Endpoints that name it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"prefix": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Prefix is a range of addresses.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"ports": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports are the protocols and ports. Without any, all of them are meant.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.PortRange{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.PortRange{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupState(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "GroupState is a SecurityGroup for the hosts that have a VM in its VPC. Its name is <UID of the VPC>.<name of the group> (GroupStateName), so there is one for each. Rules that cannot be in effect are not in it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.GroupStateSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.GroupStateSpec{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "GroupStateList is a list of GroupStates.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.GroupState{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.GroupState{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "GroupStateSpec is what a host needs to know of a SecurityGroup.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"vpc": {
+						SchemaProps: spec.SchemaProps{
+							Description: "VPC is the UID of its VPC. A host lists and watches by it (the field selector spec.vpc).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group is the name of the SecurityGroup, which Endpoints and rules name it by.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"ingress": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ingress says what may come in to its members.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.GroupRule{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"limitsEgress": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LimitsEgress: its members may only send what egress says. Without it the group says nothing about it.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"egress": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Egress says what they may send. Without rules nothing.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.GroupRule{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"vpc", "group"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.GroupRule{}.OpenAPIModelName()},
 	}
 }
 
@@ -507,11 +752,73 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 							Format:      "",
 						},
 					},
+					"leftOut": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"group",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "LeftOut are the groups that are not all in effect on the host.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.LeftOut{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.Version{}.OpenAPIModelName(), metav1.MicroTime{}.OpenAPIModelName()},
+			v1alpha1.LeftOut{}.OpenAPIModelName(), v1alpha1.Version{}.OpenAPIModelName(), metav1.MicroTime{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_LeftOut(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "LeftOut is what of a group is not in effect on a host, as it needs more flows than there may be. It stays closed.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group is the name of the GroupState.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"peers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Peers are the groups and prefixes that its rules name, and that stay out.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"group", "peers"},
+			},
+		},
 	}
 }
 
@@ -540,6 +847,42 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Place(ref common.Refere
 					},
 				},
 				Required: []string{"host", "attachment"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_PortRange(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PortRange is a protocol, and one or more of its ports.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"protocol": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Protocol is TCP, UDP or ICMP.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the port, or the first of several. 0: every port.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"endPort": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndPort is the last port. 0: only Port.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"protocol"},
 			},
 		},
 	}
@@ -931,6 +1274,47 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.Refere
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "EgressRule says what may go out.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"to": {
+						SchemaProps: spec.SchemaProps{
+							Description: "To is who may be sent to.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.Peer{}.OpenAPIModelName()),
+						},
+					},
+					"ports": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports are the protocols and ports. Without any, all of them are meant.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.PortRange{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"to"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.Peer{}.OpenAPIModelName(), ovnv1alpha1.PortRange{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1117,6 +1501,47 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressStatus(ref common.Re
 		},
 		Dependencies: []string{
 			ovnv1alpha1.AddressUser{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IngressRule(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "IngressRule says what may come in.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"from": {
+						SchemaProps: spec.SchemaProps{
+							Description: "From is who may send.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.Peer{}.OpenAPIModelName()),
+						},
+					},
+					"ports": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports are the protocols and ports. Without any, all of them are meant.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.PortRange{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"from"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.Peer{}.OpenAPIModelName(), ovnv1alpha1.PortRange{}.OpenAPIModelName()},
 	}
 }
 
@@ -1316,6 +1741,25 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceSpec(ref comm
 							},
 						},
 					},
+					"securityGroups": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "SecurityGroups are the names of SecurityGroups of the VPC. What any of them allows is allowed. Without one, everything from the VPC comes in, and nothing from outside. They can be changed while a VM runs.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"ephemeral": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Ephemeral: the interface goes with the VM that uses it. The provider sets it on those that it makes for a Machine that names a Subnet. Set it to false to keep such an interface, with its addresses. It cannot be set to true later.",
@@ -1397,6 +1841,261 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceStatus(ref co
 		},
 		Dependencies: []string{
 			ovnv1alpha1.InterfaceUser{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_Peer(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Peer is the other side of a rule: a group or a prefix, and not both.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"group": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Group names a SecurityGroup of the same VPC. It stands for all addresses of the interfaces that name it.",
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"prefix": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Prefix is a range of IPv4 or IPv6 addresses, such as 10.0.0.0/8, or 192.0.2.7/32 for one. For a whole subnet it costs the hosts much less than a group.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.LocalReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_PortRange(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PortRange is a protocol, and one or more of its ports.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"protocol": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Protocol is TCP, UDP or ICMP.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the port at the side that is connected to, or the first of several. Without it every port is meant. ICMP has none.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"endPort": {
+						SchemaProps: spec.SchemaProps{
+							Description: "EndPort is the last port. Without it only port is meant.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"protocol"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroup(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SecurityGroup says what the interfaces that name it may get and send. An interface with several groups may do what any of them allows. One that names no group gets everything from its VPC and nothing from outside, and sends what it wants. One that names a group that is not there gets nothing by it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.SecurityGroupSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.SecurityGroupStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.SecurityGroupSpec{}.OpenAPIModelName(), ovnv1alpha1.SecurityGroupStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroupList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SecurityGroupList is a list of SecurityGroups.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.SecurityGroup{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.SecurityGroup{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroupSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SecurityGroupSpec says what the interfaces of a group may get and send. Rules only allow. The answers to what is allowed need no rule.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"vpcRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "VPCRef names the VPC that the group belongs to. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"ingress": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ingress says what may come in. Without rules nothing may.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.IngressRule{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"egress": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Egress says what may go out. Leave it out, and the group says nothing about it: an interface sends what it wants until one of its groups has egress. An empty list allows nothing. DHCP always works.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.EgressRule{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"vpcRef"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.EgressRule{}.OpenAPIModelName(), ovnv1alpha1.IngressRule{}.OpenAPIModelName(), ovnv1alpha1.LocalReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_SecurityGroupStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "SecurityGroupStatus is what the provider says of a SecurityGroup.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions has Ready: every rule can be put into effect. Its reason says which cannot, for example as it names a group that is not there, or one that is too large. What such a rule allows stays closed, and the others are in effect.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/netip"
 	"os"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
@@ -205,4 +207,151 @@ func TestMeasureFlood(t *testing.T) {
 		out.WriteString(step(fmt.Sprintf("same CPU, %d/s", rate), rate, true, 0, 0))
 	}
 	t.Logf("\n%s", out)
+}
+
+// What do security groups cost a host with 5,000 VMs in a VPC, and what does a packet pay for them? It is no test: it
+// takes some minutes, prints two tables, and runs only if it is named.
+func TestMeasureGroups(t *testing.T) {
+	if !strings.Contains(flag.Lookup("test.run").Value.String(), "Measure") {
+		t.Skip("make test-ovn RUN=TestMeasureGroups KEEP=1")
+	}
+	const members, groups, seconds = 5000, 20, 5
+	defer func(d time.Duration) { patience = d }(patience)
+	patience = 3 * time.Minute
+	w := newWorld(t)
+	from, to := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "two", "a2", 12, "h2")
+	from.place()
+	to.place()
+	out := &strings.Builder{}
+
+	var l net.Listener
+	to.inside(func() (err error) { l, err = net.Listen("tcp", ":80"); return err })
+	t.Cleanup(func() { _ = l.Close() })
+	var arrived atomic.Int64
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				b := make([]byte, 1<<20)
+				for {
+					n, err := c.Read(b)
+					arrived.Add(int64(n))
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	dial := func(at netip.Addr) net.Conn {
+		var c net.Conn
+		from.inside(func() (err error) {
+			c, err = net.DialTimeout("tcp", netip.AddrPortFrom(at, 80).String(), 5*time.Second)
+			return err
+		})
+		return c
+	}
+	fmt.Fprintf(out, "%d CPUs. Between VMs of two hosts:\n%-22s %14s %14s %18s\n", runtime.NumCPU(), "", "Gbit/s, IPv4", "Gbit/s, IPv6", "new connection, ms")
+	packets := func(name string) {
+		w.apply()
+		fmt.Fprintf(out, "%-22s", name)
+		for _, at := range []netip.Addr{to.v4, to.v6} {
+			c := dial(at)
+			arrived.Store(0)
+			_ = c.SetDeadline(time.Now().Add(seconds * time.Second))
+			for b := make([]byte, 1<<20); ; {
+				if _, err := c.Write(b); err != nil {
+					break
+				}
+			}
+			fmt.Fprintf(out, " %14.1f", float64(arrived.Load())*8/seconds/1e9)
+			_ = c.Close()
+		}
+		var took []time.Duration
+		for range 1000 {
+			began := time.Now()
+			c := dial(to.v4)
+			took = append(took, time.Since(began))
+			_ = c.(*net.TCPConn).SetLinger(0)
+			_ = c.Close()
+		}
+		slices.Sort(took)
+		fmt.Fprintf(out, " %18.2f\n", took[len(took)/2].Seconds()*1000)
+	}
+	packets("without a group")
+	w.group("a", "web", v1alpha1.GroupStateSpec{})
+	w.group("a", "db", v1alpha1.GroupStateSpec{Ingress: rule("web", "", on80("TCP"))})
+	from.joins("web")
+	to.joins("db")
+	packets("with a group")
+
+	// From here on only h1 hears of it. It has 20 VMs more, one in each group.
+	fmt.Fprintf(out, "\nOne host with %d VMs, in a VPC with %d:\n", groups+1, members)
+	median := func(what string, f func(i int)) {
+		var took []time.Duration
+		for i := range 10 {
+			f(i)
+			began := time.Now()
+			w.apply("h1")
+			took = append(took, time.Since(began))
+		}
+		slices.Sort(took)
+		fmt.Fprintf(out, "%-42s median %6d ms, longest %6d ms\n", what, took[5].Milliseconds(), took[9].Milliseconds())
+	}
+	once := func(what string) {
+		began := time.Now()
+		w.apply("h1")
+		took := time.Since(began)
+		_, flows, _ := strings.Cut(on(t, "h1", "ovs-ofctl", "-O", "OpenFlow15", "dump-aggregate", "br-int"), "flow_count=")
+		fmt.Fprintf(out, "%-42s %6d ms, then %s flows, %d MB for OVN and Open vSwitch\n", what, took.Milliseconds(), strings.TrimSpace(flows), memoryOf(t, "h1"))
+	}
+	name := func(i int) string { return fmt.Sprintf("g%d", i%groups) }
+	here := map[int]*vm{}
+	for i := range groups {
+		here[i] = w.boot("a", []string{"one", "two"}[i%2], fmt.Sprintf("h%d", i), int32(100+i), "h1")
+		here[i].place()
+	}
+	for i := range members - groups {
+		w.vpcs["a"].Endpoints[fmt.Sprintf("m-%d", i)] = v1alpha1.EndpointSpec{
+			VPC: "a", Subnet: "a-two", Number: int32(1000 + i), Place: &v1alpha1.Place{Host: "h2", Attachment: fmt.Sprintf("m-%d", i)},
+			Addresses: []string{fmt.Sprintf("10.9.%d.%d", i/250, i%250+1), fmt.Sprintf("fd00:0:0:9::%x", i+1)},
+		}
+	}
+	once("the others come, without groups")
+	for i := range groups {
+		w.group("a", name(i), v1alpha1.GroupStateSpec{Ingress: rule(name(i+1), "", on80("TCP"))})
+		here[i].joins(name(i))
+	}
+	for i := range members - groups {
+		(&vm{w: w, vpc: "a", name: fmt.Sprintf("m-%d", i)}).joins(name(i))
+	}
+	once(fmt.Sprintf("%d groups, each lets in one other", groups))
+	median("nothing changes", func(int) {})
+	median("a member elsewhere leaves or joins", func(i int) {
+		(&vm{w: w, vpc: "a", name: "m-0"}).joins([][]string{{}, {name(0)}}[i%2]...)
+	})
+	median("a rule gets another port", func(i int) {
+		w.group("a", name(0), v1alpha1.GroupStateSpec{Ingress: rule(name(1), "", v1alpha1.PortRange{Protocol: "TCP", Port: int32(81 + i)})})
+	})
+	median("a VM here leaves its group or joins it", func(i int) { here[1].joins([][]string{{}, {name(1)}}[i%2]...) })
+	t.Logf("\n%s", out)
+}
+
+// memoryOf is what the programs of a host's OVN and Open vSwitch have in memory, in MB.
+func memoryOf(t *testing.T, h string) (mb int) {
+	t.Helper()
+	for _, p := range []string{"ovsdb-nb", "ovsdb-sb", "ovn-northd", "ovn-controller", "ovs-vswitchd"} {
+		b, err := os.ReadFile("/proc/" + strings.TrimSpace(output("systemctl", "show", "-P", "MainPID", h+"-"+p)) + "/status")
+		must(t, err)
+		_, kb, _ := strings.Cut(string(b), "VmRSS:")
+		var n int
+		_, err = fmt.Sscan(kb, &n)
+		must(t, err)
+		mb += n / 1024
+	}
+	return mb
 }

@@ -14,6 +14,11 @@ func (in AddressUser) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in EgressRule) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.EgressRule"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IPAddress) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.IPAddress"
 }
@@ -31,6 +36,11 @@ func (in IPAddressSpec) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IPAddressStatus) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.IPAddressStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in IngressRule) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.IngressRule"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
@@ -61,6 +71,36 @@ func (in NetworkInterfaceSpec) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkInterfaceStatus) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.NetworkInterfaceStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in Peer) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.Peer"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in PortRange) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.PortRange"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in SecurityGroup) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.SecurityGroup"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in SecurityGroupList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.SecurityGroupList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in SecurityGroupSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.SecurityGroupSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in SecurityGroupStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.SecurityGroupStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

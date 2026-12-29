@@ -11,6 +11,9 @@ The commands have the names of [the installation](install.md): the release `ovn`
 
 Upgrade central's part first, then each cell. Running VMs keep their network.
 
+An agent from before the security groups refuses a VM with groups. But it does not see a group that you give to a VM that runs there already. So make the
+first `SecurityGroup` only once all cells are upgraded.
+
 ```sh
 helm --kube-context central upgrade ovn deploy/helm/ectobase-provider-ovn -n ectobase-ovn-system -f ovn-central.yaml --wait
 helm --kube-context cell-a  upgrade ovn deploy/helm/ectobase-provider-ovn -n ectobase-system -f ovn-cell-a.yaml --wait
@@ -18,7 +21,7 @@ helm --kube-context cell-a  upgrade ovn deploy/helm/ectobase-provider-ovn -n ect
 
 | What restarts | How | Meanwhile |
 |---|---|---|
-| Open vSwitch | one host after the other | known connections go on, but for some milliseconds. New ones wait until OVN's flows are back, for 10 seconds at most |
+| Open vSwitch | one host after the other | known connections go on, but for up to a quarter of a second in which a VM with a [limit](how-it-works/limits.md#bandwidth) can hardly send. New ones wait until OVN's flows are back, for 10 seconds at most |
 | OVN and the agent | **on all hosts of the cell at once** | traffic goes on. The hosts take no new VM until they are ready again |
 
 An update to another version of OVN or Open vSwitch was not tried yet.
@@ -88,6 +91,9 @@ meanwhile.
       jq -r '.items[] | select(.metadata.annotations["ovn.ectobase.dev/made-again"] or any(.status.conditions[]?; .type == "NameTaken" or .type == "OffNetwork"))
         | "\(.kind) \(.metadata.namespace)/\(.metadata.name) \([.status.conditions[]? | select(.type != "Ready") | .message] | join(" "))"'
     ```
+
+    A `SecurityGroup` is not made again, and one of the backup has the rules of then. Until you make it again it allows nothing, and the `NetworkInterface`
+    that names it says `GroupNotFound` in `Ready`. Look at the rules that you changed since the backup.
 
     An object that was made again has lost its labels, and stays until you delete it. A VM with `OffNetwork` runs without its network: start it anew.
 

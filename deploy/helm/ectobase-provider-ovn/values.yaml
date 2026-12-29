@@ -143,8 +143,15 @@ node:
     # host from a flood of new flows, but may slow down a busy VM (docs/how-it-works/limits.md).
     vm-bandwidth-max: 10000
     vm-bandwidth-per-vcpu: 1000
+    # How many connections each interface may have at once, in the same way. The host's table has at least 1,000,000
+    # places for all of them: the agent sees to that. With more for one VM, each new one takes the host longer.
+    vm-connections-max: 32000
+    vm-connections-per-vcpu: 8000
     vm-packets-max: 0
     vm-packets-per-vcpu: 0
+    # How many flows the security groups of one VPC may take on a host. What does not fit stays closed, and
+    # the SecurityGroup says so. 0: no limit.
+    vpc-group-flows: 200000
   extraArgs: []
   resources:
     requests: {cpu: 50m, memory: 64Mi}

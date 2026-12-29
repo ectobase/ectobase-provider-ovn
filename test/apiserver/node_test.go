@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
@@ -32,6 +33,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
@@ -45,17 +47,19 @@ type fakeOVN struct {
 	last   *ovnlocal.State // that is in effect
 	opened map[string]bool // attachments whose port was open, ever
 	closed []string
-	over   map[string]bool // attachments that no later state may name
-	named  []string        // those of them that one did
-	taps   map[string]bool // whether a VM has it open
+	helps  map[string][]ovnlocal.Help // each once, one after the other
+	over   map[string]bool            // attachments that no later state may name
+	named  []string                   // those of them that one did
+	taps   map[string]bool            // whether a VM has it open
 	wrong  ovnlocal.Mistakes
 	free   string // the limits that are missing
+	table  error  // of connections
 	fails  error
 	hangs  chan struct{} // Apply waits for it
 }
 
 func newFakeOVN() *fakeOVN {
-	return &fakeOVN{opened: map[string]bool{}, over: map[string]bool{}, taps: map[string]bool{}}
+	return &fakeOVN{opened: map[string]bool{}, over: map[string]bool{}, taps: map[string]bool{}, helps: map[string][]ovnlocal.Help{}}
 }
 
 func (f *fakeOVN) set(fails error, hangs chan struct{}) {
@@ -81,6 +85,11 @@ func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mist
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.last = &want
+	for id, h := range want.Moved {
+		if hs := f.helps[id]; len(hs) == 0 || hs[len(hs)-1] != h {
+			f.helps[id] = append(hs, h)
+		}
+	}
 	for _, id := range want.Over {
 		f.over[id] = true
 	}
@@ -184,6 +193,7 @@ func newAgent(t *testing.T, name string, vpcs ...types.UID) *agent {
 	}
 	a.cfg = node.Config{
 		Host: name, TunnelAddress: "192.0.2.7", StateDir: t.TempDir(), API: api, Taps: a.ovn,
+		Table:   func() error { a.ovn.mu.Lock(); defer a.ovn.mu.Unlock(); return a.ovn.table },
 		Connect: func(context.Context) (node.Local, error) { return a.ovn, nil },
 		Renew:   300 * time.Millisecond, Repair: time.Second, Patience: 2 * time.Second,
 		BootID: func() (string, error) { return a.boot, nil },
@@ -337,11 +347,15 @@ func contextOf(t *testing.T, vpc types.UID, number, port int32) []byte {
 }
 
 func (a *agent) attach(id string, vpc types.UID, number int32) error {
+	return a.attachAs(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, id, vpc, number)
+}
+
+func (a *agent) attachAs(mode corev1alpha1.GrantMode, id string, vpc types.UID, number int32) error {
 	ctx, cancel := context.WithTimeout(a.t.Context(), 20*time.Second)
 	defer cancel()
 	_, err := networkpluginv1alpha1.NewNetworkPluginClient(a.conn).Attach(ctx, &networkpluginv1alpha1.AttachRequest{
 		AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
-		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: contextOf(a.t, vpc, number, 5),
+		Mode: mode, Context: contextOf(a.t, vpc, number, 5),
 		AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 	})
 	return err
@@ -426,6 +440,110 @@ func TestNodeFollows(t *testing.T) {
 	a.says("that it is ready", ready)
 }
 
+// The host follows the groups of its VPCs, and says what of them it leaves out, and when that is over.
+func TestNodeGroups(t *testing.T) {
+	group := func(vpc types.UID, name string) *dataplanev1alpha1.GroupState {
+		return &dataplanev1alpha1.GroupState{
+			ObjectMeta: metav1.ObjectMeta{Name: dataplane.GroupStateName(vpc, name)},
+			Spec:       dataplanev1alpha1.GroupStateSpec{VPC: vpc, Group: name, Ingress: []dataplanev1alpha1.GroupRule{{Group: "web"}}, LimitsEgress: true},
+		}
+	}
+	db := group("nz", "db")
+	create(t, vpcState("nz", 1000800), vpcState("ny", 1000810), db, group("ny", "other"))
+	a := newAgent(t, "a.nz", "nz")
+	has := func(what string, f func(map[string]dataplanev1alpha1.GroupStateSpec) bool) {
+		t.Helper()
+		poll(t, what, func() error {
+			if g := a.ovn.state().VPCs["nz"].Groups; !f(g) {
+				return fmt.Errorf("it has %v", g)
+			}
+			return nil
+		})
+	}
+	has("the group is there, and not that of another VPC", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool {
+		return len(g) == 1 && len(g["db"].Ingress) == 1 && g["db"].LimitsEgress // and no rule: it may send nothing
+	})
+	change(t, db, func(g *dataplanev1alpha1.GroupState) { g.Spec.Ingress = nil })
+	has("the rule is gone", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool {
+		return len(g) == 1 && len(g["db"].Ingress) == 0
+	})
+	a.applies(db.ResourceVersion) // so whoever took a right away can see that it is over
+
+	leaves := func(left ...dataplanev1alpha1.LeftOut) {
+		t.Helper()
+		a.ovn.mu.Lock()
+		a.ovn.wrong = ovnlocal.Mistakes{LeftOut: left}
+		a.ovn.mu.Unlock()
+		a.says("what it leaves out", func(hs dataplanev1alpha1.HostState) bool {
+			return hs.Status.Ready && equality.Semantic.DeepEqual(hs.Status.LeftOut, left)
+		})
+	}
+	leaves(dataplanev1alpha1.LeftOut{Group: db.Name, Peers: []string{"web"}})
+	leaves()
+	if err := env.controller(t).Delete(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	has("the group is gone", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool { return len(g) == 0 })
+}
+
+// A VM that comes with a live move gets help for its open connections: from when its port opens, once, and for
+// a while, whatever restarts. Any other VM gets none.
+func TestNodeHelpsAfterMove(t *testing.T) {
+	create(t, vpcState("nm", 1000900))
+	a := newAgent(t, "a.nm", "nm")
+	a.kill()
+	a.cfg.Help = 4 * time.Second
+	a.start()
+	if err := a.attachAs(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, "nm-2", "nm", 1000900); err != nil {
+		t.Fatal(err)
+	}
+	helps := func() []ovnlocal.Help {
+		a.ovn.mu.Lock()
+		defer a.ovn.mu.Unlock()
+		return slices.Clone(a.ovn.helps["nm-2"])
+	}
+	time.Sleep(1500 * time.Millisecond) // longer than Repair
+	if got := helps(); len(got) > 0 {
+		t.Fatalf("the help began before the port opened: %v", got)
+	}
+	e := placed("i", "nm", "10.0.1.5", "a.nm", "nm-2")
+	create(t, e)
+	is := func(want ...ovnlocal.Help) {
+		t.Helper()
+		poll(t, "the help is as it should be", func() error {
+			if got := helps(); !slices.Equal(got, want) {
+				return fmt.Errorf("it is %v, not %v", got, want)
+			}
+			return nil
+		})
+	}
+	is(ovnlocal.HelpBegins, ovnlocal.HelpGoesOn)
+	a.kill()
+	a.start()
+	is(ovnlocal.HelpBegins, ovnlocal.HelpGoesOn, ovnlocal.HelpOver)
+	a.kill()
+	a.start()
+	a.says("that it is ready", ready)
+	time.Sleep(1500 * time.Millisecond)
+	is(ovnlocal.HelpBegins, ovnlocal.HelpGoesOn, ovnlocal.HelpOver)
+
+	if err := a.attach("nm-3", "nm", 1000900); err != nil {
+		t.Fatal(err)
+	}
+	change(t, e, func(e *dataplanev1alpha1.Endpoint) { e.Spec.Place.Attachment = "nm-3" })
+	poll(t, "the port of a VM that starts here opens", func() error {
+		if !a.ovn.wasOpen("nm-3") {
+			return errors.New("it did not")
+		}
+		return nil
+	})
+	a.ovn.mu.Lock()
+	defer a.ovn.mu.Unlock()
+	if got := a.ovn.helps["nm-3"]; len(got) > 0 {
+		t.Errorf("it gets help: %v", got)
+	}
+}
+
 // An order to close is carried out while OVN hangs, and the host says that it is not ready, and why.
 func TestNodeClosesWhileOVNHangs(t *testing.T) {
 	create(t, vpcState("nh", 1000200), placed("nh-one", "nh", "10.0.1.5", "a.nh", "nh-1"))
@@ -497,10 +615,10 @@ func TestNodeBrokenVPC(t *testing.T) {
 	a.says("nothing more of it", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.Message == "" })
 
 	a.ovn.mu.Lock()
-	a.ovn.free = "a limit is missing"
+	a.ovn.free, a.ovn.table = "a limit is missing", errors.New("no table")
 	a.ovn.mu.Unlock()
 	a.says("which limit is missing, and that it is ready", func(hs dataplanev1alpha1.HostState) bool {
-		return hs.Status.Ready && hs.Status.Message == "a limit is missing"
+		return hs.Status.Ready && hs.Status.Message == "a limit is missing; the table of connections is not as it should be: no table"
 	})
 	if err := a.attach("nw-2", "nw", 1000700); err != nil {
 		t.Errorf("it is right again: %v", err)

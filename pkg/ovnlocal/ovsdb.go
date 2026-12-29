@@ -75,6 +75,20 @@ type (
 		Priority  int    `ovsdb:"priority"`
 		Match     string `ovsdb:"match"`
 		Action    string `ovsdb:"action"`
+		Label     int    `ovsdb:"label"` // the mark of the connections that it lets through, 0: none
+	}
+	portGroup struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Ports       []string          `ovsdb:"ports"`
+		ACLs        []string          `ovsdb:"acls"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	addressSet struct {
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Addresses   []string          `ovsdb:"addresses"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	// qos limits the bandwidth of what it matches: "rate" in kbit/s, and "burst" in kbit.
 	qos struct {
@@ -122,9 +136,10 @@ type (
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	ovsBridge struct {
-		UUID  string   `ovsdb:"_uuid"`
-		Name  string   `ovsdb:"name"`
-		Ports []string `ovsdb:"ports"`
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Ports       []string          `ovsdb:"ports"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	ovsPort struct {
 		UUID        string            `ovsdb:"_uuid"`
@@ -147,7 +162,7 @@ var (
 	northbound = map[string]model.Model{
 		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{},
 		"Logical_Switch": &logicalSwitch{}, "Logical_Switch_Port": &logicalSwitchPort{},
-		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "QoS": &qos{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
+		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "Port_Group": &portGroup{}, "Address_Set": &addressSet{}, "QoS": &qos{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
 	}
 	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}}
 	openVSwitch = map[string]model.Model{
@@ -261,36 +276,39 @@ func (t *changes) create(row model.Model)            { t.add(t.c.Create(row)) }
 func (t *changes) update(row model.Model, to ...any) { t.add(t.c.Where(row).Update(row, to...)) }
 func (t *changes) remove(row model.Model)            { t.add(t.c.Where(row).Delete()) }
 
-// refer adds references to other rows to a column of row, or takes them away. A row that nobody refers
-// to any more goes by itself, in the tables where we use this.
+// refer adds references to other rows, or addresses, to a column of row, or takes them away. A row that
+// nobody refers to any more goes by itself, in the tables where we use this.
 func (t *changes) refer(row model.Model, column any, how ovsdb.Mutator, to []string) {
 	if len(to) > 0 {
 		t.add(t.c.Where(row).Mutate(row, model.Mutation{Field: column, Mutator: how, Value: to}))
 	}
 }
 
-// control gives a command to a program of Open vSwitch, as ovs-appctl does.
-func control(ctx context.Context, dir, program, command string) error {
+// control gives a command to a program of Open vSwitch, as ovs-appctl does, and returns what it says.
+func control(ctx context.Context, dir, program, command string, args ...string) (string, error) {
 	pid, err := os.ReadFile(filepath.Join(dir, program+".pid"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", filepath.Join(dir, fmt.Sprintf("%s.%s.ctl", program, strings.TrimSpace(string(pid)))))
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = conn.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
-	if err := json.NewEncoder(conn).Encode(map[string]any{"id": 0, "method": command, "params": []string{}}); err != nil {
-		return err
+	if err := json.NewEncoder(conn).Encode(map[string]any{"id": 0, "method": command, "params": append([]string{}, args...)}); err != nil {
+		return "", err
 	}
-	var answer struct{ Error any }
+	var answer struct {
+		Result string
+		Error  any
+	}
 	if err := json.NewDecoder(conn).Decode(&answer); err != nil {
-		return fmt.Errorf("%s: %w", command, err)
+		return "", fmt.Errorf("%s: %w", command, err)
 	}
 	if answer.Error != nil {
-		return fmt.Errorf("%s: %v", command, answer.Error)
+		return "", fmt.Errorf("%s: %v", command, answer.Error)
 	}
-	return nil
+	return answer.Result, nil
 }

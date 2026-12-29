@@ -33,6 +33,7 @@ func TestTable(t *testing.T) {
 		{&NetworkInterface{ObjectMeta: meta, Spec: NetworkInterfaceSpec{SubnetRef: LocalReference{Name: "web"}}, Status: NetworkInterfaceStatus{
 			Addresses: []string{"10.0.1.5", "fd00::5"}, UsedBy: &InterfaceUser{Kind: "Machine", Name: "web-1"}, Conditions: full}},
 			"Name Addresses Subnet Used by Ready Reason Age", "web|10.0.1.5,fd00::5|web|Machine/web-1|False|SubnetFull|120m"},
+		{&SecurityGroup{ObjectMeta: meta, Spec: SecurityGroupSpec{VPCRef: LocalReference{Name: "shop"}}, Status: SecurityGroupStatus{Conditions: ready}}, "Name VPC Ready Reason Age", "web|shop|True||120m"},
 	} {
 		table, err := c.obj.ConvertToTable(context.Background(), nil)
 		if err != nil {

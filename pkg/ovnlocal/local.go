@@ -40,6 +40,8 @@ type State struct {
 	Taps map[string]string
 	// Limits are what the VMs behind these taps may send, by attachment. One that is not here has none.
 	Limits map[string]Limit
+	// Moved are the attachments that came with a live move, and whether their open connections get help.
+	Moved map[string]Help
 	// Over are attachments that Close was called for, and that neither this State nor a later one has in
 	// Taps. So Apply need not remember them.
 	Over []string
@@ -52,6 +54,8 @@ type Mistakes struct {
 	VPCs map[types.UID]error
 	// Ports are those that stay closed, as their Endpoint is wrong.
 	Ports error
+	// LeftOut are the rules of groups that stay closed, as they need more than Config.GroupFlows.
+	LeftOut []v1alpha1.LeftOut
 }
 
 // VPC is a VPC with its interfaces.
@@ -59,6 +63,9 @@ type VPC struct {
 	v1alpha1.VPCStateSpec
 	// Endpoints are by name. All of the VPC, wherever they are.
 	Endpoints map[string]v1alpha1.EndpointSpec
+	// Groups are its security groups, by their own name. One that an Endpoint names and that is not here
+	// allows nothing.
+	Groups map[string]v1alpha1.GroupStateSpec
 }
 
 // Config says where the OVN of the host is.
@@ -70,6 +77,8 @@ type Config struct {
 	Northbound, Southbound, OpenVSwitch string
 	// RunDir is where ovs-vswitchd has its pid file and its control socket.
 	RunDir string
+	// GroupFlows is how many flows the groups of one VPC may take. 0: as many as they need.
+	GroupFlows int
 	// Links is for the network namespace of the taps. Nil: that of the process.
 	Links *netlink.Handle
 	Log   logr.Logger
@@ -150,16 +159,17 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	}
 	l.taps.Unlock()
 	open, wrong := openPorts(l.Host, want)
+	var left []v1alpha1.LeftOut
 	err := errors.Join(
 		l.closeOthers(ctx, open),
 		l.applyHosts(ctx, want.Hosts),
-		l.applyVPCs(ctx, want.VPCs, want.Limits, l.broken),
+		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &left),
 		l.open(ctx, open),
 	)
 	if err == nil {
 		l.want = &want
 	}
-	return Mistakes{VPCs: maps.Clone(l.broken), Ports: wrong}, err
+	return Mistakes{VPCs: maps.Clone(l.broken), Ports: wrong, LeftOut: left}, err
 }
 
 // Filled returns once ovn-northd has worked out what ovn-controller needs for the last Apply. If the
@@ -206,7 +216,7 @@ func (l *Local) Settled(ctx context.Context) error {
 	// Open vSwitch goes over the kernel's flows in rounds, and this waits for the end of one. The first may
 	// have begun before all that, and be past a flow that has to go.
 	for range 2 {
-		if err := control(ctx, l.RunDir, "ovs-vswitchd", "revalidator/wait"); err != nil {
+		if _, err := control(ctx, l.RunDir, "ovs-vswitchd", "revalidator/wait"); err != nil {
 			return err
 		}
 	}
@@ -238,7 +248,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, limit, l.broken)
+	vpcs, _, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, l.want.Moved, limit, l.broken)
 	if err != nil {
 		return err
 	}

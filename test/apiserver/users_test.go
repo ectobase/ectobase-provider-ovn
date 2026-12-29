@@ -197,7 +197,7 @@ func TestDiscoveryAndApply(t *testing.T) {
 	for _, r := range l.APIResources {
 		names = append(names, r.Name+":"+r.SingularName)
 	}
-	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:"} {
+	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:", "securitygroups:securitygroup"} {
 		if !strings.Contains(strings.Join(names, " ")+" ", want+" ") {
 			t.Errorf("%s is missing in %v", want, names)
 		}
@@ -248,5 +248,35 @@ func TestLease(t *testing.T) {
 	lease.Spec.LeaseDurationSeconds = ptr.To[int32](0)
 	if err := c.Update(ctx, lease); !apierrors.IsInvalid(err) {
 		t.Errorf("a Lease of no time: %v", err)
+	}
+}
+
+// A group without egress says nothing about sending, and one with an empty list forbids it. The store
+// must not take one for the other.
+func TestEmptyEgress(t *testing.T) {
+	ctx := context.Background()
+	namespace(t, "groups")
+	hc, err := rest.HTTPClientFor(env.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := env.admin.Host + users + "/namespaces/groups/securitygroups/db?fieldManager=a&fieldValidation=Strict"
+	const group = "apiVersion: ovn.ectobase.dev/v1alpha1\nkind: SecurityGroup\nmetadata: {name: db}\nspec:\n  vpcRef: {name: main}\n"
+	last := int64(0)
+	for _, c := range []struct {
+		egress string
+		want   *[]v1alpha1.EgressRule
+	}{{"", nil}, {"  egress: []\n", &[]v1alpha1.EgressRule{}}, {"", nil}} {
+		if code, body := (caller{hc}).do("PATCH", url, group+c.egress, map[string]string{"Content-Type": "application/apply-patch+yaml"}); code != 200 && code != 201 {
+			t.Fatalf("%d %s", code, body)
+		}
+		g := &v1alpha1.SecurityGroup{}
+		if err := clientOf(t, env.admin).Get(ctx, client.ObjectKey{Namespace: "groups", Name: "db"}, g); err != nil {
+			t.Fatal(err)
+		}
+		if (g.Spec.Egress == nil) != (c.want == nil) || g.Generation <= last {
+			t.Errorf("with %q: egress %v, generation %d after %d", c.egress, g.Spec.Egress, g.Generation, last)
+		}
+		last = g.Generation
 	}
 }

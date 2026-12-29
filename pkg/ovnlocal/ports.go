@@ -10,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,15 +27,17 @@ type port struct {
 	limit                     Limit
 }
 
-// Limit is what the VM behind a port may send, bits and packets counted apart. 0 is no limit. What is over it is
+// Limit is what the VM behind a port may send, bits and packets counted apart, and how many connections it may have
+// at once, those to it among them. 0 is no limit. What it sends over it is
 // dropped: packets at the tap, before Open vSwitch sees them, and bits by a rule of OVN. The port itself takes
 // only one of the two. With both, Linux refuses, and Open vSwitch (4.0.1) sets none.
 type Limit struct {
-	Mbits    int // a second
-	Kpackets int // 1000 packets, a second
+	Mbits       int // a second
+	Kpackets    int // 1000 packets, a second
+	Connections int
 }
 
-// MaxLimit is the most for both. Above, the rate in kbit/s does not fit into the 32 bits of a meter.
+// MaxLimit is the most for each. Above, the rate in kbit/s does not fit into the 32 bits of a meter.
 const MaxLimit = math.MaxUint32 / 1000
 
 // Both bursts are 80 percent of a second, as Open vSwitch recommends: TCP does not get near the rate with less.
@@ -345,12 +348,12 @@ func (l *Local) unlimited(ctx context.Context) (string, error) {
 	open = slices.DeleteFunc(open, func(p port) bool { return l.closed[p.attachment] })
 	l.taps.Unlock()
 	var free []string
-	rules := 0
+	rules, connections := 0, map[string]int{}
 	for _, p := range open {
 		if p.limit.Mbits > 0 {
 			rules++
 		}
-		if p.limit.Kpackets == 0 {
+		if p.limit.Kpackets == 0 && p.limit.Connections == 0 {
 			continue
 		}
 		link, err := l.Links.LinkByName(p.tap)
@@ -359,6 +362,12 @@ func (l *Local) unlimited(ctx context.Context) (string, error) {
 		}
 		if err != nil {
 			return "", err
+		}
+		if p.limit.Connections > 0 {
+			connections[p.endpoint] = p.limit.Connections
+		}
+		if p.limit.Kpackets == 0 {
+			continue
 		}
 		filters, err := l.Links.FilterList(link, netlink.HANDLE_INGRESS)
 		if err != nil {
@@ -385,5 +394,48 @@ func (l *Local) unlimited(ctx context.Context) (string, error) {
 			all = append(all, fmt.Sprintf("%d VM interfaces should have a limit for their bandwidth, and Open vSwitch has %d", rules, n))
 		}
 	}
+	if len(connections) > 0 {
+		br, err := l.bridge(ctx)
+		if err != nil {
+			return "", err
+		}
+		if s := unlimitedConnections(ctx, l.RunDir, connections, br.ExternalIDs); s != "" {
+			all = append(all, s)
+		}
+	}
 	return strings.Join(all, "; "), nil
+}
+
+// unlimitedConnections says which ports have not the limit in the kernel that they should have. OVN gives each port
+// a zone in the kernel's table, and notes it at the bridge. If the kernel cannot say it, the VMs go on all the same.
+func unlimitedConnections(ctx context.Context, dir string, want map[string]int, bridge map[string]string) string {
+	var free, asked []string
+	limits := map[string]string{} // by zone
+	for port := range want {
+		if zone := bridge["ct-zone-"+port]; zone != "" {
+			asked = append(asked, zone)
+		}
+	}
+	// The kernel's answer has room for some 300.
+	for some := range slices.Chunk(asked, 100) {
+		said, err := control(ctx, dir, "ovs-vswitchd", "dpctl/ct-get-limits", "system@ovs-system", "zone="+strings.Join(some, ","))
+		if err != nil {
+			return "nobody knows whether the VMs have a limit for their connections: " + strings.TrimSpace(err.Error())
+		}
+		for line := range strings.Lines(said) { // zone=1,limit=20,count=3
+			if zone, rest, ok := strings.Cut(strings.TrimSpace(line), ",limit="); ok {
+				limits[strings.TrimPrefix(zone, "zone=")], _, _ = strings.Cut(rest, ",")
+			}
+		}
+	}
+	for port, n := range want {
+		if limits[bridge["ct-zone-"+port]] != strconv.Itoa(n) {
+			free = append(free, port)
+		}
+	}
+	if len(free) == 0 {
+		return ""
+	}
+	slices.Sort(free)
+	return fmt.Sprintf("Linux has not the limit for the connections of %d VM interfaces, such as %s", len(free), free[0])
 }

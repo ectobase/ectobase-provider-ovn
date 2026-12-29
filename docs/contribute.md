@@ -56,7 +56,7 @@ etcd, has to be in the packages of `nix/lab/default.nix` as well.
 
 `make test-ovn` runs the Go tests of `test/ovn` in a new VM, in a minute or two, and throws it away. It also checks that they fail when the
 OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. `RUN=TestMeasureFlood`
-measures how many new flows a host manages, which no other run does, and `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
+measures how many new flows a host manages, and `RUN=TestMeasureGroups` what security groups cost. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
 ## The images and the chart { #chart }
@@ -72,11 +72,12 @@ the host is ready, restarts Open vSwitch and the agent, and goes through the ste
 
 `make test-hosts` has all of ectobase in a small Kubernetes over two VMs, and each of them is a host with a kernel of its own. Core, this
 provider, Cloud Hypervisor and the local ephemeral disks come from their charts, and the VMs of customers are real, so the machine needs
-nested virtualization. It takes 18 minutes and 9 GB of memory. CI does not run it.
+nested virtualization. It takes about 21 minutes and 9 GB of memory. CI does not run it.
 
 | Part | What it shows |
 |---|---|
 | `moves` | two VMs in two Subnets of a VPC reach each other over IPv4 and IPv6, before and after one of them moves to the other host and back. A customer with the same addresses reaches neither |
+| `groups` | a security group closes a VM to all but the members of another group, over IPv4 and IPv6. It does so while both run, and after a move |
 | `restarts` | Open vSwitch, and then OVN with the agent on each host, start again. Pings go on, with at most two seconds lost, and a TCP connection stays open |
 | `closed` | a host is lost for core, but its agent runs. The VM starts again on the other host, and the old one, which still runs, is off the network |
 | `dropped` | the same without the agent and OVN on the lost host: the other hosts drop what the old VM sends |

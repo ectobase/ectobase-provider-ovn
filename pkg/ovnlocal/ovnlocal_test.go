@@ -136,7 +136,7 @@ func TestLimit(t *testing.T) {
 			t.Errorf("%+v: %v, not %v", limit, i.limits(), want)
 		}
 	}
-	limits := map[string]Limit{"a": {Mbits: 5}, "b": {Kpackets: 5}, "c": {Mbits: 5}, "d": {Mbits: 10_000}}
+	limits := map[string]Limit{"a": {Mbits: 5}, "b": {Kpackets: 5}, "c": {Mbits: 5, Connections: 7}, "d": {Mbits: 10_000, Connections: 32_000}}
 	e := func(host, attachment string) v1alpha1.EndpointSpec {
 		return v1alpha1.EndpointSpec{Subnet: "web", Place: at(host, attachment)}
 	}
@@ -153,5 +153,10 @@ func TestLimit(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{`inport == "five"map[burst:4000 rate:5000]`, `inport == "large"map[burst:4294967 rate:10000000]`}; !slices.Equal(got, want) {
 		t.Errorf("the rules of OVN are %q, not %q", got, want)
+	}
+	for name, want := range map[string]string{"large": "32000", "five": "", "elsewhere": ""} {
+		if got := rows.switches["web"].ports[name].Options["ct-zone-limit"]; got != want {
+			t.Errorf("%s may have %q connections, not %q", name, got, want)
+		}
 	}
 }

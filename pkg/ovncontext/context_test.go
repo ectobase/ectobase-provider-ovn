@@ -15,13 +15,14 @@ var good = Context{
 	Subnet:    Subnet{Numbered: Numbered{UID: "s", Number: 1000001, Name: "web"}, IPv4: "10.0.1.0/24", IPv6: "fd00::/64"},
 	Interface: Numbered{UID: "i", Number: 2, Name: "web-1"},
 	Addresses: []Address{{Name: "web-1-v4", Address: "10.0.1.5"}, {Name: "web-1-v6", Address: "fd00::5"}},
+	Groups:    []string{"web", "ping"},
 }
 
 // The bytes are part of the contract: core compares them, for as long as a VM runs.
 func TestContextRoundTrip(t *testing.T) {
 	const want = `{"namespace":"shop","vpc":{"uid":"v","number":1000000,"name":"main"},` +
 		`"subnet":{"uid":"s","number":1000001,"name":"web","ipv4":"10.0.1.0/24","ipv6":"fd00::/64"},"interface":{"uid":"i","number":2,"name":"web-1"},` +
-		`"addresses":[{"name":"web-1-v4","address":"10.0.1.5"},{"name":"web-1-v6","address":"fd00::5"}]}`
+		`"addresses":[{"name":"web-1-v4","address":"10.0.1.5"},{"name":"web-1-v6","address":"fd00::5"}],"groups":["web","ping"]}`
 	b, err := good.Encode()
 	if err != nil || string(b) != want {
 		t.Fatalf("Encode = %s, %v, want %s", b, err, want)
@@ -50,6 +51,7 @@ func TestContextRefuses(t *testing.T) {
 		{`"name":"web-1-v4"`, `"name":""`, "addresses[0].name"},
 		{`"address":"10.0.1.5"`, `"address":"10.0.1.05"`, "addresses"},
 		{`"address":"10.0.1.5"`, `"address":"10.0.2.5"`, "addresses[0]"},
+		{`"web","ping"`, `"web.x"`, "groups[0]"},
 		{`"addresses":[`, `"mtu":1500,"addresses":[`, "mtu"},
 	} {
 		in := strings.Replace(string(b), c.old, c.now, 1)

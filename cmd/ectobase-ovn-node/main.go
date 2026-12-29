@@ -73,6 +73,9 @@ func parse(args []string) (*options, error) {
 	fs.IntVar(&o.limits.MbitsMax, "vm-bandwidth-max", d.MbitsMax, "The most that a VM may send through each interface, however many vCPUs it has, in Mbit/s.")
 	fs.IntVar(&o.limits.KpacketsPerVCPU, "vm-packets-per-vcpu", d.KpacketsPerVCPU, "The same as --vm-bandwidth-per-vcpu for packets, in 1000 packets a second. Both limits hold. 0: no limit.")
 	fs.IntVar(&o.limits.KpacketsMax, "vm-packets-max", d.KpacketsMax, "The most packets, however many vCPUs it has, in 1000 packets a second.")
+	fs.IntVar(&o.limits.ConnectionsPerVCPU, "vm-connections-per-vcpu", d.ConnectionsPerVCPU, "How many connections each interface of a VM may have at once for each of its vCPUs, those to it among them. At the limit new ones fail, and open ones go on. 0: no limit, and one VM can fill the host's table for all others.")
+	fs.IntVar(&o.limits.ConnectionsMax, "vm-connections-max", d.ConnectionsMax, "The most connections, however many vCPUs it has. With more, each new one takes the host longer.")
+	fs.IntVar(&o.ovn.GroupFlows, "vpc-group-flows", 200_000, "The most flows that the security groups of one VPC may take on this host, so that no customer fills it for all others. The agent counts two for each address of a group that a rule names, for each subnet with a VM of the group with the rule. What does not fit stays closed, the largest first, and the SecurityGroup says so. 0: no limit.")
 	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -92,7 +95,10 @@ func parse(args []string) (*options, error) {
 		return nil, errors.New("--renew-interval and --ovn-timeout have to be above 0")
 	}
 	if err := o.limits.Check(); err != nil {
-		return nil, fmt.Errorf("--vm-bandwidth-* or --vm-packets-*: %w", err)
+		return nil, fmt.Errorf("--vm-bandwidth-*, --vm-packets-* or --vm-connections-*: %w", err)
+	}
+	if o.ovn.GroupFlows < 0 {
+		return nil, errors.New("--vpc-group-flows is below 0")
 	}
 	return o, nil
 }
@@ -131,6 +137,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 	n, err := node.New(node.Config{
 		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
 		Connect:  func(ctx context.Context) (node.Local, error) { return ovnlocal.New(ctx, o.ovn) },
+		Table:    func() error { return node.ConnectionTable(o.sysctl) },
 		Filled:   o.filled,
 		Renew:    o.renew,
 		Patience: o.patience,

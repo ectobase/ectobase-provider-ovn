@@ -13,7 +13,7 @@ def part(name):
 
 start_all()
 part("up")
-for name in os.environ.get("ECTOBASE_VMTEST_RUN", "").split() or ["moves", "restarts", "closed", "dropped", "power"]:
+for name in os.environ.get("ECTOBASE_VMTEST_RUN", "").split() or ["moves", "groups", "restarts", "closed", "dropped", "power"]:
     if name != "power":
         part(name)
         continue

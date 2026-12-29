@@ -77,6 +77,40 @@ off. Give all hosts the same values, or a VM gets another limit when it moves.
 If a limit does not come into effect, for example as the kernel has no meters, the VM runs without it, and the message in the
 host's `HostState` says so.
 
+## Security groups { #groups }
+
+**What large groups cost:** for each rule that names a group, two flows for each address of a member, for each subnet that has a VM on the host. Measured with
+5,000 VMs in 10 subnets, IPv4 and IPv6:
+
+| On one host | Flows | Memory for all of OVN |
+|---|---|---|
+| no groups, 200 VMs here | 65,000 | 1.1 GB |
+| 20 groups of 250, each lets in one other, 200 VMs here | 270,000 | 1.5 GB |
+| one group with all 5,000, one rule for it, 10 VMs here in 10 subnets | 254,000 | 1.6 GB |
+
+**A VPC may have 200,000 such flows on a host** (`--vpc-group-flows`), as all VPCs share its OVN. What does not fit, the largest groups first, stays
+closed, and `Ready` of the `SecurityGroup` says so. A prefix costs next to nothing.
+
+**A right that is taken away** ends open TCP connections at once. For UDP, a connection in which only the other side of the one that opened it still sends goes on
+until the one that opened it sends again. After a live move there is [more](#help).
+
+## How many connections a VM may have { #connections }
+
+The kernel remembers each open connection of a VM, TCP, UDP and others, in one table for all VMs of a host.
+
+**Each interface of a VM may have 8,000 connections at once for each vCPU, and at most 32,000,** those to the VM among them. At the limit,
+new ones fail, and open ones go on. `--vm-connections-per-vcpu` and `--vm-connections-max` of `ectobase-ovn-node` change it, and 0 for each vCPU turns it off: then one VM can
+fill the table, and no VM of the host gets a new connection. The agent changes two settings of the host, and puts them back if somebody changes them:
+
+- **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it.
+- **A closed TCP connection keeps its place for 30 seconds** (`nf_conntrack_tcp_timeout_time_wait`), and not for 2 minutes. So 32,000 places are about 1,000
+  short connections a second. A shorter time stays.
+
+If that fails, or a limit does not come into effect in the kernel, the VMs go on without it, and the message in the host's `HostState` says so.
+
+**Why not more for each VM?** With a limit, the kernel walks through the VM's connections for each new one. In our measurement a new one took 0.15 ms with 16,000
+open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.02 ms, whatever the number.
+
 ## Inside a subnet { #subnet }
 
 **VMs in one subnet trust each other's IPv6 router and neighbour messages.** A VM can say that it is the router, or that another VM's
@@ -94,10 +128,37 @@ Most open connections go on, but not all:
 | Connection | After a live move |
 |---|---|
 | one through a load balancer inside the VPC | goes on, if all hosts choose the target in the same way. That is planned, and makes a new connection a little slower |
-| one that the VM opened, and in which only the other side sends, such as a download | hangs, unless the port also takes packets from the middle of a TCP connection for some minutes. That is planned. For UDP there is no such way |
+| one that the VM opened, and in which only the other side sends, such as a download | goes on with TCP, by [the help](#help). With UDP it hangs until the VM sends again |
 | one through private service connect | ends. A new one works at once |
 | one through NAT or a public address | should go on, as a gateway host translates it, and that does not move. Not tried |
 | any other that a rule allows | goes on |
+
+### The help for open TCP connections { #help }
+
+The new host does not know the open connections of the VM. So for 5 minutes its rules also let the answers of TCP connections through:
+packets that begin no connection, and go to a port of a client, from 32768 on. What goes on by that goes on after the 5 minutes too.
+
+The help does not give a right back that you took away before the move: a service on a port below 32768 stays closed for who lost the right to it. For a
+VM with `egress` rules, only the answers get in that these rules allow now.
+
+**If something is taken away from the VM, the help ends at once:** a rule that goes or changes, a group that the VM leaves, or a VM that leaves a
+group which a rule names. What goes on by the help already stays. A connection that was silent until then may hang.
+
+What stays open:
+
+- **A service of the VM on a port from 32768 on.** If you took away the right to it before the move, an open connection may go on again. It cannot
+  if the VM has `egress` rules that do not let it send to that client. To end it for sure, end it in the VM.
+- **A connection that went on by the help, or in which only the VM sent after the move, does not end when its rule goes later.** To the new
+  host, the other side opened it, or the VM.
+- **During the 5 minutes, others can find out that the VM is there,** by a packet to a high port. With `egress` rules, only those can that the
+  VM may send to.
+
+What may hang:
+
+- a client that uses a port below 32768
+- **a connection to a VM with groups that is silent for the 5 minutes, and in which the VM is the first to send again.** It goes on once the other
+  side sends. TCP keepalives help, on either side, if they come more often than every 5 minutes. The default of Linux is 2 hours
+- one whose rule finds no more room: the help counts for the flows of a VPC (`--vpc-group-flows`), and comes after all rules.
 
 A host that learns of the move later has a longer gap for what it sends to the VM.
 

@@ -29,7 +29,7 @@ import (
 )
 
 // follower keeps copies of what the provider tells this host: its HostState, the History, all
-// TunnelHosts, and for each VPC of the HostState its VPCState and its Endpoints.
+// TunnelHosts, and for each VPC of the HostState its VPCState, its Endpoints and its GroupStates.
 type follower struct {
 	host string
 	api  client.WithWatch
@@ -42,13 +42,13 @@ type follower struct {
 	history    string // that the feeds below were started in
 	histories  *feed
 	own, hosts *feed
-	vpcs       map[types.UID][2]*feed // VPCState and Endpoints
+	vpcs       map[types.UID][3]*feed // VPCState, Endpoints and GroupStates
 }
 
 // Mapper knows the kinds that a host reads, so that the agent starts without asking the API server.
 func Mapper() meta.RESTMapper {
 	m := meta.NewDefaultRESTMapper(nil)
-	for _, k := range []string{"HostState", "TunnelHost", "VPCState", "Endpoint"} {
+	for _, k := range []string{"HostState", "TunnelHost", "VPCState", "Endpoint", "GroupState"} {
 		m.Add(v1alpha1.SchemeGroupVersion.WithKind(k), meta.RESTScopeRoot)
 	}
 	m.Add(recordv1alpha1.SchemeGroupVersion.WithKind("History"), meta.RESTScopeRoot)
@@ -136,7 +136,7 @@ func (f *follower) run(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.histories = f.feed(ctx, "the History", &recordv1alpha1.History{}, &recordv1alpha1.HistoryList{}, named(recordv1alpha1.HistoryName), f.orders)
-	f.vpcs = map[types.UID][2]*feed{}
+	f.vpcs = map[types.UID][3]*feed{}
 }
 
 // historyID is the present life of the store, or "".
@@ -161,7 +161,7 @@ func (f *follower) feedsLocked() []*feed {
 		all = append(all, f.own, f.hosts)
 	}
 	for _, v := range f.vpcs {
-		all = append(all, v[0], v[1])
+		all = append(all, v[:]...)
 	}
 	return all
 }
@@ -186,7 +186,7 @@ func (f *follower) tend(ctx context.Context) {
 		for _, old := range f.feedsLocked() {
 			old.stop()
 		}
-		f.history, f.vpcs = id, map[types.UID][2]*feed{}
+		f.history, f.vpcs = id, map[types.UID][3]*feed{}
 		f.own = f.feed(ctx, "the HostState", &v1alpha1.HostState{}, &v1alpha1.HostStateList{}, named(f.host), f.orders)
 		f.hosts = f.feed(ctx, "the TunnelHosts", &v1alpha1.TunnelHost{}, &v1alpha1.TunnelHostList{}, fields.Everything(), none)
 	}
@@ -196,16 +196,19 @@ func (f *follower) tend(ctx context.Context) {
 	}
 	for uid, feeds := range f.vpcs {
 		if !slices.Contains(want, uid) {
-			feeds[0].stop()
-			feeds[1].stop()
+			for _, d := range feeds {
+				d.stop()
+			}
 			delete(f.vpcs, uid)
 		}
 	}
 	for _, uid := range want {
 		if _, there := f.vpcs[uid]; !there {
-			f.vpcs[uid] = [2]*feed{
+			of := fields.OneTermEqualSelector("spec.vpc", string(uid))
+			f.vpcs[uid] = [3]*feed{
 				f.feed(ctx, "the VPCState "+string(uid), &v1alpha1.VPCState{}, &v1alpha1.VPCStateList{}, named(string(uid)), none),
-				f.feed(ctx, "the Endpoints of VPC "+string(uid), &v1alpha1.Endpoint{}, &v1alpha1.EndpointList{}, fields.OneTermEqualSelector("spec.vpc", string(uid)), none),
+				f.feed(ctx, "the Endpoints of VPC "+string(uid), &v1alpha1.Endpoint{}, &v1alpha1.EndpointList{}, of, none),
+				f.feed(ctx, "the groups of VPC "+string(uid), &v1alpha1.GroupState{}, &v1alpha1.GroupStateList{}, of, none),
 			}
 		}
 	}
@@ -252,7 +255,7 @@ func (f *follower) see() (*seen, error) {
 		}
 	}
 	for uid, d := range f.vpcs {
-		if d[0].version() == "" || d[1].version() == "" {
+		if slices.ContainsFunc(d[:], func(d *feed) bool { return d.version() == "" }) {
 			s.missing = append(s.missing, uid)
 		}
 	}
@@ -276,10 +279,14 @@ func (f *follower) see() (*seen, error) {
 			continue
 		}
 		for _, o := range d[0].items.List() {
-			vpc := ovnlocal.VPC{VPCStateSpec: o.(*v1alpha1.VPCState).Spec, Endpoints: map[string]v1alpha1.EndpointSpec{}}
+			vpc := ovnlocal.VPC{VPCStateSpec: o.(*v1alpha1.VPCState).Spec, Endpoints: map[string]v1alpha1.EndpointSpec{}, Groups: map[string]v1alpha1.GroupStateSpec{}}
 			for _, o := range d[1].items.List() {
 				e := o.(*v1alpha1.Endpoint)
 				vpc.Endpoints[e.Name] = e.Spec
+			}
+			for _, o := range d[2].items.List() {
+				g := o.(*v1alpha1.GroupState)
+				vpc.Groups[g.Spec.Group] = g.Spec
 			}
 			s.vpcs[uid] = vpc
 		}

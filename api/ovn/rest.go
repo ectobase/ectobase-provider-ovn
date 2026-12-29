@@ -149,3 +149,38 @@ func (o *NetworkInterface) SpecChanged(old runtime.Object) bool {
 	was, ok := old.(*NetworkInterface)
 	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
+
+var (
+	_ resource.Object      = &SecurityGroup{}
+	_ rest.Validater       = &SecurityGroup{}
+	_ rest.ValidateUpdater = &SecurityGroup{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *SecurityGroup) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *SecurityGroup) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *SecurityGroup) New() runtime.Object { return &SecurityGroup{} }
+
+// NewList returns an empty list.
+func (o *SecurityGroup) NewList() runtime.Object { return &SecurityGroupList{} }
+
+// GetSingularName is the name of one.
+func (o *SecurityGroup) GetSingularName() string { return "securitygroup" }
+
+// GetGroupResource is its resource.
+func (o *SecurityGroup) GetGroupResource() schema.GroupResource {
+	return groupResource("securitygroups")
+}
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *SecurityGroup) CopyStatusTo(obj runtime.Object) { obj.(*SecurityGroup).Status = o.Status }
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *SecurityGroup) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*SecurityGroup)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

@@ -33,6 +33,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&VPCState{}, &VPCStateList{},
 		&Endpoint{}, &EndpointList{},
+		&GroupState{}, &GroupStateList{},
 		&TunnelHost{}, &TunnelHostList{},
 		&HostState{}, &HostStateList{},
 	)

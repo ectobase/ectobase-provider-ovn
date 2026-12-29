@@ -92,7 +92,7 @@ func TestVPCState(t *testing.T) {
 }
 
 func TestEndpoint(t *testing.T) {
-	good := &Endpoint{Spec: EndpointSpec{VPC: "v", Subnet: "s", Number: FirstPort, Holder: "m.eth0", Addresses: []string{"10.0.1.5", "fd00::5"}}}
+	good := &Endpoint{Spec: EndpointSpec{VPC: "v", Subnet: "s", Number: FirstPort, Holder: "m.eth0", Addresses: []string{"10.0.1.5", "fd00::5"}, Groups: []string{"web"}}}
 	for name, c := range map[string]struct {
 		change func(*EndpointSpec)
 		want   string
@@ -123,6 +123,10 @@ func TestEndpoint(t *testing.T) {
 		"it moves":          {func(s *EndpointSpec) { s.Place = &Place{Host: "c.h2", Attachment: "b"} }, ""},
 		"nobody's any more": {func(s *EndpointSpec) { s.Holder = "" }, "spec.holder: Required"},
 		"it passes on":      {func(s *EndpointSpec) { s.Holder = "n.eth0"; s.Place = &Place{Host: "c.h2", Attachment: "b"} }, ""},
+		"other groups":      {func(s *EndpointSpec) { s.Groups = []string{"db"} }, ""},
+		"no groups":         {func(s *EndpointSpec) { s.Groups = nil }, ""},
+		"a group twice":     {func(s *EndpointSpec) { s.Groups = []string{"db", "db"} }, "spec.groups[1]: Duplicate"},
+		"a nameless group":  {func(s *EndpointSpec) { s.Groups = []string{""} }, "spec.groups[0]: Required"},
 		"another VPC":       {func(s *EndpointSpec) { s.VPC = "w" }, "immutable"},
 		"another subnet":    {func(s *EndpointSpec) { s.Subnet = "w" }, "immutable"},
 		"another number":    {func(s *EndpointSpec) { s.Number++ }, "immutable"},
@@ -219,4 +223,54 @@ func TestVersionReached(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
+}
+
+func TestGroupState(t *testing.T) {
+	ctx := context.Background()
+	good := &GroupState{Spec: GroupStateSpec{VPC: "v", Group: "db", Ingress: []GroupRule{
+		{Group: "web", Ports: []PortRange{{Protocol: "TCP", Port: 5432}, {Protocol: "ICMP"}}}, {Prefix: "fd00::/64"}},
+		LimitsEgress: true}}
+	good.Name = GroupStateName("v", "db")
+	for name, c := range map[string]struct {
+		change func(*GroupState)
+		want   string
+	}{
+		"good":               {func(*GroupState) {}, ""},
+		"no rules":           {func(g *GroupState) { g.Spec.Ingress, g.Spec.LimitsEgress = nil, false }, ""},
+		"no VPC":             {func(g *GroupState) { g.Spec.VPC = "" }, "spec.vpc: Required"},
+		"no group":           {func(g *GroupState) { g.Spec.Group = "" }, "spec.group: Required"},
+		"another name":       {func(g *GroupState) { g.Name = "x" }, "metadata.name"},
+		"from nobody":        {func(g *GroupState) { g.Spec.Ingress[0].Group = "" }, "spec.ingress[0]"},
+		"from two":           {func(g *GroupState) { g.Spec.Ingress[0].Prefix = "10.0.0.0/8" }, "spec.ingress[0]"},
+		"a bad prefix":       {func(g *GroupState) { g.Spec.Ingress[1].Prefix = "10.0.0.1/8" }, "spec.ingress[1].prefix"},
+		"a bad port":         {func(g *GroupState) { g.Spec.Ingress[0].Ports[0].Port = 70000 }, "spec.ingress[0].ports[0].port"},
+		"out to nobody":      {func(g *GroupState) { g.Spec.Egress = []GroupRule{{}} }, "spec.egress[0]"},
+		"egress for nothing": {func(g *GroupState) { g.Spec.LimitsEgress, g.Spec.Egress = false, []GroupRule{{Group: "web"}} }, "spec.limitsEgress: Required"},
+		"another protocol":   {func(g *GroupState) { g.Spec.Ingress[0].Ports[0].Protocol = "GRE" }, "spec.ingress[0].ports[0].protocol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := good.DeepCopy()
+			c.change(g)
+			wants(t, g.Validate(ctx), c.want)
+			wants(t, g.ValidateUpdate(ctx, g), c.want)
+		})
+	}
+	other := good.DeepCopy()
+	other.Spec.VPC, other.Name = "w", GroupStateName("w", "db")
+	wants(t, other.ValidateUpdate(ctx, good), "immutable")
+	if got := good.SelectableFields().Get("spec.vpc"); got != "v" {
+		t.Errorf("spec.vpc = %q", got)
+	}
+}
+
+func TestLeftOut(t *testing.T) {
+	ctx := context.Background()
+	h := &HostState{Status: HostStateStatus{LeftOut: []LeftOut{{Group: "v.db", Peers: []string{"web", "10.0.0.0/8"}}}}}
+	h.Name = "c.h"
+	wants(t, h.ValidateUpdate(ctx, h), "")
+	h.Status.LeftOut = append(h.Status.LeftOut, LeftOut{Group: "v.db", Peers: []string{"x"}})
+	wants(t, h.ValidateUpdate(ctx, h), "status.leftOut[1].group: Duplicate")
+	h.Status.LeftOut = []LeftOut{{Peers: []string{""}}}
+	wants(t, h.ValidateUpdate(ctx, h), "status.leftOut[0].group: Required")
+	wants(t, h.ValidateUpdate(ctx, h), "status.leftOut[0].peers[0]: Required")
 }

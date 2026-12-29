@@ -33,6 +33,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*EgressRule)(nil), (*ovn.EgressRule)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_EgressRule_To_ovn_EgressRule(a.(*EgressRule), b.(*ovn.EgressRule), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.EgressRule)(nil), (*EgressRule)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_EgressRule_To_v1alpha1_EgressRule(a.(*ovn.EgressRule), b.(*EgressRule), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*IPAddress)(nil), (*ovn.IPAddress)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_IPAddress_To_ovn_IPAddress(a.(*IPAddress), b.(*ovn.IPAddress), scope)
 	}); err != nil {
@@ -70,6 +80,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*ovn.IPAddressStatus)(nil), (*IPAddressStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_ovn_IPAddressStatus_To_v1alpha1_IPAddressStatus(a.(*ovn.IPAddressStatus), b.(*IPAddressStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*IngressRule)(nil), (*ovn.IngressRule)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_IngressRule_To_ovn_IngressRule(a.(*IngressRule), b.(*ovn.IngressRule), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.IngressRule)(nil), (*IngressRule)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_IngressRule_To_v1alpha1_IngressRule(a.(*ovn.IngressRule), b.(*IngressRule), scope)
 	}); err != nil {
 		return err
 	}
@@ -130,6 +150,66 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*ovn.NetworkInterfaceStatus)(nil), (*NetworkInterfaceStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_ovn_NetworkInterfaceStatus_To_v1alpha1_NetworkInterfaceStatus(a.(*ovn.NetworkInterfaceStatus), b.(*NetworkInterfaceStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*Peer)(nil), (*ovn.Peer)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_Peer_To_ovn_Peer(a.(*Peer), b.(*ovn.Peer), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.Peer)(nil), (*Peer)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_Peer_To_v1alpha1_Peer(a.(*ovn.Peer), b.(*Peer), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*PortRange)(nil), (*ovn.PortRange)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_PortRange_To_ovn_PortRange(a.(*PortRange), b.(*ovn.PortRange), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.PortRange)(nil), (*PortRange)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_PortRange_To_v1alpha1_PortRange(a.(*ovn.PortRange), b.(*PortRange), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*SecurityGroup)(nil), (*ovn.SecurityGroup)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_SecurityGroup_To_ovn_SecurityGroup(a.(*SecurityGroup), b.(*ovn.SecurityGroup), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.SecurityGroup)(nil), (*SecurityGroup)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_SecurityGroup_To_v1alpha1_SecurityGroup(a.(*ovn.SecurityGroup), b.(*SecurityGroup), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*SecurityGroupList)(nil), (*ovn.SecurityGroupList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_SecurityGroupList_To_ovn_SecurityGroupList(a.(*SecurityGroupList), b.(*ovn.SecurityGroupList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.SecurityGroupList)(nil), (*SecurityGroupList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_SecurityGroupList_To_v1alpha1_SecurityGroupList(a.(*ovn.SecurityGroupList), b.(*SecurityGroupList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*SecurityGroupSpec)(nil), (*ovn.SecurityGroupSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_SecurityGroupSpec_To_ovn_SecurityGroupSpec(a.(*SecurityGroupSpec), b.(*ovn.SecurityGroupSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.SecurityGroupSpec)(nil), (*SecurityGroupSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_SecurityGroupSpec_To_v1alpha1_SecurityGroupSpec(a.(*ovn.SecurityGroupSpec), b.(*SecurityGroupSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*SecurityGroupStatus)(nil), (*ovn.SecurityGroupStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_SecurityGroupStatus_To_ovn_SecurityGroupStatus(a.(*SecurityGroupStatus), b.(*ovn.SecurityGroupStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*ovn.SecurityGroupStatus)(nil), (*SecurityGroupStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_ovn_SecurityGroupStatus_To_v1alpha1_SecurityGroupStatus(a.(*ovn.SecurityGroupStatus), b.(*SecurityGroupStatus), scope)
 	}); err != nil {
 		return err
 	}
@@ -226,6 +306,26 @@ func Convert_ovn_AddressUser_To_v1alpha1_AddressUser(in *ovn.AddressUser, out *A
 	return autoConvert_ovn_AddressUser_To_v1alpha1_AddressUser(in, out, s)
 }
 
+func autoConvert_v1alpha1_EgressRule_To_ovn_EgressRule(in *EgressRule, out *ovn.EgressRule, s conversion.Scope) error {
+	*out = *(*ovn.EgressRule)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_EgressRule_To_ovn_EgressRule is an autogenerated conversion function.
+func Convert_v1alpha1_EgressRule_To_ovn_EgressRule(in *EgressRule, out *ovn.EgressRule, s conversion.Scope) error {
+	return autoConvert_v1alpha1_EgressRule_To_ovn_EgressRule(in, out, s)
+}
+
+func autoConvert_ovn_EgressRule_To_v1alpha1_EgressRule(in *ovn.EgressRule, out *EgressRule, s conversion.Scope) error {
+	*out = *(*EgressRule)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_ovn_EgressRule_To_v1alpha1_EgressRule is an autogenerated conversion function.
+func Convert_ovn_EgressRule_To_v1alpha1_EgressRule(in *ovn.EgressRule, out *EgressRule, s conversion.Scope) error {
+	return autoConvert_ovn_EgressRule_To_v1alpha1_EgressRule(in, out, s)
+}
+
 func autoConvert_v1alpha1_IPAddress_To_ovn_IPAddress(in *IPAddress, out *ovn.IPAddress, s conversion.Scope) error {
 	out.ObjectMeta = in.ObjectMeta
 	if err := Convert_v1alpha1_IPAddressSpec_To_ovn_IPAddressSpec(&in.Spec, &out.Spec, s); err != nil {
@@ -318,6 +418,26 @@ func autoConvert_ovn_IPAddressStatus_To_v1alpha1_IPAddressStatus(in *ovn.IPAddre
 // Convert_ovn_IPAddressStatus_To_v1alpha1_IPAddressStatus is an autogenerated conversion function.
 func Convert_ovn_IPAddressStatus_To_v1alpha1_IPAddressStatus(in *ovn.IPAddressStatus, out *IPAddressStatus, s conversion.Scope) error {
 	return autoConvert_ovn_IPAddressStatus_To_v1alpha1_IPAddressStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_IngressRule_To_ovn_IngressRule(in *IngressRule, out *ovn.IngressRule, s conversion.Scope) error {
+	*out = *(*ovn.IngressRule)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_IngressRule_To_ovn_IngressRule is an autogenerated conversion function.
+func Convert_v1alpha1_IngressRule_To_ovn_IngressRule(in *IngressRule, out *ovn.IngressRule, s conversion.Scope) error {
+	return autoConvert_v1alpha1_IngressRule_To_ovn_IngressRule(in, out, s)
+}
+
+func autoConvert_ovn_IngressRule_To_v1alpha1_IngressRule(in *ovn.IngressRule, out *IngressRule, s conversion.Scope) error {
+	*out = *(*IngressRule)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_ovn_IngressRule_To_v1alpha1_IngressRule is an autogenerated conversion function.
+func Convert_ovn_IngressRule_To_v1alpha1_IngressRule(in *ovn.IngressRule, out *IngressRule, s conversion.Scope) error {
+	return autoConvert_ovn_IngressRule_To_v1alpha1_IngressRule(in, out, s)
 }
 
 func autoConvert_v1alpha1_InterfaceUser_To_ovn_InterfaceUser(in *InterfaceUser, out *ovn.InterfaceUser, s conversion.Scope) error {
@@ -452,6 +572,140 @@ func autoConvert_ovn_NetworkInterfaceStatus_To_v1alpha1_NetworkInterfaceStatus(i
 // Convert_ovn_NetworkInterfaceStatus_To_v1alpha1_NetworkInterfaceStatus is an autogenerated conversion function.
 func Convert_ovn_NetworkInterfaceStatus_To_v1alpha1_NetworkInterfaceStatus(in *ovn.NetworkInterfaceStatus, out *NetworkInterfaceStatus, s conversion.Scope) error {
 	return autoConvert_ovn_NetworkInterfaceStatus_To_v1alpha1_NetworkInterfaceStatus(in, out, s)
+}
+
+func autoConvert_v1alpha1_Peer_To_ovn_Peer(in *Peer, out *ovn.Peer, s conversion.Scope) error {
+	*out = *(*ovn.Peer)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_Peer_To_ovn_Peer is an autogenerated conversion function.
+func Convert_v1alpha1_Peer_To_ovn_Peer(in *Peer, out *ovn.Peer, s conversion.Scope) error {
+	return autoConvert_v1alpha1_Peer_To_ovn_Peer(in, out, s)
+}
+
+func autoConvert_ovn_Peer_To_v1alpha1_Peer(in *ovn.Peer, out *Peer, s conversion.Scope) error {
+	*out = *(*Peer)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_ovn_Peer_To_v1alpha1_Peer is an autogenerated conversion function.
+func Convert_ovn_Peer_To_v1alpha1_Peer(in *ovn.Peer, out *Peer, s conversion.Scope) error {
+	return autoConvert_ovn_Peer_To_v1alpha1_Peer(in, out, s)
+}
+
+func autoConvert_v1alpha1_PortRange_To_ovn_PortRange(in *PortRange, out *ovn.PortRange, s conversion.Scope) error {
+	*out = *(*ovn.PortRange)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_PortRange_To_ovn_PortRange is an autogenerated conversion function.
+func Convert_v1alpha1_PortRange_To_ovn_PortRange(in *PortRange, out *ovn.PortRange, s conversion.Scope) error {
+	return autoConvert_v1alpha1_PortRange_To_ovn_PortRange(in, out, s)
+}
+
+func autoConvert_ovn_PortRange_To_v1alpha1_PortRange(in *ovn.PortRange, out *PortRange, s conversion.Scope) error {
+	*out = *(*PortRange)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_ovn_PortRange_To_v1alpha1_PortRange is an autogenerated conversion function.
+func Convert_ovn_PortRange_To_v1alpha1_PortRange(in *ovn.PortRange, out *PortRange, s conversion.Scope) error {
+	return autoConvert_ovn_PortRange_To_v1alpha1_PortRange(in, out, s)
+}
+
+func autoConvert_v1alpha1_SecurityGroup_To_ovn_SecurityGroup(in *SecurityGroup, out *ovn.SecurityGroup, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_SecurityGroupSpec_To_ovn_SecurityGroupSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_v1alpha1_SecurityGroupStatus_To_ovn_SecurityGroupStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_SecurityGroup_To_ovn_SecurityGroup is an autogenerated conversion function.
+func Convert_v1alpha1_SecurityGroup_To_ovn_SecurityGroup(in *SecurityGroup, out *ovn.SecurityGroup, s conversion.Scope) error {
+	return autoConvert_v1alpha1_SecurityGroup_To_ovn_SecurityGroup(in, out, s)
+}
+
+func autoConvert_ovn_SecurityGroup_To_v1alpha1_SecurityGroup(in *ovn.SecurityGroup, out *SecurityGroup, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_ovn_SecurityGroupSpec_To_v1alpha1_SecurityGroupSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_ovn_SecurityGroupStatus_To_v1alpha1_SecurityGroupStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_ovn_SecurityGroup_To_v1alpha1_SecurityGroup is an autogenerated conversion function.
+func Convert_ovn_SecurityGroup_To_v1alpha1_SecurityGroup(in *ovn.SecurityGroup, out *SecurityGroup, s conversion.Scope) error {
+	return autoConvert_ovn_SecurityGroup_To_v1alpha1_SecurityGroup(in, out, s)
+}
+
+func autoConvert_v1alpha1_SecurityGroupList_To_ovn_SecurityGroupList(in *SecurityGroupList, out *ovn.SecurityGroupList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]ovn.SecurityGroup)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_SecurityGroupList_To_ovn_SecurityGroupList is an autogenerated conversion function.
+func Convert_v1alpha1_SecurityGroupList_To_ovn_SecurityGroupList(in *SecurityGroupList, out *ovn.SecurityGroupList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_SecurityGroupList_To_ovn_SecurityGroupList(in, out, s)
+}
+
+func autoConvert_ovn_SecurityGroupList_To_v1alpha1_SecurityGroupList(in *ovn.SecurityGroupList, out *SecurityGroupList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]SecurityGroup)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_ovn_SecurityGroupList_To_v1alpha1_SecurityGroupList is an autogenerated conversion function.
+func Convert_ovn_SecurityGroupList_To_v1alpha1_SecurityGroupList(in *ovn.SecurityGroupList, out *SecurityGroupList, s conversion.Scope) error {
+	return autoConvert_ovn_SecurityGroupList_To_v1alpha1_SecurityGroupList(in, out, s)
+}
+
+func autoConvert_v1alpha1_SecurityGroupSpec_To_ovn_SecurityGroupSpec(in *SecurityGroupSpec, out *ovn.SecurityGroupSpec, s conversion.Scope) error {
+	*out = *(*ovn.SecurityGroupSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_SecurityGroupSpec_To_ovn_SecurityGroupSpec is an autogenerated conversion function.
+func Convert_v1alpha1_SecurityGroupSpec_To_ovn_SecurityGroupSpec(in *SecurityGroupSpec, out *ovn.SecurityGroupSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_SecurityGroupSpec_To_ovn_SecurityGroupSpec(in, out, s)
+}
+
+func autoConvert_ovn_SecurityGroupSpec_To_v1alpha1_SecurityGroupSpec(in *ovn.SecurityGroupSpec, out *SecurityGroupSpec, s conversion.Scope) error {
+	*out = *(*SecurityGroupSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_ovn_SecurityGroupSpec_To_v1alpha1_SecurityGroupSpec is an autogenerated conversion function.
+func Convert_ovn_SecurityGroupSpec_To_v1alpha1_SecurityGroupSpec(in *ovn.SecurityGroupSpec, out *SecurityGroupSpec, s conversion.Scope) error {
+	return autoConvert_ovn_SecurityGroupSpec_To_v1alpha1_SecurityGroupSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_SecurityGroupStatus_To_ovn_SecurityGroupStatus(in *SecurityGroupStatus, out *ovn.SecurityGroupStatus, s conversion.Scope) error {
+	*out = *(*ovn.SecurityGroupStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_SecurityGroupStatus_To_ovn_SecurityGroupStatus is an autogenerated conversion function.
+func Convert_v1alpha1_SecurityGroupStatus_To_ovn_SecurityGroupStatus(in *SecurityGroupStatus, out *ovn.SecurityGroupStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_SecurityGroupStatus_To_ovn_SecurityGroupStatus(in, out, s)
+}
+
+func autoConvert_ovn_SecurityGroupStatus_To_v1alpha1_SecurityGroupStatus(in *ovn.SecurityGroupStatus, out *SecurityGroupStatus, s conversion.Scope) error {
+	*out = *(*SecurityGroupStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_ovn_SecurityGroupStatus_To_v1alpha1_SecurityGroupStatus is an autogenerated conversion function.
+func Convert_ovn_SecurityGroupStatus_To_v1alpha1_SecurityGroupStatus(in *ovn.SecurityGroupStatus, out *SecurityGroupStatus, s conversion.Scope) error {
+	return autoConvert_ovn_SecurityGroupStatus_To_v1alpha1_SecurityGroupStatus(in, out, s)
 }
 
 func autoConvert_v1alpha1_Subnet_To_ovn_Subnet(in *Subnet, out *ovn.Subnet, s conversion.Scope) error {

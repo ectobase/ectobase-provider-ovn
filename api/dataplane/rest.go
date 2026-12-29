@@ -122,3 +122,27 @@ func (o *HostState) SpecChanged(old runtime.Object) bool {
 	was, ok := old.(*HostState)
 	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
+
+var (
+	_ resource.Object      = &GroupState{}
+	_ rest.Validater       = &GroupState{}
+	_ rest.ValidateUpdater = &GroupState{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *GroupState) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *GroupState) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *GroupState) New() runtime.Object { return &GroupState{} }
+
+// NewList returns an empty list.
+func (o *GroupState) NewList() runtime.Object { return &GroupStateList{} }
+
+// GetSingularName is the name of one.
+func (o *GroupState) GetSingularName() string { return "groupstate" }
+
+// GetGroupResource is its resource.
+func (o *GroupState) GetGroupResource() schema.GroupResource { return groupResource("groupstates") }

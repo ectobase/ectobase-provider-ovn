@@ -24,6 +24,26 @@ func (in EndpointSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GroupRule) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.GroupRule"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GroupState) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.GroupState"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GroupStateList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.GroupStateList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in GroupStateSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.GroupStateSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HostState) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.HostState"
 }
@@ -44,8 +64,18 @@ func (in HostStateStatus) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LeftOut) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.LeftOut"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Place) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.Place"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in PortRange) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.PortRange"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
