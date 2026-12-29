@@ -89,7 +89,7 @@ fill the table, and no VM of the host gets a new connection. The agent changes t
 - **A closed TCP connection keeps its place for 30 seconds** (`nf_conntrack_tcp_timeout_time_wait`), and not for 2 minutes. So 32,000 places are about 1,000
   short connections a second. A shorter time stays.
 
-If that fails, the VMs go on without it, and the message in the host's `HostState` says so.
+If that fails, or a limit does not come into effect in the kernel, the VMs go on without it, and the message in the host's `HostState` says so.
 
 **Why not more for each VM?** With a limit, the kernel walks through the VM's connections for each new one. In our measurement a new one took 0.15 ms with 16,000
 open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.02 ms, whatever the number.

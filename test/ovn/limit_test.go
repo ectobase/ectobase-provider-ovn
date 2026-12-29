@@ -6,6 +6,7 @@ package ovn
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -150,7 +151,11 @@ func TestConnectionLimit(t *testing.T) {
 	allow := func(connections int, hosts ...string) {
 		w.limits[x.attached] = ovnlocal.Limit{Connections: connections}
 		w.apply(hosts...)
-		time.Sleep(500 * time.Millisecond) // Open vSwitch gets it a moment after the flows
+		for _, h := range slices.Sorted(maps.Keys(w.locals)) { // Open vSwitch gets it a moment after the flows, and this waits
+			if free, err := w.locals[h].Unlimited(w.ctx()); err != nil || free != "" {
+				t.Errorf("%s: not in effect: %q, %v", h, free, err)
+			}
+		}
 	}
 	allow(limit)
 	t.Cleanup(func() { output("lab", "on", "h1", "ovs-dpctl", "flush-conntrack") })
@@ -215,6 +220,12 @@ func TestConnectionLimit(t *testing.T) {
 	if got := len(connect(x, y.v4, 5)); got > 0 {
 		t.Errorf("the limit did not come back: %d new connections get through", got)
 	}
+	// Only the kernel has lost it.
+	on(t, "h1", "ovs-appctl", "dpctl/ct-del-limits", "zone="+strings.Trim(strings.TrimSpace(on(t, "h1", "ovs-vsctl", "get", "bridge", "br-int", "external_ids:ct-zone-"+x.name)), `"`))
+	if free, err := w.locals["h1"].Unlimited(w.ctx()); err != nil || !strings.Contains(free, x.name) {
+		t.Errorf("nobody notices that Linux has no limit: %q, %v", free, err)
+	}
+	allow(limit, "h1") // another one, as OVN does not know
 	allow(0, "h1")
 	if got := len(connect(x, y.v4, 2*limit)); got != 2*limit {
 		t.Errorf("without a limit, %d of %d get through", got, 2*limit)

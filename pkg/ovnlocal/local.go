@@ -216,7 +216,7 @@ func (l *Local) Settled(ctx context.Context) error {
 	// Open vSwitch goes over the kernel's flows in rounds, and this waits for the end of one. The first may
 	// have begun before all that, and be past a flow that has to go.
 	for range 2 {
-		if err := control(ctx, l.RunDir, "ovs-vswitchd", "revalidator/wait"); err != nil {
+		if _, err := control(ctx, l.RunDir, "ovs-vswitchd", "revalidator/wait"); err != nil {
 			return err
 		}
 	}

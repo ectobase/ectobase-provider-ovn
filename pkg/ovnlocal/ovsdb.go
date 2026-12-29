@@ -136,9 +136,10 @@ type (
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	ovsBridge struct {
-		UUID  string   `ovsdb:"_uuid"`
-		Name  string   `ovsdb:"name"`
-		Ports []string `ovsdb:"ports"`
+		UUID        string            `ovsdb:"_uuid"`
+		Name        string            `ovsdb:"name"`
+		Ports       []string          `ovsdb:"ports"`
+		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	ovsPort struct {
 		UUID        string            `ovsdb:"_uuid"`
@@ -283,28 +284,31 @@ func (t *changes) refer(row model.Model, column any, how ovsdb.Mutator, to []str
 	}
 }
 
-// control gives a command to a program of Open vSwitch, as ovs-appctl does.
-func control(ctx context.Context, dir, program, command string) error {
+// control gives a command to a program of Open vSwitch, as ovs-appctl does, and returns what it says.
+func control(ctx context.Context, dir, program, command string, args ...string) (string, error) {
 	pid, err := os.ReadFile(filepath.Join(dir, program+".pid"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", filepath.Join(dir, fmt.Sprintf("%s.%s.ctl", program, strings.TrimSpace(string(pid)))))
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = conn.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
-	if err := json.NewEncoder(conn).Encode(map[string]any{"id": 0, "method": command, "params": []string{}}); err != nil {
-		return err
+	if err := json.NewEncoder(conn).Encode(map[string]any{"id": 0, "method": command, "params": append([]string{}, args...)}); err != nil {
+		return "", err
 	}
-	var answer struct{ Error any }
+	var answer struct {
+		Result string
+		Error  any
+	}
 	if err := json.NewDecoder(conn).Decode(&answer); err != nil {
-		return fmt.Errorf("%s: %w", command, err)
+		return "", fmt.Errorf("%s: %w", command, err)
 	}
 	if answer.Error != nil {
-		return fmt.Errorf("%s: %v", command, answer.Error)
+		return "", fmt.Errorf("%s: %v", command, answer.Error)
 	}
-	return nil
+	return answer.Result, nil
 }
