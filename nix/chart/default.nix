@@ -26,7 +26,8 @@ let
   guest = ch.test-guest.override {
     makeModulesClosure = args: pkgs.makeModulesClosure (args // { rootModules = args.rootModules ++ [ "af_packet" ]; });
   };
-  script = name: pkgs.writeShellScriptBin name (builtins.readFile ./install.sh + "\n" + builtins.readFile ./${name}.sh);
+  scripts = lib.fileset.toSource { root = ./.; fileset = lib.fileset.fileFilter (f: f.hasExt "sh") ./.; };
+  script = name: pkgs.writeShellScriptBin name ''exec ${pkgs.runtimeShell} ${scripts}/${name}.sh "$@"'';
   # Not openvswitch, geneve and tun: the chart loads them.
   k3s = { config, ... }: {
     # Not the devices of pods, of Open vSwitch and of the VMs.

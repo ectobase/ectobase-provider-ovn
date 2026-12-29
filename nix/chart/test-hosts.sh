@@ -2,7 +2,7 @@
 # Copyright ectobase contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# make test-hosts: VMs of customers on two hosts, each with a kernel of its own. install.sh is in front of it.
+# make test-hosts: VMs of customers on two hosts, each with a kernel of its own.
 # test-hosts.py runs it with one word after the other, as it alone can take the power from a host:
 #
 #   up       core, this provider, one for VMs and one for disks, two VPCs with the same addresses, and the VMs
@@ -15,6 +15,9 @@
 #   back     host-2 has started again, and gets a VM
 #
 # The part `lost` finds the VM that `before-lost` made.
+
+# shellcheck source=nix/chart/install.sh
+source "$(dirname "$0")/install.sh"
 
 cell() { as /run/admin "$ip:30443" "$@"; }
 
@@ -36,8 +39,8 @@ address() { # VM IPv4|IPv6
 # boot VM KIND/NAME HOST [External]: makes a VM with an interface on a Subnet or with a NetworkInterface, sees
 # that it runs on the host, and sets it up.
 boot() {
-  local other=host-1
-  [ "$3" = host-1 ] && other=host-2
+  local other='host-1'
+  [ "$3" = host-1 ] && other='host-2'
   # Nothing new comes to a host that is drained. web and other stay where they are: they are External.
   drain $other true
   kubectl apply -f - <<Y
@@ -66,8 +69,7 @@ drain() { cell patch host "$1" --type=merge -p "{\"spec\":{\"drain\":$2}}"; }
 # with each run, as its disk does. Who asks it for /cgi-bin/hit?NAME is written down in /tmp/hits.
 set_up() {
   local vm=$1 six
-  answers() { guest "$vm" true; }
-  until_ok 120 "$vm has no shell" answers
+  until_ok 120 "$vm has no shell" guest "$vm" true
   # shellcheck disable=SC2016 # for the guest
   guest "$vm" 'printf "%s\n" "#!/bin/sh" "[ \$1 = bound ] || exit 0" "ip addr add \$ip/\$mask dev eth0" "ip link set eth0 mtu \$mtu" "ip route add default via \$router" > /tmp/dhcp; chmod +x /tmp/dhcp'
   guest "$vm" 'modprobe af_packet; ip link set lo up; ip link set eth0 up; udhcpc -i eth0 -n -q -O mtu -s /tmp/dhcp -t 10 -T 1'
@@ -86,13 +88,15 @@ gone() {
   kubectl -n "${1%/*}" delete volumes.storage.ectobase.dev "${1#*/}" --timeout=60s
 }
 
+# asked FROM ADDRESS WHO: it is WHO that answers there.
+asked() { [ "$(guest "$1" "wget -qO- -T 2 http://$2/")" = "$3" ]; }
+
 # reaches FROM TO WHO: at both addresses of the VM TO answers WHO, as FROM sees it.
 reaches() {
-  local family at got
+  local family at
   for family in IPv4 IPv6; do
     at=$(address "$2" $family)
     [ $family = IPv4 ] || at="[$at]"
-    asked() { got=$(guest "$1" "wget -qO- -T 2 http://$2/") && [ "$got" = "$3" ]; }
     until_ok 30 "$1 asks $2 at $at, and it is not $3 who answers" asked "$1" "$at" "$3"
   done
   say "$1 reaches $3 at $2's addresses"
@@ -128,7 +132,7 @@ Y
   install_cell host-1="$(hostname)" host-2=hostb -- --set computelet.consolePort=9444 \
     --set-string computelet.flags.cpu=2 --set computelet.flags.memory=2Gi --set computelet.flags.lease-duration=20s \
     --set computelet.flags.machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock
-  helm install ch "$CH" -n $ns --set image.tag="$CH_TAG" --set machineruntime.flags.vm-writable-paths=/var/lib/ectobase/local-ephemeral/disks \
+  helm install ch "$CH" -n "$ns" --set image.tag="$CH_TAG" --set machineruntime.flags.vm-writable-paths=/var/lib/ectobase/local-ephemeral/disks \
     --set-json "machineruntime.$on_hosts" --set-json 'machineruntime.hosts=[{"name":"host-1","node":"kube"},{"name":"host-2","node":"hostb"}]' > /dev/null
   kubectl apply -f - <<Y
 apiVersion: cert-manager.io/v1
@@ -142,8 +146,8 @@ spec:
   privateKey: {algorithm: ECDSA, size: 256}
   issuerRef: {kind: Issuer, name: ectobase-cell-ca-a}
 Y
-  kubectl -n $ns wait certificate/admin --for=condition=Ready --timeout=60s
-  pem $ns/admin /run/admin
+  kubectl -n "$ns" wait certificate/admin --for=condition=Ready --timeout=60s
+  pem "$ns/admin" /run/admin
   cell apply -f - <<'Y'
 apiVersion: runtime.ectobase.dev/v1alpha1
 kind: CellConfiguration
@@ -154,7 +158,7 @@ Y
   for h in host-1 host-2; do until_ok 180 "$h does not get ready" in_service $h; done
   say "both hosts are ready"
 
-  cd "$(dirname "$GUEST")"
+  cd "$(dirname "$GUEST")" || fail "there is no image for the guests"
   oras push --plain-http --artifact-type application/vnd.ectobase.disk.v1 --annotation dev.ectobase.disk.virtual-size="$(stat -Lc %s "$GUEST")" \
     kube:5000/guest:v1 disk.raw:application/vnd.ectobase.disk.v1.raw > /dev/null
   local tenant
@@ -199,6 +203,7 @@ Y
 in_service() {
   cell get host "$1" -o json | jq -e '[.status.conditions[] | {(.type): .status}] | add | .Ready == "True" and .Lost != "True"' && ready "$1" "$(date -u -d '-20 seconds' +%Y-%m-%dT%H:%M:%S)"
 }
+both_in_service() { in_service host-1 && in_service host-2; }
 
 moves() {
   local before
@@ -231,10 +236,9 @@ restarts() {
   guest one/app "(while :; do date +%s; sleep 1; done | nc $web 9) >/dev/null 2>&1 &"
   for pods in daemonset/ovn-openvswitch deployment/ovn-node-host-1 deployment/ovn-node-host-2; do
     guest one/app "ping -i 0.2 -c 300 $web > /tmp/ping 2>&1 &"
-    kubectl -n $ns rollout restart $pods
-    kubectl -n $ns rollout status $pods --timeout=120s
-    in_service_again() { in_service host-1 && in_service host-2; }
-    until_ok 60 "a host does not get ready again" in_service_again
+    kubectl -n "$ns" rollout restart "$pods"
+    kubectl -n "$ns" rollout status "$pods" --timeout=120s
+    until_ok 60 "a host does not get ready again" both_in_service
     pinged() { guest one/app 'grep transmitted /tmp/ping'; }
     until_ok 120 "the pings do not end" pinged
     sent=$(pinged)
@@ -275,9 +279,9 @@ silent() {
   boot "$vm" Subnet/back host-2
   asks_on "$vm"
   old=$(name "$vm") before=$(epoch "$vm")
-  for d in "${@:3}"; do kubectl -n $ns scale "deployment/$d" --replicas=0; done
+  for d in "${@:3}"; do kubectl -n "$ns" scale "deployment/$d" --replicas=0; done
   replaced "$vm" "$old" "$before" "$2"
-  for d in "${@:3}"; do kubectl -n $ns scale "deployment/$d" --replicas=1; done
+  for d in "${@:3}"; do kubectl -n "$ns" scale "deployment/$d" --replicas=1; done
   until_ok 180 "host-2 does not come back" in_service host-2
   say "host-2 is back"
   gone "$vm"

@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # make test-install: installs core and this provider, and checks that a VPC gets Ready, and that the host is
-# ready by the word of its agent, also after each of its pods was replaced. install.sh is in front of it.
+# ready by the word of its agent, also after each of its pods was replaced.
+
+# shellcheck source=nix/chart/install.sh
+source "$(dirname "$0")/install.sh"
 
 install_central 1
 kubectl create namespace tenant
@@ -25,14 +28,14 @@ until_ok 120 "the host does not get ready" ready host-1 0
 say "the host is ready: $(host host-1 | jq -c .status)"
 
 for pods in daemonset/ovn-openvswitch deployment/ovn-node-host-1; do
-  kubectl -n $ns rollout restart $pods
-  kubectl -n $ns rollout status $pods --timeout=120s
+  kubectl -n "$ns" rollout restart "$pods"
+  kubectl -n "$ns" rollout status "$pods" --timeout=120s
   until_ok 60 "the host does not get ready again after a restart of $pods" ready host-1 "$(now)"
   say "ready again after a restart of $pods"
 done
 
 # What docs/how-it-works/limits.md tells an operator to run.
-on_host() { kubectl -n $ns exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
+on_host() { kubectl -n "$ns" exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
 on_host ovs-appctl dpctl/show | grep "lookups:"
 on_host ovs-ofctl -O OpenFlow15 dump-ports br-int > /dev/null
 
@@ -50,7 +53,7 @@ ovn_api patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec"
 kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
 say "it serves again after a restore"
 
-on_ovn() { kubectl -n $ns exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
+on_ovn() { kubectl -n "$ns" exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
 on_ovn ovn-nbctl show | grep -q ectobase-marker
 
 kubectl get pods -A -l app.kubernetes.io/name=ectobase-provider-ovn -o wide

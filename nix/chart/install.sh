@@ -2,8 +2,8 @@
 # Copyright ectobase contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# In the machine kube of nix/chart, in front of test-install.sh and of test-hosts.sh: how core and this
-# provider are installed from their charts.
+# In the machine kube of nix/chart, for test-install.sh and test-hosts.sh: how core and this provider are
+# installed from their charts.
 set -Eeuo pipefail
 
 # On the console it is seen at once, and the output only at the end of a part.
@@ -48,9 +48,11 @@ ovn() { # NAMESPACE FLAG...
     "${etcd[@]}" "${@:2}" --wait --timeout 2m > /dev/null
 }
 
+# nodes_ready COUNT
+nodes_ready() { [ "$(kubectl get nodes -o json | jq '[.items[].status.conditions[] | select(.type == "Ready" and .status == "True")] | length')" = "$1" ]; }
+
 install_central() { # the number of the machines
   local d
-  nodes_ready() { [ "$(kubectl get nodes -o json | jq '[.items[].status.conditions[] | select(.type == "Ready" and .status == "True")] | length')" = "$1" ]; }
   until_ok 240 "Kubernetes does not start" nodes_ready "$1"
   kubectl apply -f "$CERT_MANAGER" > /dev/null
   for d in cert-manager cert-manager-cainjector cert-manager-webhook; do
@@ -103,7 +105,7 @@ install_cell() {
 # pem SECRET DIR: the files of a certificate, with which kubectl can ask as its owner.
 pem() {
   local f
-  mkdir -p -m 700 "$2"
+  install -d -m 700 "$2"
   for f in ca.crt tls.crt tls.key; do
     kubectl -n "${1%/*}" get secret "${1#*/}" -o go-template="{{index .data \"$f\" | base64decode}}" > "$2/$f"
   done
