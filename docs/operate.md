@@ -21,7 +21,7 @@ helm --kube-context cell-a  upgrade ovn deploy/helm/ectobase-provider-ovn -n ect
 
 | What restarts | How | Meanwhile |
 |---|---|---|
-| Open vSwitch | one host after the other | known connections go on, but for some milliseconds. New ones wait until OVN's flows are back, for 10 seconds at most |
+| Open vSwitch | one host after the other | known connections go on, but for up to a quarter of a second in which a VM with a [limit](how-it-works/limits.md#bandwidth) can hardly send. New ones wait until OVN's flows are back, for 10 seconds at most |
 | OVN and the agent | **on all hosts of the cell at once** | traffic goes on. The hosts take no new VM until they are ready again |
 
 An update to another version of OVN or Open vSwitch was not tried yet.

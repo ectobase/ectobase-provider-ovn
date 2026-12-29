@@ -4,6 +4,7 @@
 package ovn
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -11,8 +12,10 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -332,6 +335,39 @@ func (g *vm) ask(to netip.Addr) string {
 		}
 	}
 	return "nobody"
+}
+
+// pingAll pings an address ten times a second. The function that it returns ends it, and names those that got no answer, if they
+// are more than two in a row.
+func (g *vm) pingAll(to netip.Addr) func() string {
+	g.w.t.Helper()
+	var out bytes.Buffer
+	began := time.Now()
+	c := exec.Command("ip", "netns", "exec", g.ns, "ping", "-n", "-i", "0.1", to.String())
+	c.Stdout = &out
+	must(g.w.t, c.Start())
+	end := sync.OnceFunc(func() {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	})
+	g.w.t.Cleanup(end)
+	return func() string {
+		sent := int(time.Since(began) / (100 * time.Millisecond))
+		end()
+		var lost []string
+		last := 0
+		for _, m := range regexp.MustCompile(`icmp_seq=(\d+) `).FindAllStringSubmatch(out.String(), -1) {
+			n, _ := strconv.Atoi(m[1])
+			if n > last+3 {
+				lost = append(lost, fmt.Sprintf("%d to %d", last+1, n-1))
+			}
+			last = max(last, n)
+		}
+		if last+10 < sent {
+			lost = append(lost, fmt.Sprintf("all after %d", last))
+		}
+		return strings.Join(lost, ", ")
+	}
 }
 
 // reaches checks who answers at the addresses of a guest, IPv4 and IPv6.

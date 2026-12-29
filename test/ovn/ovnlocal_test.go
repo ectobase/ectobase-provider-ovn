@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -399,6 +400,65 @@ func TestRestarts(t *testing.T) {
 		if n := bad.after(began); n > 0 {
 			t.Errorf("the closed port is open: %d packets", n)
 		}
+	}
+}
+
+// A rollout of the chart: Open vSwitch goes with its database, and comes back seconds later, on one host after the other.
+// Meanwhile the kernel goes on with the connections that it knows: those whose second packet had an answer. The first ones have
+// kernel flows of their own.
+func TestOpenVSwitchRollout(t *testing.T) {
+	for _, groups := range []bool{false, true} {
+		t.Run(fmt.Sprintf("groups %v", groups), func(t *testing.T) {
+			w := newWorld(t)
+			x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "two", "a2", 12, "h2")
+			for _, g := range []*vm{x, y} {
+				g.place()
+				w.limits[g.attached] = ovnlocal.Limit{Mbits: 1000, Connections: 8000} // the default for one vCPU
+			}
+			if groups {
+				w.group("a", "x", v1alpha1.GroupStateSpec{Ingress: rule("y", ""), LimitsEgress: true, Egress: rule("y", "")})
+				w.group("a", "y", v1alpha1.GroupStateSpec{Ingress: rule("x", "")})
+				x.joins("x")
+				y.joins("y")
+			}
+			w.apply()
+			flows := map[string]*flow{"UDP from h1": x.sendTo(y), "UDP from h2": y.sendTo(x)}
+			pings := map[string]func() string{}
+			for _, a := range [][2]netip.Addr{{x.v4, y.v4}, {x.v6, y.v6}} {
+				flows["TCP to "+a[1].String()] = x.talk(y, a[1], false)
+				flows["TCP to "+a[0].String()] = y.talk(x, a[0], false)
+				pings[a[1].String()] = x.pingAll(a[1])
+				pings[a[0].String()] = y.pingAll(a[0])
+			}
+			for _, f := range flows {
+				f.starts(t)
+			}
+			time.Sleep(time.Second) // the pings too
+
+			began := time.Now()
+			for _, h := range []string{"h2", "h1"} {
+				run(t, "lab", "stop", h, "ovs-vswitchd")
+				run(t, "lab", "stop", h, "ovsdb-ovs")
+				time.Sleep(2 * time.Second)
+				run(t, "lab", "start", h, "ovsdb-ovs")
+				run(t, "lab", "start", h, "ovs-vswitchd")
+			}
+			w.apply()
+			t.Logf("after %v all is in effect again", time.Since(began).Round(time.Millisecond))
+			for name, f := range flows {
+				f.starts(t)
+				// A limited VM can send next to nothing from when OVN has put the meters back until the kernel's flows are made
+				// anew: these name the meters by numbers, and the numbers may have changed. TCP needs a moment more.
+				if gap := f.gap(began); gap > 500*time.Millisecond {
+					t.Errorf("%s: nothing for %v", name, gap)
+				}
+			}
+			for to, end := range pings {
+				if lost := end(); lost != "" {
+					t.Errorf("pings to %s without an answer: %s", to, lost)
+				}
+			}
+		})
 	}
 }
 

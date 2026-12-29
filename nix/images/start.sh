@@ -43,13 +43,14 @@ vswitchd)
   ovs-vsctl --retry --timeout=60 --no-wait init
   # It would throw the flows out of the kernel when it starts, and ovn-controller needs a moment to put
   # them back. So it keeps them until then, for 10 seconds at most: meanwhile no new flow gets in.
+  # The flows come all at once. It ends soon after: from then on the kernel's flows may name a wrong meter.
   if ovs-vsctl --retry --timeout=60 --no-wait br-exists br-int; then
     ovs-vsctl --retry --timeout=60 --no-wait set Open_vSwitch . other_config:flow-restore-wait=true
     (
       i=0
-      while [ $i -lt 50 ] && ! ovs-ofctl -O OpenFlow15 dump-flows br-int table=0 2>/dev/null | grep -q priority=; do
+      while [ $i -lt 200 ] && ! ovs-ofctl -O OpenFlow15 dump-flows br-int table=0 2>/dev/null | grep -q priority=; do
         i=$((i + 1))
-        sleep 0.2
+        sleep 0.05
       done
       until ovs-vsctl --timeout=5 --no-wait remove Open_vSwitch . other_config flow-restore-wait; do sleep 0.2; done
     ) &
