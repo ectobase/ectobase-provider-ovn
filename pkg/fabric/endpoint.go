@@ -50,8 +50,14 @@ func (b *Backend) take(ctx context.Context, name string, nic types.UID, network 
 		case ep == nil && network == nil:
 			return fmt.Errorf("network interface %s has no Endpoint", nic)
 		case ep == nil:
+			groups := network.Groups
+			if b.cfg.Groups != nil {
+				if groups, err = b.cfg.Groups(ctx, *network); err != nil {
+					return err
+				}
+			}
 			err = b.cfg.Client.Create(ctx, &dataplanev1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: string(nic)}, Spec: dataplanev1alpha1.EndpointSpec{
-				VPC: network.VPC.UID, Subnet: network.Subnet.UID, Number: network.Interface.Number, Addresses: network.IPs(), Holder: name}})
+				VPC: network.VPC.UID, Subnet: network.Subnet.UID, Number: network.Interface.Number, Addresses: network.IPs(), Groups: groups, Holder: name}})
 		case ep.Spec.Holder == name:
 			return nil
 		default:

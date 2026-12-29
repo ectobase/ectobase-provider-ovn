@@ -11,8 +11,8 @@ The commands have the names of [the installation](install.md): the release `ovn`
 
 Upgrade central's part first, then each cell. Running VMs keep their network.
 
-An agent from before the security groups does not know them, and lets everything of the VPC in. So make the first `SecurityGroup` only once all cells are
-upgraded.
+An agent from before the security groups refuses a VM with groups. But it does not see a group that you give to a VM that runs there already. So make the
+first `SecurityGroup` only once all cells are upgraded.
 
 ```sh
 helm --kube-context central upgrade ovn deploy/helm/ectobase-provider-ovn -n ectobase-ovn-system -f ovn-central.yaml --wait
@@ -91,6 +91,9 @@ meanwhile.
       jq -r '.items[] | select(.metadata.annotations["ovn.ectobase.dev/made-again"] or any(.status.conditions[]?; .type == "NameTaken" or .type == "OffNetwork"))
         | "\(.kind) \(.metadata.namespace)/\(.metadata.name) \([.status.conditions[]? | select(.type != "Ready") | .message] | join(" "))"'
     ```
+
+    A `SecurityGroup` is not made again, and one of the backup has the rules of then. Until you make it again it allows nothing, and the `NetworkInterface`
+    that names it says `GroupNotFound` in `Ready`. Look at the rules that you changed since the backup.
 
     An object that was made again has lost its labels, and stays until you delete it. A VM with `OffNetwork` runs without its network: start it anew.
 

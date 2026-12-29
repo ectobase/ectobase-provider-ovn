@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -52,6 +53,10 @@ const (
 	byName    = "names" // of its IPAddresses
 	about     = "about" // whose claim it is: as the keys of the grants
 	byValue   = "value" // the addresses of an Endpoint, with its subnet
+	inGroup   = "spec.securityGroups"
+	byPeer    = "peers" // the groups that the rules of a SecurityGroup name
+	byGroup   = "spec.group"
+	leavesOut = "status.leftOut" // the GroupStates that a host leaves something out of
 )
 
 // network has what the controllers of the users' objects share.
@@ -103,6 +108,31 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 		}},
 		{&ovnv1alpha1.NetworkInterface{}, byName, func(o client.Object) []string {
 			return append([]string{o.GetName() + ipv4, o.GetName() + ipv6}, o.(*ovnv1alpha1.NetworkInterface).Spec.Addresses...)
+		}},
+		{&ovnv1alpha1.NetworkInterface{}, inGroup, func(o client.Object) []string { return o.(*ovnv1alpha1.NetworkInterface).Spec.SecurityGroups }},
+		{&ovnv1alpha1.SecurityGroup{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.SecurityGroup).Spec.VPCRef.Name} }},
+		{&ovnv1alpha1.SecurityGroup{}, byPeer, func(o client.Object) []string {
+			g, names := o.(*ovnv1alpha1.SecurityGroup).Spec, sets.New[string]()
+			add := func(p ovnv1alpha1.Peer) {
+				if p.Group != nil {
+					names.Insert(p.Group.Name)
+				}
+			}
+			for _, r := range g.Ingress {
+				add(r.From)
+			}
+			for _, r := range ptr.Deref(g.Egress, nil) {
+				add(r.To)
+			}
+			return sets.List(names)
+		}},
+		{&dataplanev1alpha1.GroupState{}, inVPC, func(o client.Object) []string { return []string{string(o.(*dataplanev1alpha1.GroupState).Spec.VPC)} }},
+		{&dataplanev1alpha1.GroupState{}, byGroup, func(o client.Object) []string { return []string{o.(*dataplanev1alpha1.GroupState).Spec.Group} }},
+		{&dataplanev1alpha1.HostState{}, leavesOut, func(o client.Object) (names []string) {
+			for _, l := range o.(*dataplanev1alpha1.HostState).Status.LeftOut {
+				names = append(names, l.Group)
+			}
+			return names
 		}},
 		{&recordv1alpha1.Claim{}, about, func(o client.Object) []string {
 			c := o.(*recordv1alpha1.Claim).Spec
@@ -168,6 +198,8 @@ const (
 	reasonTaken     = "Taken"
 	reasonFull      = "Full"
 	reasonWrong     = "Invalid"
+	reasonTooLarge  = "TooLarge"
+	reasonNoGroup   = "GroupNotFound" // all the rest is as it should be
 	reasonAvailable = "Available"
 )
 
@@ -189,14 +221,14 @@ func ready(conditions *[]metav1.Condition, generation int64, err error) error {
 	return nil
 }
 
-// isReady says whether an object can be used, and why not. One that is being deleted can be used on
-// by who has it already.
+// isReady says whether an object can be used, and why not. One that is being deleted, or that names
+// a group that is not there, can be used on by who has it already.
 func isReady(conditions []metav1.Condition, has bool) (string, bool) {
 	c := meta.FindStatusCondition(conditions, ovnv1alpha1.ConditionReady)
 	switch {
 	case c == nil:
 		return "it was not looked at yet", false
-	case c.Status == metav1.ConditionTrue, has && c.Reason == reasonDeleting:
+	case c.Status == metav1.ConditionTrue, has && (c.Reason == reasonDeleting || c.Reason == reasonNoGroup):
 		return "", true
 	}
 	return c.Message, false

@@ -5,6 +5,7 @@ package fabric
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 )
 
 // Each test that has the name of a mutation of models/tla is the one that this mutation of the
@@ -47,6 +49,37 @@ func TestFenceWaitsForTheHost(t *testing.T) {
 	}
 	refused(t, v.commit(2, "h1", active), eristatus.ReasonFenced, "a late Commit")
 	must(t, v.commit(3, "h2", active))
+}
+
+// The groups of an interface were changed while its VM was off. The VM starts with those of now, from its first
+// moment on: the ones in its context are old, and may open more.
+func TestStartsWithTheGroupsOfNow(t *testing.T) {
+	w := newWorld(t, "h1")
+	now, wrong := []string{"closed"}, error(nil)
+	w.b.cfg.Groups = func(_ context.Context, c ovncontext.Context) ([]string, error) {
+		if c.Interface.UID != "n" {
+			t.Errorf("asked for %+v", c.Interface)
+		}
+		return now, wrong
+	}
+	v := w.vm("v", "n")
+	groups := func() []string {
+		ep, err := w.b.endpoint(t.Context(), "n")
+		must(t, err)
+		if ep == nil {
+			return []string{"no Endpoint"}
+		}
+		return ep.Spec.Groups
+	}
+	wrong = errors.New("the store does not answer")
+	if err := v.commit(2, "h1", active); err == nil || groups()[0] != "no Endpoint" {
+		t.Fatalf("it starts without knowing them: %v, %v", err, groups())
+	}
+	wrong = nil
+	must(t, v.commit(2, "h1", active))
+	if got := groups(); !slices.Equal(got, now) {
+		t.Fatalf("it starts with %v", got)
+	}
 }
 
 // Mutation waitsForAll: a Fence of a run on a lost host is answered once the drop is on record,

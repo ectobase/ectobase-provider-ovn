@@ -26,6 +26,9 @@ const blocked = time.Minute
 // come in the order in which they name each other, and each only below the one with the right ID,
 // so that two networks are never mixed.
 //
+// An interface gets the groups that it had when the VM got it. Their rules are not in the context: a group that is lost
+// as well allows nothing, and the interface says so.
+//
 // None of it is ephemeral, also what the controller had made: a user may have chosen since to keep
 // it. It is left when the VM goes, and the user can delete it.
 //
@@ -47,7 +50,7 @@ func (n *network) makeAgain(ctx context.Context, key client.ObjectKey) (time.Dur
 	v := &ovnv1alpha1.VPC{ObjectMeta: in(c.VPC.Name)}
 	s := &ovnv1alpha1.Subnet{ObjectMeta: in(c.Subnet.Name), Spec: ovnv1alpha1.SubnetSpec{VPCRef: ovnv1alpha1.LocalReference{Name: c.VPC.Name}, IPv4: c.Subnet.IPv4, IPv6: c.Subnet.IPv6}}
 	subnet := ovnv1alpha1.LocalReference{Name: c.Subnet.Name}
-	i := &ovnv1alpha1.NetworkInterface{ObjectMeta: in(c.Interface.Name), Spec: ovnv1alpha1.NetworkInterfaceSpec{SubnetRef: subnet}}
+	i := &ovnv1alpha1.NetworkInterface{ObjectMeta: in(c.Interface.Name), Spec: ovnv1alpha1.NetworkInterfaceSpec{SubnetRef: subnet, SecurityGroups: c.Groups}}
 	id := func(has *types.UID, want types.UID) func() (string, string) {
 		return func() (string, string) { return string(*has), string(want) }
 	}

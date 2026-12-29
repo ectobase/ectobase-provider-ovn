@@ -108,6 +108,8 @@ func shown(o client.Object) (w what) {
 			w.user = o.Status.UsedBy.UID
 		}
 		c(o.Status.Conditions)
+	case *ovnv1alpha1.SecurityGroup:
+		c(o.Status.Conditions)
 	case *ovnv1alpha1.NetworkInterface:
 		w.id, w.addresses = o.Status.ID, strings.Join(o.Status.Addresses, ",")
 		if o.Status.UsedBy != nil {
@@ -159,6 +161,14 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			return nil
 		}
 		return named(ns, s.Spec.VPCRef.Name)
+	}
+	// groupNamed is the SecurityGroup of a GroupState.
+	groupNamed := func(ctx context.Context, state string) (rs []reconcile.Request) {
+		id, name, _ := strings.Cut(state, ".")
+		for _, v := range list(ctx, &ovnv1alpha1.VPCList{}, client.MatchingFields{byID: id}) {
+			rs = append(rs, named(v.Namespace, name)...)
+		}
+		return rs
 	}
 	return errors.Join(
 		run(add("vpcs").For(&ovnv1alpha1.VPC{}).
@@ -227,10 +237,42 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{byID: o.GetName()})
 			})).
+			Watches(&ovnv1alpha1.SecurityGroup{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{inGroup: o.GetName()})
+			}), builder.WithPredicates(comesOrGoes())).
 			WatchesRawSource(n.machines.events(func() []string { return nil }, func(uid string) []reconcile.Request {
 				return list(context.Background(), &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{byUser: uid})
 			})).
 			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindInterface))), 8, plain(n.reconcileInterface)),
+
+		run(add("groups").For(&ovnv1alpha1.SecurityGroup{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// Rules name others.
+			Watches(&ovnv1alpha1.SecurityGroup{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.SecurityGroupList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byPeer: o.GetName()})
+			}), builder.WithPredicates(comesOrGoes())).
+			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.SecurityGroupList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byVPC: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&dataplanev1alpha1.GroupState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return groupNamed(ctx, o.GetName())
+			})).
+			Watches(&dataplanev1alpha1.HostState{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				for _, l := range o.(*dataplanev1alpha1.HostState).Status.LeftOut {
+					rs = append(rs, groupNamed(ctx, l.Group)...)
+				}
+				return rs
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool { // it says something every few seconds
+				return !equality.Semantic.DeepEqual(e.ObjectOld.(*dataplanev1alpha1.HostState).Status.LeftOut, e.ObjectNew.(*dataplanev1alpha1.HostState).Status.LeftOut)
+			}})), 4, plain(n.reconcileGroup)),
+
+		run(add("groupstates").For(&dataplanev1alpha1.GroupState{}).
+			Watches(&ovnv1alpha1.SecurityGroup{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &dataplanev1alpha1.GroupStateList{}, client.MatchingFields{byGroup: o.GetName()})
+			}), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &dataplanev1alpha1.GroupStateList{}, client.MatchingFields{inVPC: string(o.(*ovnv1alpha1.VPC).Status.ID)})
+			}), builder.WithPredicates(deletions())),
+			1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileGroupState(ctx, k.Name) })),
 
 		run(add("claims").For(&recordv1alpha1.Claim{}).
 			Watches(&ovnv1alpha1.VPC{}, of(claimsOf(list, kindVPC)), builder.WithPredicates(deletions())).
@@ -296,6 +338,10 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 
 func deletions() predicate.Predicate {
 	return predicate.Funcs{CreateFunc: func(event.CreateEvent) bool { return false }, UpdateFunc: func(event.UpdateEvent) bool { return false }}
+}
+
+func comesOrGoes() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }}
 }
 
 func claimsOf(list func(context.Context, client.ObjectList, ...client.ListOption) []reconcile.Request, kind string) func(context.Context, client.Object) []reconcile.Request {

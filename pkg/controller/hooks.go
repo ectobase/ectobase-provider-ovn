@@ -193,6 +193,7 @@ func (n *network) contextOf(ctx context.Context, i *ovnv1alpha1.NetworkInterface
 		VPC:       ovncontext.Numbered{UID: v.Status.ID, Number: state.Spec.Number, Name: v.Name},
 		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: s.Status.ID, Number: in.Number, Name: s.Name}, IPv4: s.Spec.IPv4, IPv6: s.Spec.IPv6},
 		Interface: ovncontext.Numbered{UID: i.Status.ID, Number: port, Name: i.Name},
+		Groups:    i.Spec.SecurityGroups,
 	}
 	as, err := n.addressesOf(ctx, i, s)
 	if err != nil {

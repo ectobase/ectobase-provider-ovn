@@ -46,6 +46,7 @@ import (
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/identity"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 )
 
 // The indexes that Client has to have (Index).
@@ -89,6 +90,9 @@ type Config struct {
 	// before a cell is told NOT_DELEGATED. Without it no record is deleted.
 	Machines   func(ctx context.Context) (map[string]bool, error)
 	GCInterval time.Duration
+	// Groups are the security groups that a network interface has now, for its new Endpoint. Without it
+	// they are those of the context.
+	Groups func(ctx context.Context, network ovncontext.Context) ([]string, error)
 	// CloseTimeout is how long a host has to close the port of a run that was fenced. Then it
 	// is dropped. Default 30 s.
 	CloseTimeout time.Duration
