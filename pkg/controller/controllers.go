@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -236,9 +237,16 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			Watches(&ovnv1alpha1.Subnet{}, of(claimsOf(list, kindSubnet)), builder.WithPredicates(deletions())).
 			Watches(&ovnv1alpha1.IPAddress{}, of(claimsOf(list, kindAddress)), builder.WithPredicates(deletions())).
 			Watches(&ovnv1alpha1.NetworkInterface{}, of(claimsOf(list, kindInterface)), builder.WithPredicates(deletions())).
+			// Also one that lost a Subnet: the Subnet may be gone before that is seen here. An update asks for the old one too.
 			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
-				return list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(types.UID(o.GetName()))})
-			}), builder.WithPredicates(deletions())).
+				rs := list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(types.UID(o.GetName()))})
+				for _, s := range o.(*dataplanev1alpha1.VPCState).Spec.Subnets {
+					rs = append(rs, list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(s.UID)})...)
+				}
+				return rs
+			}), builder.WithPredicates(predicate.Funcs{CreateFunc: func(event.CreateEvent) bool { return false }, UpdateFunc: func(e event.UpdateEvent) bool {
+				return !equality.Semantic.DeepEqual(e.ObjectOld.(*dataplanev1alpha1.VPCState).Spec.Subnets, e.ObjectNew.(*dataplanev1alpha1.VPCState).Spec.Subnets)
+			}})).
 			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				e := o.(*dataplanev1alpha1.Endpoint)
 				rs := list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(types.UID(e.Name))})

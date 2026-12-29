@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -22,6 +24,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/api/record"
@@ -393,6 +396,29 @@ func TestFull(t *testing.T) {
 	w.says(late, "none is free")
 	must(t, w.own.Delete(t.Context(), all[2]))
 	w.ready(reasonAvailable, late)
+}
+
+// The number of a Subnet goes back once its VPCState lost it, also if the controller looked at the claim before
+// it saw that. Here a Subnet went while there was no controller.
+func TestNumberGoesBack(t *testing.T) {
+	w, v, _ := tenant(t)
+	w.stop()
+	state := &dataplanev1alpha1.VPCState{}
+	must(t, w.own.Get(t.Context(), client.ObjectKey{Name: string(v.Status.ID)}, state))
+	const number = dataplane.LastNumber
+	state.Spec.Subnets = append(state.Spec.Subnets, dataplanev1alpha1.SubnetState{UID: "lost", Number: number, IPv4: "10.9.0.0/24"})
+	must(t, w.own.Update(t.Context(), state))
+	value := strconv.Itoa(int(number))
+	claim := &recordv1alpha1.Claim{ObjectMeta: metav1.ObjectMeta{Name: record.ClaimName(record.ScopeNumbers, value)},
+		Spec: recordv1alpha1.ClaimSpec{Scope: record.ScopeNumbers, Value: value, Owner: "lost", Object: objectKey(kindSubnet, client.ObjectKey{Namespace: "tenant", Name: "lost"})}}
+	w.create(claim)
+	w.lead()
+	eventually(t, "the number goes back", func() error {
+		if err := w.own.Get(t.Context(), client.ObjectKeyFromObject(claim), claim); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("%v, %+v", err, claim.Spec)
+		}
+		return nil
+	})
 }
 
 // A VM moves live, within a cell and to another one, and keeps all that it has.
