@@ -382,7 +382,8 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits m
 // as it is now, and each switch or router whose number is another one's. What is still right stays, so
 // its VMs go on. An address or a number that got another owner has no rights from before here. So the
 // host may say that it applied all, though this VPC lacks what is new. The groups are written, for the ports
-// that stay: a right that was taken away ends here too.
+// that stay: a right that was taken away ends here too. Without such a port there are none, or a VPC that was
+// just taken away as a whole would get them again.
 func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
 	if r := have.router; r != nil && r.Options["requested-tnl-key"] != strconv.Itoa(int(v.Number)) {
 		t.vpc(have, &vpcRows{})
@@ -416,6 +417,9 @@ func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
 			gone = append(gone, was.UUID)
 		}
 		t.refer(s.row, &s.row.Ports, ovsdb.MutateOperationDelete, gone)
+	}
+	if len(stay) == 0 {
+		groups = groupRows{}
 	}
 	t.groups(have.groups, groups, stay)
 }
