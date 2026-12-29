@@ -63,7 +63,9 @@ A port and its rules come in one step, and closed. So a VM never runs without it
 | a host | – | its VMs, until they have been cut off and start elsewhere |
 
 Restarts of all of OVN on a host were tried with 5,000 known VMs, and no connection was lost. For that, Open vSwitch has to be held for
-about 2 seconds, until its flows are back. New connections wait for up to 3 seconds. An update from one version to another was not tried.
+about 2 seconds, until its flows are back. New connections wait for up to 3 seconds. New is
+also one that had no second answer yet when Open vSwitch stopped. If two hosts restart one after the other, a new connection between them
+waits for both. An update from one version to another was not tried.
 
 ## Cutting off a VM { #cut-off }
 

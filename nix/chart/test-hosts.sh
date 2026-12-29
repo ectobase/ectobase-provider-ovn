@@ -290,6 +290,10 @@ restarts() {
   guest one/app "(while :; do date +%s; sleep 1; done | nc $web 9) >/dev/null 2>&1 &"
   for pods in daemonset/ovn-openvswitch deployment/ovn-node-host-1 deployment/ovn-node-host-2; do
     guest one/app "ping -i 0.2 -c 300 $web > /tmp/ping 2>&1 &"
+    # The kernel knows a connection from its second answer on. A new one has to wait for Open vSwitch.
+    # shellcheck disable=SC2329 # until_ok calls it
+    known() { guest one/app 'grep seq=5 /tmp/ping'; }
+    until_ok 30 "the pings do not begin" known
     kubectl -n "$ns" rollout restart "$pods"
     kubectl -n "$ns" rollout status "$pods" --timeout=120s
     until_ok 60 "a host does not get ready again" both_in_service
@@ -297,7 +301,10 @@ restarts() {
     until_ok 120 "the pings do not end" pinged
     sent=$(pinged)
     say "over a restart of $pods: $sent"
-    [ "$(awk '{print $1 - $4}' <<< "$sent")" -le 10 ] || fail "more than two seconds without a network"
+    if [ "$(awk '{print $1 - $4}' <<< "$sent")" -gt 10 ]; then
+      guest one/app 'grep -o seq=.* /tmp/ping' | awk -F '[= ]' '$2 > last + 1 {print "no answer to ping " last + 1 " to " $2 - 1} {last = $2}'
+      fail "more than two seconds without a network"
+    fi
   done
   # shellcheck disable=SC2016 # for the guest
   guest one/web '[ $(($(date +%s) - $(tail -n 1 /tmp/stream))) -lt 10 ]' || fail "the open connection is gone"
