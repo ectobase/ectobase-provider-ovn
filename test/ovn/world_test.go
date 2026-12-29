@@ -224,7 +224,9 @@ func (w *world) boot(vpc types.UID, subnet, name string, n int32, h string) *vm 
 		w.vpcs[vpc].Endpoints[endpoint] = e
 	}
 	remove := func() {
-		output("ip", "-n", h, "link", "del", g.tap)
+		for on := range w.taps { // it may have moved
+			output("ip", "-n", on, "link", "del", g.tap)
+		}
 		output("ip", "netns", "del", g.ns)
 	}
 	remove() // of a run that was killed
