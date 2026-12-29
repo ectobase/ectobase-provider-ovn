@@ -8,6 +8,7 @@
 #   up       core, this provider, one for VMs and one for disks, two VPCs with the same addresses, and the VMs
 #            web (tenant one) and other (tenant two), both on host-1
 #   moves    a VM on host-2 has the network of its subnet, moves to host-1 and back
+#   groups   who reaches web, as its security group says: a rule comes while the VMs run, and one of them moves
 #   restarts Open vSwitch and OVN start again under open connections
 #   closed   host-2 is lost for core, but its agent hears of it: the VM starts again, and the old one is off the net
 #   dropped  the same, but the agent and OVN of host-2 are dead too
@@ -226,6 +227,59 @@ moves() {
     reaches one/app one/web "$(name one/web)"
   done
   gone one/app
+}
+
+# in_groups VM GROUP...: gives the interface of a VM these groups, and no others.
+in_groups() {
+  local nic
+  nic=$(kubectl -n "${1%/*}" get networkinterfaces.ovn.ectobase.dev -o json | jq -r --arg vm "${1#*/}" '.items[] | select(.status.usedBy.name == $vm) | .metadata.name')
+  kubectl -n "${1%/*}" patch networkinterfaces.ovn.ectobase.dev "$nic" --type=merge -p "$(jq -cn '{spec: {securityGroups: $ARGS.positional}}' --args "${@:2}")"
+}
+# silent_for FROM TO: none of the two addresses of TO answers FROM.
+silent_for() { ! asks "$1" "$(address "$2" IPv4)" && ! asks "$1" "[$(address "$2" IPv6)]"; }
+asks() { guest "$1" "wget -qO- -T 2 http://$2/"; }
+pings() { guest "$1" "ping -c 2 -W 1 $(address "$2" IPv4)"; }
+
+groups() {
+  local before
+  kubectl -n one apply -f - <<'Y'
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata: {name: apps}
+spec: {vpcRef: {name: vpc}}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata: {name: web}
+spec: {vpcRef: {name: vpc}, ingress: [{from: {group: {name: apps}}, ports: [{protocol: TCP, port: 80}]}]}
+Y
+  kubectl -n one wait securitygroups.ovn.ectobase.dev/apps securitygroups.ovn.ectobase.dev/web --for=condition=Ready --timeout=60s
+  boot one/app Subnet/back host-2
+  reaches one/app one/web "$(name one/web)"
+  pings one/app one/web || fail "without a group, one/app does not reach one/web"
+
+  in_groups one/web web
+  until_ok 30 "one/web is open to all, though its group is not" silent_for one/app one/web
+  reaches one/web one/app "$(name one/app)" # sending is free
+  in_groups one/app apps
+  reaches one/app one/web "$(name one/web)"
+  ! pings one/app one/web || fail "the rule is for TCP, and a ping gets through"
+
+  before=$(epoch one/app)
+  drain host-2 true
+  until_ok 180 "one/app does not leave host-2" runs one/app host-1 "$before"
+  drain host-2 false
+  set_up one/app
+  reaches one/app one/web "$(name one/web)"
+  ! pings one/app one/web || fail "after a move the rule is not the same"
+
+  in_groups one/app
+  until_ok 30 "one/app has left the group, and still reaches one/web" silent_for one/app one/web
+  in_groups one/web
+  reaches one/app one/web "$(name one/web)"
+  gone one/app
+  kubectl -n one delete securitygroups.ovn.ectobase.dev apps web --timeout=60s
+  say "the groups decide who reaches one/web"
 }
 
 restarts() {

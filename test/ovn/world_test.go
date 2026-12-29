@@ -43,7 +43,7 @@ type world struct {
 	links      map[string]*netlink.Handle
 }
 
-const patience = 20 * time.Second
+var patience = 20 * time.Second
 
 // newWorld has two VPCs with the same ranges, for IPv4 and IPv6.
 func newWorld(t *testing.T) *world {
