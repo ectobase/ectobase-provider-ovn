@@ -53,6 +53,46 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*GroupRule)(nil), (*dataplane.GroupRule)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_GroupRule_To_dataplane_GroupRule(a.(*GroupRule), b.(*dataplane.GroupRule), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.GroupRule)(nil), (*GroupRule)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_GroupRule_To_v1alpha1_GroupRule(a.(*dataplane.GroupRule), b.(*GroupRule), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*GroupState)(nil), (*dataplane.GroupState)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_GroupState_To_dataplane_GroupState(a.(*GroupState), b.(*dataplane.GroupState), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.GroupState)(nil), (*GroupState)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_GroupState_To_v1alpha1_GroupState(a.(*dataplane.GroupState), b.(*GroupState), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*GroupStateList)(nil), (*dataplane.GroupStateList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_GroupStateList_To_dataplane_GroupStateList(a.(*GroupStateList), b.(*dataplane.GroupStateList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.GroupStateList)(nil), (*GroupStateList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_GroupStateList_To_v1alpha1_GroupStateList(a.(*dataplane.GroupStateList), b.(*GroupStateList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*GroupStateSpec)(nil), (*dataplane.GroupStateSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_GroupStateSpec_To_dataplane_GroupStateSpec(a.(*GroupStateSpec), b.(*dataplane.GroupStateSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.GroupStateSpec)(nil), (*GroupStateSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(a.(*dataplane.GroupStateSpec), b.(*GroupStateSpec), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*HostState)(nil), (*dataplane.HostState)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_HostState_To_dataplane_HostState(a.(*HostState), b.(*dataplane.HostState), scope)
 	}); err != nil {
@@ -93,6 +133,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*LeftOut)(nil), (*dataplane.LeftOut)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_LeftOut_To_dataplane_LeftOut(a.(*LeftOut), b.(*dataplane.LeftOut), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.LeftOut)(nil), (*LeftOut)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_LeftOut_To_v1alpha1_LeftOut(a.(*dataplane.LeftOut), b.(*LeftOut), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*Place)(nil), (*dataplane.Place)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_Place_To_dataplane_Place(a.(*Place), b.(*dataplane.Place), scope)
 	}); err != nil {
@@ -100,6 +150,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*dataplane.Place)(nil), (*Place)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_dataplane_Place_To_v1alpha1_Place(a.(*dataplane.Place), b.(*Place), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*PortRange)(nil), (*dataplane.PortRange)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_PortRange_To_dataplane_PortRange(a.(*PortRange), b.(*dataplane.PortRange), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.PortRange)(nil), (*PortRange)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_PortRange_To_v1alpha1_PortRange(a.(*dataplane.PortRange), b.(*PortRange), scope)
 	}); err != nil {
 		return err
 	}
@@ -254,6 +314,94 @@ func Convert_dataplane_EndpointSpec_To_v1alpha1_EndpointSpec(in *dataplane.Endpo
 	return autoConvert_dataplane_EndpointSpec_To_v1alpha1_EndpointSpec(in, out, s)
 }
 
+func autoConvert_v1alpha1_GroupRule_To_dataplane_GroupRule(in *GroupRule, out *dataplane.GroupRule, s conversion.Scope) error {
+	*out = *(*dataplane.GroupRule)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_GroupRule_To_dataplane_GroupRule is an autogenerated conversion function.
+func Convert_v1alpha1_GroupRule_To_dataplane_GroupRule(in *GroupRule, out *dataplane.GroupRule, s conversion.Scope) error {
+	return autoConvert_v1alpha1_GroupRule_To_dataplane_GroupRule(in, out, s)
+}
+
+func autoConvert_dataplane_GroupRule_To_v1alpha1_GroupRule(in *dataplane.GroupRule, out *GroupRule, s conversion.Scope) error {
+	*out = *(*GroupRule)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_GroupRule_To_v1alpha1_GroupRule is an autogenerated conversion function.
+func Convert_dataplane_GroupRule_To_v1alpha1_GroupRule(in *dataplane.GroupRule, out *GroupRule, s conversion.Scope) error {
+	return autoConvert_dataplane_GroupRule_To_v1alpha1_GroupRule(in, out, s)
+}
+
+func autoConvert_v1alpha1_GroupState_To_dataplane_GroupState(in *GroupState, out *dataplane.GroupState, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_GroupStateSpec_To_dataplane_GroupStateSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_GroupState_To_dataplane_GroupState is an autogenerated conversion function.
+func Convert_v1alpha1_GroupState_To_dataplane_GroupState(in *GroupState, out *dataplane.GroupState, s conversion.Scope) error {
+	return autoConvert_v1alpha1_GroupState_To_dataplane_GroupState(in, out, s)
+}
+
+func autoConvert_dataplane_GroupState_To_v1alpha1_GroupState(in *dataplane.GroupState, out *GroupState, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_dataplane_GroupState_To_v1alpha1_GroupState is an autogenerated conversion function.
+func Convert_dataplane_GroupState_To_v1alpha1_GroupState(in *dataplane.GroupState, out *GroupState, s conversion.Scope) error {
+	return autoConvert_dataplane_GroupState_To_v1alpha1_GroupState(in, out, s)
+}
+
+func autoConvert_v1alpha1_GroupStateList_To_dataplane_GroupStateList(in *GroupStateList, out *dataplane.GroupStateList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]dataplane.GroupState)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_GroupStateList_To_dataplane_GroupStateList is an autogenerated conversion function.
+func Convert_v1alpha1_GroupStateList_To_dataplane_GroupStateList(in *GroupStateList, out *dataplane.GroupStateList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_GroupStateList_To_dataplane_GroupStateList(in, out, s)
+}
+
+func autoConvert_dataplane_GroupStateList_To_v1alpha1_GroupStateList(in *dataplane.GroupStateList, out *GroupStateList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]GroupState)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_dataplane_GroupStateList_To_v1alpha1_GroupStateList is an autogenerated conversion function.
+func Convert_dataplane_GroupStateList_To_v1alpha1_GroupStateList(in *dataplane.GroupStateList, out *GroupStateList, s conversion.Scope) error {
+	return autoConvert_dataplane_GroupStateList_To_v1alpha1_GroupStateList(in, out, s)
+}
+
+func autoConvert_v1alpha1_GroupStateSpec_To_dataplane_GroupStateSpec(in *GroupStateSpec, out *dataplane.GroupStateSpec, s conversion.Scope) error {
+	*out = *(*dataplane.GroupStateSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_GroupStateSpec_To_dataplane_GroupStateSpec is an autogenerated conversion function.
+func Convert_v1alpha1_GroupStateSpec_To_dataplane_GroupStateSpec(in *GroupStateSpec, out *dataplane.GroupStateSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_GroupStateSpec_To_dataplane_GroupStateSpec(in, out, s)
+}
+
+func autoConvert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(in *dataplane.GroupStateSpec, out *GroupStateSpec, s conversion.Scope) error {
+	*out = *(*GroupStateSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec is an autogenerated conversion function.
+func Convert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(in *dataplane.GroupStateSpec, out *GroupStateSpec, s conversion.Scope) error {
+	return autoConvert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(in, out, s)
+}
+
 func autoConvert_v1alpha1_HostState_To_dataplane_HostState(in *HostState, out *dataplane.HostState, s conversion.Scope) error {
 	out.ObjectMeta = in.ObjectMeta
 	if err := Convert_v1alpha1_HostStateSpec_To_dataplane_HostStateSpec(&in.Spec, &out.Spec, s); err != nil {
@@ -348,6 +496,26 @@ func Convert_dataplane_HostStateStatus_To_v1alpha1_HostStateStatus(in *dataplane
 	return autoConvert_dataplane_HostStateStatus_To_v1alpha1_HostStateStatus(in, out, s)
 }
 
+func autoConvert_v1alpha1_LeftOut_To_dataplane_LeftOut(in *LeftOut, out *dataplane.LeftOut, s conversion.Scope) error {
+	*out = *(*dataplane.LeftOut)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_LeftOut_To_dataplane_LeftOut is an autogenerated conversion function.
+func Convert_v1alpha1_LeftOut_To_dataplane_LeftOut(in *LeftOut, out *dataplane.LeftOut, s conversion.Scope) error {
+	return autoConvert_v1alpha1_LeftOut_To_dataplane_LeftOut(in, out, s)
+}
+
+func autoConvert_dataplane_LeftOut_To_v1alpha1_LeftOut(in *dataplane.LeftOut, out *LeftOut, s conversion.Scope) error {
+	*out = *(*LeftOut)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_LeftOut_To_v1alpha1_LeftOut is an autogenerated conversion function.
+func Convert_dataplane_LeftOut_To_v1alpha1_LeftOut(in *dataplane.LeftOut, out *LeftOut, s conversion.Scope) error {
+	return autoConvert_dataplane_LeftOut_To_v1alpha1_LeftOut(in, out, s)
+}
+
 func autoConvert_v1alpha1_Place_To_dataplane_Place(in *Place, out *dataplane.Place, s conversion.Scope) error {
 	*out = *(*dataplane.Place)(unsafe.Pointer(in))
 	return nil
@@ -366,6 +534,26 @@ func autoConvert_dataplane_Place_To_v1alpha1_Place(in *dataplane.Place, out *Pla
 // Convert_dataplane_Place_To_v1alpha1_Place is an autogenerated conversion function.
 func Convert_dataplane_Place_To_v1alpha1_Place(in *dataplane.Place, out *Place, s conversion.Scope) error {
 	return autoConvert_dataplane_Place_To_v1alpha1_Place(in, out, s)
+}
+
+func autoConvert_v1alpha1_PortRange_To_dataplane_PortRange(in *PortRange, out *dataplane.PortRange, s conversion.Scope) error {
+	*out = *(*dataplane.PortRange)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_PortRange_To_dataplane_PortRange is an autogenerated conversion function.
+func Convert_v1alpha1_PortRange_To_dataplane_PortRange(in *PortRange, out *dataplane.PortRange, s conversion.Scope) error {
+	return autoConvert_v1alpha1_PortRange_To_dataplane_PortRange(in, out, s)
+}
+
+func autoConvert_dataplane_PortRange_To_v1alpha1_PortRange(in *dataplane.PortRange, out *PortRange, s conversion.Scope) error {
+	*out = *(*PortRange)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_PortRange_To_v1alpha1_PortRange is an autogenerated conversion function.
+func Convert_dataplane_PortRange_To_v1alpha1_PortRange(in *dataplane.PortRange, out *PortRange, s conversion.Scope) error {
+	return autoConvert_dataplane_PortRange_To_v1alpha1_PortRange(in, out, s)
 }
 
 func autoConvert_v1alpha1_SubnetState_To_dataplane_SubnetState(in *SubnetState, out *dataplane.SubnetState, s conversion.Scope) error {

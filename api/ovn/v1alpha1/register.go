@@ -35,6 +35,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&Subnet{}, &SubnetList{},
 		&IPAddress{}, &IPAddressList{},
 		&NetworkInterface{}, &NetworkInterfaceList{},
+		&SecurityGroup{}, &SecurityGroupList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

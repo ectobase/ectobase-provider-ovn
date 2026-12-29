@@ -22,6 +22,7 @@ import (
 	"go.opendefense.cloud/kit/apiserver/rest"
 
 	dataplaneinstall "github.com/ectobase/ectobase-provider-ovn/api/dataplane/install"
+	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
 	ovninstall "github.com/ectobase/ectobase-provider-ovn/api/ovn/install"
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordinstall "github.com/ectobase/ectobase-provider-ovn/api/record/install"
@@ -35,7 +36,16 @@ func TestRoundTrip(t *testing.T) {
 	}
 	codecs := serializer.NewCodecFactory(scheme)
 	raw := func(serializer.CodecFactory) []any {
-		return []any{func(r *runtime.RawExtension, _ randfill.Continue) { r.Raw = []byte(`{"epoch":1}`) }}
+		return []any{
+			func(r *runtime.RawExtension, _ randfill.Continue) { r.Raw = []byte(`{"epoch":1}`) },
+			// JSON has no list that is there and null.
+			func(s *ovn.SecurityGroupSpec, c randfill.Continue) {
+				c.FillNoCustom(s)
+				if s.Egress != nil && *s.Egress == nil {
+					*s.Egress = []ovn.EgressRule{}
+				}
+			},
+		}
 	}
 	f := fuzzer.FuzzerFor(fuzzer.MergeFuzzerFuncs(metafuzzer.Funcs, raw), rand.NewSource(rand.Int63()), codecs)
 	roundtrip.RoundTripTypesWithoutProtobuf(t, scheme, codecs, f, nil)
@@ -64,7 +74,7 @@ func TestExamples(t *testing.T) {
 		}
 		kinds++
 	}
-	if kinds != 5 {
+	if kinds != 6 {
 		t.Errorf("%d objects", kinds)
 	}
 }

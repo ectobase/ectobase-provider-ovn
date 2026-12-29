@@ -148,7 +148,7 @@ func TestKinds(t *testing.T) {
 			}
 		}
 	}
-	if n < 13 {
+	if n < 15 {
 		t.Errorf("the server says only %d kinds", n)
 	}
 }

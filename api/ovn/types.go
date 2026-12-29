@@ -191,6 +191,10 @@ type NetworkInterfaceSpec struct {
 	// family of the subnet without one, the interface gets a free address, which stays the
 	// same as long as the interface is there. They cannot be changed.
 	Addresses []string
+	// SecurityGroups are the names of SecurityGroups of the VPC. What any of them allows is
+	// allowed. Without one, everything from the VPC comes in, and nothing from outside. They can
+	// be changed while a VM runs.
+	SecurityGroups []string
 	// Ephemeral: the interface goes with the VM that uses it. The provider sets it on those
 	// that it makes for a Machine that names a Subnet. Set it to false to keep such an
 	// interface, with its addresses. It cannot be set to true later.
@@ -246,4 +250,96 @@ type NetworkInterfaceList struct {
 	metav1.ListMeta
 
 	Items []NetworkInterface
+}
+
+// Protocol is TCP, UDP or ICMP.
+type Protocol string
+
+// The protocols. ICMP is that of both families.
+const (
+	ProtocolTCP  Protocol = "TCP"
+	ProtocolUDP  Protocol = "UDP"
+	ProtocolICMP Protocol = "ICMP"
+)
+
+// Peer is the other side of a rule: a group or a prefix, and not both.
+type Peer struct {
+	// Group names a SecurityGroup of the same VPC. It stands for all addresses of the
+	// interfaces that name it.
+	Group *LocalReference
+	// Prefix is a range of IPv4 or IPv6 addresses, such as 10.0.0.0/8, or 192.0.2.7/32 for one.
+	// For a whole subnet it costs the hosts much less than a group.
+	Prefix string
+}
+
+// PortRange is a protocol, and one or more of its ports.
+type PortRange struct {
+	// Protocol is TCP, UDP or ICMP.
+	Protocol Protocol
+	// Port is the port at the side that is connected to, or the first of several. Without it
+	// every port is meant. ICMP has none.
+	Port int32
+	// EndPort is the last port. Without it only port is meant.
+	EndPort int32
+}
+
+// IngressRule says what may come in.
+type IngressRule struct {
+	// From is who may send.
+	From Peer
+	// Ports are the protocols and ports. Without any, all of them are meant.
+	Ports []PortRange
+}
+
+// EgressRule says what may go out.
+type EgressRule struct {
+	// To is who may be sent to.
+	To Peer
+	// Ports are the protocols and ports. Without any, all of them are meant.
+	Ports []PortRange
+}
+
+// SecurityGroupSpec says what the interfaces of a group may get and send. Rules only allow. The
+// answers to what is allowed need no rule.
+type SecurityGroupSpec struct {
+	// VPCRef names the VPC that the group belongs to. It cannot be changed.
+	VPCRef LocalReference
+	// Ingress says what may come in. Without rules nothing may.
+	Ingress []IngressRule
+	// Egress says what may go out. Leave it out, and the group says nothing about it: an interface
+	// sends what it wants until one of its groups has egress. An empty list allows nothing. DHCP
+	// always works.
+	Egress *[]EgressRule
+}
+
+// SecurityGroupStatus is what the provider says of a SecurityGroup.
+type SecurityGroupStatus struct {
+	// Conditions has Ready: every rule can be put into effect. Its reason says which cannot, for
+	// example as it names a group that is not there, or one that is too large. What such a rule
+	// allows stays closed, and the others are in effect.
+	Conditions []metav1.Condition
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// SecurityGroup says what the interfaces that name it may get and send. An interface with several
+// groups may do what any of them allows. One that names no group gets everything from its VPC and
+// nothing from outside, and sends what it wants. One that names a group that is not there gets
+// nothing by it.
+type SecurityGroup struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   SecurityGroupSpec
+	Status SecurityGroupStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// SecurityGroupList is a list of SecurityGroups.
+type SecurityGroupList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []SecurityGroup
 }

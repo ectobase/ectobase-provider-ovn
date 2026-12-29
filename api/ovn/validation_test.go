@@ -279,3 +279,125 @@ func TestTheIDNeverChanges(t *testing.T) {
 		t.Error("who makes one says which network it is")
 	}
 }
+
+func TestSecurityGroup(t *testing.T) {
+	web, tcp := Peer{Group: &LocalReference{Name: "web"}}, PortRange{Protocol: ProtocolTCP, Port: 443}
+	many := func(n int) (rs []IngressRule) {
+		for range n {
+			rs = append(rs, IngressRule{From: web})
+		}
+		return rs
+	}
+	in := func(from Peer, ports ...PortRange) SecurityGroupSpec {
+		return SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}, Ingress: []IngressRule{{From: from, Ports: ports}}}
+	}
+	prefix := func(s string) SecurityGroupSpec { return in(Peer{Prefix: s}) }
+	for name, c := range map[string]struct {
+		spec SecurityGroupSpec
+		want string
+	}{
+		"nothing comes in":       {SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}}, ""},
+		"nothing goes out":       {SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}, Egress: &[]EgressRule{}}, ""},
+		"a group":                {in(web), ""},
+		"a port":                 {in(web, tcp), ""},
+		"some ports":             {in(web, PortRange{Protocol: ProtocolUDP, Port: 6000, EndPort: 6010}), ""},
+		"all of TCP":             {in(web, PortRange{Protocol: ProtocolTCP}), ""},
+		"ICMP":                   {in(web, PortRange{Protocol: ProtocolICMP}), ""},
+		"a prefix":               {prefix("10.0.0.0/8"), ""},
+		"IPv6":                   {prefix("fd00:0:0:9::/64"), ""},
+		"one address":            {prefix("192.0.2.7/32"), ""},
+		"the world":              {prefix("0.0.0.0/0"), ""},
+		"the world of IPv6":      {prefix("::/0"), ""},
+		"no VPC":                 {SecurityGroupSpec{}, "spec.vpcRef.name: Required"},
+		"from nobody":            {in(Peer{}), "spec.ingress[0].from: Required"},
+		"from two":               {in(Peer{Group: web.Group, Prefix: "10.0.0.0/8"}), "spec.ingress[0].from: Forbidden"},
+		"a group without a name": {in(Peer{Group: &LocalReference{}}), "spec.ingress[0].from.group.name: Required"},
+		"an address":             {prefix("192.0.2.7"), "did you mean 192.0.2.7/32"},
+		"not the first address":  {prefix("10.0.1.5/24"), "did you mean 10.0.1.0/24"},
+		"IPv6 not shortest":      {prefix("fd00:0::/64"), "did you mean fd00::/64"},
+		"IPv4 in IPv6":           {prefix("::ffff:10.0.0.0/104"), "spec.ingress[0].from.prefix"},
+		"no prefix":              {prefix("web"), "spec.ingress[0].from.prefix"},
+		"another protocol":       {in(web, PortRange{Protocol: "SCTP"}), "spec.ingress[0].ports[0].protocol: Unsupported"},
+		"no protocol":            {in(web, PortRange{Port: 80}), "spec.ingress[0].ports[0].protocol: Required"},
+		"ICMP with a port":       {in(web, PortRange{Protocol: ProtocolICMP, Port: 8}), "spec.ingress[0].ports[0].port: Forbidden"},
+		"too high a port":        {in(web, PortRange{Protocol: ProtocolTCP, Port: 65536}), "spec.ingress[0].ports[0].port"},
+		"a negative port":        {in(web, PortRange{Protocol: ProtocolTCP, Port: -1}), "spec.ingress[0].ports[0].port"},
+		"an end without a start": {in(web, PortRange{Protocol: ProtocolTCP, EndPort: 80}), "spec.ingress[0].ports[0].port: Required"},
+		"an end before the start": {in(web, PortRange{Protocol: ProtocolTCP, Port: 80, EndPort: 79}),
+			"spec.ingress[0].ports[0].endPort"},
+		"too high an end": {in(web, PortRange{Protocol: ProtocolTCP, Port: 80, EndPort: 65536}), "spec.ingress[0].ports[0].endPort"},
+		"to nobody": {SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}, Egress: &[]EgressRule{{Ports: []PortRange{tcp}}}},
+			"spec.egress[0].to: Required"},
+		"out to a bad port": {SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}, Egress: &[]EgressRule{{To: web, Ports: []PortRange{{}}}}},
+			"spec.egress[0].ports[0].protocol"},
+		"many rules":     {SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}, Ingress: many(MaxRules)}, ""},
+		"too many rules": {SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}, Ingress: many(MaxRules + 1)}, "spec.ingress: Too many"},
+		"too many ports": {in(web, make([]PortRange, MaxPorts+1)...), "spec.ingress[0].ports: Too many"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := &SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: "db"}, Spec: c.spec}
+			wants(t, g.Validate(context.Background()), c.want)
+			wants(t, g.ValidateUpdate(context.Background(), g), c.want)
+		})
+	}
+	long := &SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: "db.prod"}, Spec: in(web)}
+	wants(t, long.Validate(context.Background()), "metadata.name")
+}
+
+func TestSecurityGroupUpdate(t *testing.T) {
+	ctx := context.Background()
+	old := &SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: "db"}, Spec: SecurityGroupSpec{VPCRef: LocalReference{Name: "main"}}}
+	rules := old.DeepCopy()
+	rules.Spec.Ingress = []IngressRule{{From: Peer{Prefix: "10.0.0.0/8"}}}
+	wants(t, rules.ValidateUpdate(ctx, old), "")
+	moved := old.DeepCopy()
+	moved.Spec.VPCRef.Name = "other"
+	wants(t, moved.ValidateUpdate(ctx, old), "immutable")
+
+	// To say nothing about sending, and to forbid it, are two things.
+	closed := old.DeepCopy()
+	closed.Spec.Egress = &[]EgressRule{}
+	if !closed.SpecChanged(old) || !old.SpecChanged(closed) || closed.SpecChanged(closed.DeepCopy()) {
+		t.Error("an empty egress is taken for none")
+	}
+	old.Status.Conditions = []metav1.Condition{{Type: ConditionReady}}
+	if old.PrepareForCreate(ctx); old.Status.Conditions != nil {
+		t.Error("a user can write a status")
+	}
+	if len(old.Finalizers) > 0 {
+		t.Error("a group that is deleted waits for something: it allows nothing any more")
+	}
+	if got := old.SelectableFields().Get("spec.vpcRef.name"); got != "main" {
+		t.Errorf("spec.vpcRef.name = %q", got)
+	}
+}
+
+func TestGroupsOfAnInterface(t *testing.T) {
+	ctx := context.Background()
+	nic := func(groups ...string) *NetworkInterface {
+		return &NetworkInterface{Spec: NetworkInterfaceSpec{SubnetRef: LocalReference{Name: "web"}, SecurityGroups: groups}}
+	}
+	many := make([]string, MaxGroups+1)
+	for i := range many {
+		many[i] = "g" + strings.Repeat("x", i)
+	}
+	for name, c := range map[string]struct {
+		groups []string
+		want   string
+	}{
+		"none":      {nil, ""},
+		"some":      {[]string{"web", "db"}, ""},
+		"many":      {many[:MaxGroups], ""},
+		"too many":  {many, "spec.securityGroups: Too many"},
+		"twice":     {[]string{"web", "web"}, "spec.securityGroups[1]: Duplicate"},
+		"no name":   {[]string{""}, "spec.securityGroups[0]"},
+		"not a one": {[]string{"Web"}, "spec.securityGroups[0]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wants(t, nic(c.groups...).Validate(ctx), c.want)
+			// They change while a VM runs, also to none and back.
+			wants(t, nic(c.groups...).ValidateUpdate(ctx, nic("web")), c.want)
+			wants(t, nic(c.groups...).ValidateUpdate(ctx, nic()), c.want)
+		})
+	}
+}

@@ -65,6 +65,9 @@ type EndpointSpec struct {
 	Number int32
 	// Addresses are its addresses, at most one of each family.
 	Addresses []string
+	// Groups are the names of its SecurityGroups. One that has no GroupState allows nothing.
+	// Without any name, everything from the VPC may come in.
+	Groups []string
 	// Holder is the interface of a Machine that has it (HolderName). It passes on only once
 	// each run of the holder is closed or cut off. The hosts need not know it.
 	Holder string
@@ -101,6 +104,64 @@ type EndpointList struct {
 	metav1.ListMeta
 
 	Items []Endpoint
+}
+
+// PortRange is a protocol, and one or more of its ports.
+type PortRange struct {
+	// Protocol is TCP, UDP or ICMP.
+	Protocol string
+	// Port is the port, or the first of several. 0: every port.
+	Port int32
+	// EndPort is the last port. 0: only Port.
+	EndPort int32
+}
+
+// GroupRule allows something from or to a group or a prefix.
+type GroupRule struct {
+	// Group is the name of a group of the VPC. Its members are the Endpoints that name it.
+	Group string
+	// Prefix is a range of addresses.
+	Prefix string
+	// Ports are the protocols and ports. Without any, all of them are meant.
+	Ports []PortRange
+}
+
+// GroupStateSpec is what a host needs to know of a SecurityGroup.
+type GroupStateSpec struct {
+	// VPC is the UID of its VPC. A host lists and watches by it (the field selector
+	// spec.vpc).
+	VPC types.UID
+	// Group is the name of the SecurityGroup, which Endpoints and rules name it by.
+	Group string
+	// Ingress says what may come in to its members.
+	Ingress []GroupRule
+	// LimitsEgress: its members may only send what egress says. Without it the group says nothing
+	// about it.
+	LimitsEgress bool
+	// Egress says what they may send. Without rules nothing.
+	Egress []GroupRule
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// GroupState is a SecurityGroup for the hosts that have a VM in its VPC. Its name is
+// <UID of the VPC>.<name of the group> (GroupStateName), so there is one for each. Rules that
+// cannot be in effect are not in it.
+type GroupState struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec GroupStateSpec
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// GroupStateList is a list of GroupStates.
+type GroupStateList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []GroupState
 }
 
 // TunnelHostSpec is what the other hosts need to know of a host.
@@ -158,6 +219,15 @@ type HostStateSpec struct {
 	CatchUp *Version
 }
 
+// LeftOut is what of a group is not in effect on a host, as it needs more flows than there may
+// be. It stays closed.
+type LeftOut struct {
+	// Group is the name of the GroupState.
+	Group string
+	// Peers are the groups and prefixes that its rules name, and that stay out.
+	Peers []string
+}
+
 // HostStateStatus is what the host says of itself. It writes it every few seconds as a sign
 // of life, and at once when it closed a port.
 type HostStateStatus struct {
@@ -175,6 +245,8 @@ type HostStateStatus struct {
 	Ready bool
 	// Message says why it is not ready, or what is wrong with single VPCs while it is.
 	Message string
+	// LeftOut are the groups that are not all in effect on the host.
+	LeftOut []LeftOut
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

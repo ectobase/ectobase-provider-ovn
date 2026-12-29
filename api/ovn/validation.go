@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +32,14 @@ var (
 		netip.MustParsePrefix("169.254.0.0/16"),
 		netip.MustParsePrefix("224.0.0.0/3"),
 	}
+)
+
+// What there may be at most, so that one object stays small. How much of it a host takes is
+// another limit, which counts what the rules cost it.
+const (
+	MaxGroups = 16  // of an interface
+	MaxRules  = 200 // of a group, in each direction
+	MaxPorts  = 50  // of a rule
 )
 
 // Gateway is the gateway's address in a range: the first one.
@@ -252,6 +261,7 @@ func (o *NetworkInterface) SelectableFields() fields.Set {
 // its subnet and of two families.
 func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
 	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
+	errs = append(errs, validateGroups(o.Spec.SecurityGroups)...)
 	p := specPath.Child("addresses")
 	if n := len(o.Spec.Addresses); n > 2 {
 		errs = append(errs, field.TooMany(p, n, 2))
@@ -267,14 +277,32 @@ func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
 	return errs
 }
 
-// ValidateUpdate lets an interface be kept, and nothing else of the spec change. It never
-// goes from one user straight to another: the provider takes it from the first once that one
+func validateGroups(groups []string) field.ErrorList {
+	p := specPath.Child("securityGroups")
+	if n := len(groups); n > MaxGroups {
+		return field.ErrorList{field.TooMany(p, n, MaxGroups)}
+	}
+	var errs field.ErrorList
+	for i, name := range groups {
+		for _, msg := range validation.IsDNS1123Label(name) {
+			errs = append(errs, field.Invalid(p.Index(i), name, "not the name of a SecurityGroup: "+msg))
+		}
+		if slices.Contains(groups[:i], name) {
+			errs = append(errs, field.Duplicate(p.Index(i), name))
+		}
+	}
+	return errs
+}
+
+// ValidateUpdate lets an interface be kept and get other groups, and nothing else of the spec
+// change. It never goes from one user straight to another: the provider takes it from the first once that one
 // is off the network, and only then gives it to the next.
 func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
 	was := old.(*NetworkInterface)
 	spec, before := o.Spec, was.Spec
 	spec.Ephemeral, before.Ephemeral = false, false
-	errs := apivalidation.ValidateImmutableField(spec, before, specPath)
+	spec.SecurityGroups, before.SecurityGroups = nil, nil
+	errs := append(apivalidation.ValidateImmutableField(spec, before, specPath), validateGroups(o.Spec.SecurityGroups)...)
 	if o.Spec.Ephemeral && !was.Spec.Ephemeral {
 		errs = append(errs, field.Invalid(specPath.Child("ephemeral"), true, "an interface that is kept does not become ephemeral again. Delete it instead"))
 	}
@@ -310,4 +338,110 @@ func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object)
 		}
 	}
 	return errs
+}
+
+// PrepareForCreate drops a status: only the provider writes one. A group has no finalizer: nobody has
+// to wait for one that goes, as it allows nothing any more.
+func (o *SecurityGroup) PrepareForCreate(context.Context) { o.Status = SecurityGroupStatus{} }
+
+// SelectableFields lets the groups of a VPC be listed.
+func (o *SecurityGroup) SelectableFields() fields.Set {
+	return fields.Set{"spec.vpcRef.name": o.Spec.VPCRef.Name}
+}
+
+// ValidatePrefix checks the prefix of a rule. It may be any range, also that of the world.
+func ValidatePrefix(s string, path *field.Path) field.ErrorList {
+	if a, family, err := ParseAddress(s); err == nil {
+		bits := map[IPFamily]int{IPv4: 32, IPv6: 128}[family]
+		return field.ErrorList{field.Invalid(path, s, fmt.Sprintf("did you mean %s/%d?", a, bits))}
+	}
+	family := IPv4
+	if strings.Contains(s, ":") {
+		family = IPv6
+	}
+	if _, err := parseRange(s, family); err != nil {
+		return field.ErrorList{field.Invalid(path, s, err.Error())}
+	}
+	return nil
+}
+
+// ValidatePorts checks the ports of a rule.
+func ValidatePorts(ports []PortRange, path *field.Path) field.ErrorList {
+	if n := len(ports); n > MaxPorts {
+		return field.ErrorList{field.TooMany(path, n, MaxPorts)}
+	}
+	var errs field.ErrorList
+	for i, r := range ports {
+		p := path.Index(i)
+		port, end := p.Child("port"), p.Child("endPort")
+		switch r.Protocol {
+		case "":
+			errs = append(errs, field.Required(p.Child("protocol"), "TCP, UDP or ICMP"))
+			continue
+		case ProtocolICMP:
+			if r.Port != 0 || r.EndPort != 0 {
+				errs = append(errs, field.Forbidden(port, "ICMP has no ports"))
+			}
+			continue
+		case ProtocolTCP, ProtocolUDP:
+		default:
+			errs = append(errs, field.NotSupported(p.Child("protocol"), r.Protocol, []Protocol{ProtocolTCP, ProtocolUDP, ProtocolICMP}))
+			continue
+		}
+		switch {
+		case r.Port < 0 || r.Port > 65535:
+			errs = append(errs, field.Invalid(port, r.Port, "must be from 1 to 65535"))
+		case r.EndPort != 0 && r.Port == 0:
+			errs = append(errs, field.Required(port, "the first of the ports up to endPort"))
+		case r.EndPort != 0 && (r.EndPort < r.Port || r.EndPort > 65535):
+			errs = append(errs, field.Invalid(end, r.EndPort, "must be from port to 65535"))
+		}
+	}
+	return errs
+}
+
+func validatePeer(o Peer, path *field.Path) field.ErrorList {
+	switch {
+	case o.Group == nil && o.Prefix == "":
+		return field.ErrorList{field.Required(path, "a group or a prefix")}
+	case o.Group != nil && o.Prefix != "":
+		return field.ErrorList{field.Forbidden(path, "a group or a prefix, and not both")}
+	case o.Group != nil:
+		return validateRef(*o.Group, path.Child("group"))
+	}
+	return ValidatePrefix(o.Prefix, path.Child("prefix"))
+}
+
+// Validate checks a SecurityGroup alone, and not whether the groups that it names are there and of
+// its VPC.
+func (o *SecurityGroup) Validate(context.Context) field.ErrorList {
+	errs := validateRef(o.Spec.VPCRef, specPath.Child("vpcRef"))
+	for _, msg := range validation.IsDNS1123Label(o.Name) { // the hosts' object has it in its name
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
+	}
+	in := specPath.Child("ingress")
+	if n := len(o.Spec.Ingress); n > MaxRules {
+		return append(errs, field.TooMany(in, n, MaxRules))
+	}
+	for i, r := range o.Spec.Ingress {
+		errs = append(errs, validatePeer(r.From, in.Index(i).Child("from"))...)
+		errs = append(errs, ValidatePorts(r.Ports, in.Index(i).Child("ports"))...)
+	}
+	if o.Spec.Egress == nil {
+		return errs
+	}
+	out := specPath.Child("egress")
+	if n := len(*o.Spec.Egress); n > MaxRules {
+		return append(errs, field.TooMany(out, n, MaxRules))
+	}
+	for i, r := range *o.Spec.Egress {
+		errs = append(errs, validatePeer(r.To, out.Index(i).Child("to"))...)
+		errs = append(errs, ValidatePorts(r.Ports, out.Index(i).Child("ports"))...)
+	}
+	return errs
+}
+
+// ValidateUpdate lets the rules change, and not the VPC.
+func (o *SecurityGroup) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec.VPCRef, old.(*SecurityGroup).Spec.VPCRef, specPath.Child("vpcRef"))...)
 }

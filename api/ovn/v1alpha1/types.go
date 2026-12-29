@@ -223,6 +223,12 @@ type NetworkInterfaceSpec struct {
 	// +optional
 	// +listType=set
 	Addresses []string `json:"addresses,omitempty"`
+	// SecurityGroups are the names of SecurityGroups of the VPC. What any of them allows is
+	// allowed. Without one, everything from the VPC comes in, and nothing from outside. They can
+	// be changed while a VM runs.
+	// +optional
+	// +listType=set
+	SecurityGroups []string `json:"securityGroups,omitempty"`
 	// Ephemeral: the interface goes with the VM that uses it. The provider sets it on those
 	// that it makes for a Machine that names a Subnet. Set it to false to keep such an
 	// interface, with its addresses. It cannot be set to true later.
@@ -287,4 +293,112 @@ type NetworkInterfaceList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []NetworkInterface `json:"items"`
+}
+
+// Protocol is TCP, UDP or ICMP.
+type Protocol string
+
+// The protocols. ICMP is that of both families.
+const (
+	ProtocolTCP  Protocol = "TCP"
+	ProtocolUDP  Protocol = "UDP"
+	ProtocolICMP Protocol = "ICMP"
+)
+
+// Peer is the other side of a rule: a group or a prefix, and not both.
+type Peer struct {
+	// Group names a SecurityGroup of the same VPC. It stands for all addresses of the
+	// interfaces that name it.
+	// +optional
+	Group *LocalReference `json:"group,omitempty"`
+	// Prefix is a range of IPv4 or IPv6 addresses, such as 10.0.0.0/8, or 192.0.2.7/32 for one.
+	// For a whole subnet it costs the hosts much less than a group.
+	// +optional
+	Prefix string `json:"prefix,omitempty"`
+}
+
+// PortRange is a protocol, and one or more of its ports.
+type PortRange struct {
+	// Protocol is TCP, UDP or ICMP.
+	Protocol Protocol `json:"protocol"`
+	// Port is the port at the side that is connected to, or the first of several. Without it
+	// every port is meant. ICMP has none.
+	// +optional
+	Port int32 `json:"port,omitempty"`
+	// EndPort is the last port. Without it only port is meant.
+	// +optional
+	EndPort int32 `json:"endPort,omitempty"`
+}
+
+// IngressRule says what may come in.
+type IngressRule struct {
+	// From is who may send.
+	From Peer `json:"from"`
+	// Ports are the protocols and ports. Without any, all of them are meant.
+	// +optional
+	// +listType=atomic
+	Ports []PortRange `json:"ports,omitempty"`
+}
+
+// EgressRule says what may go out.
+type EgressRule struct {
+	// To is who may be sent to.
+	To Peer `json:"to"`
+	// Ports are the protocols and ports. Without any, all of them are meant.
+	// +optional
+	// +listType=atomic
+	Ports []PortRange `json:"ports,omitempty"`
+}
+
+// SecurityGroupSpec says what the interfaces of a group may get and send. Rules only allow. The
+// answers to what is allowed need no rule.
+type SecurityGroupSpec struct {
+	// VPCRef names the VPC that the group belongs to. It cannot be changed.
+	VPCRef LocalReference `json:"vpcRef"`
+	// Ingress says what may come in. Without rules nothing may.
+	// +optional
+	// +listType=atomic
+	Ingress []IngressRule `json:"ingress,omitempty"`
+	// Egress says what may go out. Leave it out, and the group says nothing about it: an interface
+	// sends what it wants until one of its groups has egress. An empty list allows nothing. DHCP
+	// always works.
+	// +optional
+	// +listType=atomic
+	Egress *[]EgressRule `json:"egress,omitempty"`
+}
+
+// SecurityGroupStatus is what the provider says of a SecurityGroup.
+type SecurityGroupStatus struct {
+	// Conditions has Ready: every rule can be put into effect. Its reason says which cannot, for
+	// example as it names a group that is not there, or one that is too large. What such a rule
+	// allows stays closed, and the others are in effect.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// SecurityGroup says what the interfaces that name it may get and send. An interface with several
+// groups may do what any of them allows. One that names no group gets everything from its VPC and
+// nothing from outside, and sends what it wants. One that names a group that is not there gets
+// nothing by it.
+type SecurityGroup struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec SecurityGroupSpec `json:"spec"`
+	// +optional
+	Status SecurityGroupStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// SecurityGroupList is a list of SecurityGroups.
+type SecurityGroupList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []SecurityGroup `json:"items"`
 }
