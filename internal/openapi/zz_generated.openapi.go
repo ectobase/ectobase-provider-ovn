@@ -2311,7 +2311,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_Run(ref common.ReferenceCa
 					},
 					"epoch": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Epoch is that of the Machine.",
+							Description: "Epoch is that of the interface. It is above the Machine's if the interface was added later.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int64",

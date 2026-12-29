@@ -698,7 +698,8 @@ func (v *vm) fenceBy(c client.Client, epoch, delegated int64) {
 	f := &runtimev1alpha1.Fence{ObjectMeta: metav1.ObjectMeta{Namespace: v.m.Namespace, Name: runtimev1alpha1.FenceName(ref, epoch), Labels: v.labels(epoch)},
 		Spec: runtimev1alpha1.FenceSpec{MachineRef: ref, Epoch: epoch, DelegatedUpToEpoch: delegated, Reason: runtimev1alpha1.FenceReasonHostLost, Enforcers: []string{plugin},
 			AssignmentRef: &runtimev1alpha1.AssignmentReference{Name: v.base.Spec.InstanceName, UID: v.base.Spec.InstanceUID},
-			Network:       &runtimev1alpha1.FenceNetwork{MachineUID: v.m.UID, UpToEpoch: epoch, Interfaces: []string{"eth0"}}}}
+			Network: &runtimev1alpha1.FenceNetwork{MachineUID: v.m.UID, Plugins: []runtimev1alpha1.FenceNetworkPlugin{
+				{Plugin: plugin, Interfaces: []runtimev1alpha1.FenceInterface{{Name: "eth0", UpToEpoch: epoch}}}}}}}
 	must(v.w, c.Create(v.w.Context(), f))
 	eventually(v.w, "the Fence is enforced", func() error {
 		if err := c.Get(v.w.Context(), client.ObjectKeyFromObject(f), f); err != nil {
