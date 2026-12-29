@@ -89,12 +89,40 @@ func newWorld(t *testing.T) *world {
 			cancel()
 			w.locals[h].Disconnect()
 			output("lab", "on", h, "ovn-nbctl", "--if-exists", "lr-del", "ectobase-marker", "--", "--if-exists", "ls-del", "ectobase-marker") // of every host, for good
-			if left := output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true") + output("lab", "on", h, "ovn-nbctl", "--bare", "--columns=name", "list", "port_group", "--", "list", "address_set"); left != "" {
+			if left := left(h); left != "" {
 				t.Errorf("left on %s:\n%s", h, left)
 			}
 		}
 	})
 	return w
+}
+
+// left is what of a test is still in OVN's databases.
+func left(h string) string {
+	return strings.TrimSpace(output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true") +
+		output("lab", "on", h, "ovn-nbctl", "--bare", "--columns=name", "list", "port_group", "--", "list", "address_set"))
+}
+
+// The check at the end of each test finds what is left, and only that.
+func TestLeft(t *testing.T) {
+	h := hosts(t)[0]
+	if got := left(h); got != "" {
+		t.Fatalf("before: %q", got)
+	}
+	for _, c := range [][2][]string{
+		{{"pg-add", "forgotten"}, {"pg-del", "forgotten"}},
+		{{"create", "address_set", "name=forgotten"}, {"destroy", "address_set", "forgotten"}},
+		{{"ls-add", "forgotten"}, {"ls-del", "forgotten"}},
+	} {
+		on(t, h, append([]string{"ovn-nbctl"}, c[0]...)...)
+		if got := left(h); !strings.Contains(got, "forgotten") {
+			t.Errorf("%v: it says %q", c[0], got)
+		}
+		on(t, h, append([]string{"ovn-nbctl"}, c[1]...)...)
+	}
+	if got := left(h); got != "" {
+		t.Errorf("after: %q", got)
+	}
 }
 
 func must(t *testing.T, err error) {
