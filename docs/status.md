@@ -13,6 +13,7 @@ description: "What there is today, what was tried, and what is built in which or
 | core's scenarios, a restore, and programs that are killed all the time | [core's simulator](contribute.md#sim), with a fake in place of OVN |
 | the installation from the chart | [a Kubernetes with one node](contribute.md#chart) |
 | VMs of customers, with moves, restarts and three ways to lose a host | [two hosts with kernels of their own](contribute.md#hosts), but no live move |
+| live moves within a cell and between two cells | ectobase's end-to-end tests, with Cloud Hypervisor and Ceph, on one machine |
 
 ## What was tried { #tried }
 
@@ -33,7 +34,8 @@ Not tried: network cards that offload, an update from one version of OVN to anot
 
 1. A [model of the cut-off](https://github.com/ectobase/ectobase-provider-ovn/tree/main/models/tla), which checks the rules before there is code. **Done.**
 2. VPCs, subnets and addresses, with moves and the cut-off. This is done when it passes the
-   [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes. **Built, and these tests are what is left.**
+   [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes. **Built. The first
+   end-to-end tests pass, those of the live move among them.**
 3. Security groups.
 4. Load balancers, NAT and public addresses. **This is the first release.**
 5. Private service connect.

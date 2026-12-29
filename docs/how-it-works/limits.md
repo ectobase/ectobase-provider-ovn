@@ -41,9 +41,12 @@ VPCs. Connections that are already open go on.
 The kernel knows the way of a packet only once Open vSwitch has seen one like it. So the first packet of each new flow goes to
 `ovs-vswitchd`, which takes much longer. It has one thread for this for each CPU of the host.
 
-**Whom it hits:** the VMs whose packets are handled on the same CPU as the flood. One CPU managed about 10,000 new flows a second in our
-measurement. Above that, first packets on this CPU get lost, whoever they are from. Linux moves the work of a VM between CPUs, so
-in practice a flood reaches many VMs. Your hosts will have other numbers.
+**How much is harmless:** 10,000 new flows a second from one VM. In our measurement with 4, 8 and 14 CPUs, a new flow of
+another VM then took 5 ms at most, and none got lost. Your hosts will have other numbers.
+
+**Whom it hits beyond that:** only the VMs whose packets are handled on the same CPU as the flood. There first packets get lost, whoever they
+are from. Linux moves the work of a VM between CPUs, so a long flood can reach many VMs in turn. With 8 or more CPUs it took more
+than 20,000 a second until others noticed.
 
 **How you see it:** the number after `lost` grows.
 
@@ -82,7 +85,11 @@ reaches another subnet or another VPC. Put VMs that do not trust each other into
 
 ## What a live move ends { #live-move }
 
-In the experiment, the network was away for less than 0.1 seconds. Most open connections go on, but not all:
+In the experiment, the network was away for less than 0.1 seconds. In ectobase's end-to-end test the VM
+itself also pauses, while its memory is copied. Until it answered again took 1.7 seconds within a cell and 2.9 seconds between two
+cells. That was one run of each, with all hosts on one machine.
+
+Most open connections go on, but not all:
 
 | Connection | After a live move |
 |---|---|
