@@ -172,6 +172,16 @@ func TestRandomRun(t *testing.T) {
 	}
 	answers, commits, moves, drops, passed := 0, 0, 0, 0, 0
 	holder, dropped := map[string]string{}, map[string]bool{}
+	// again deletes a host, and it joins as a new one, with the ports that it has.
+	again := func(h string) error {
+		a := w.hosts[h]
+		if err := w.b.ForgetHost(t.Context(), "c."+h); err != nil {
+			return err
+		}
+		w.join(h, a.address)
+		w.hosts[h].port = a.port
+		return nil
+	}
 	for i := range *steps {
 		h := names[rnd.IntN(len(names))]
 		a, what := w.hosts[h], ""
@@ -280,13 +290,7 @@ func TestRandomRun(t *testing.T) {
 			lead()
 			what = "another leader"
 		default:
-			err := w.b.ForgetHost(t.Context(), "c."+h)
-			what = fmt.Sprintf("%s is deleted: %v", h, err)
-			if err == nil {
-				port := a.port
-				w.join(h, a.address)
-				w.hosts[h].port = port
-			}
+			what = fmt.Sprintf("%s is deleted: %v", h, again(h))
 		}
 		if what != "" {
 			log = append(log, fmt.Sprintf("%d %s", i, what))
@@ -313,8 +317,11 @@ func TestRandomRun(t *testing.T) {
 
 	// Nothing waits for ever: FenceEnds, HostComesBack, NewHostGetsIn, and the records are empty.
 	on = false
-	for _, a := range w.hosts {
-		a.silent, a.stuck = false, false
+	for h, a := range w.hosts {
+		if a.state().Name == "" { // its deletion got no answer, so the controller does it again
+			must(t, again(h))
+		}
+		w.hosts[h].silent, w.hosts[h].stuck = false, false
 	}
 	for _, v := range vms {
 		_ = v.fence(next[v.name])
