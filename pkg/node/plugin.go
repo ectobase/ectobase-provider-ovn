@@ -124,7 +124,7 @@ func (n *Node) Attach(ctx context.Context, req *networkpluginv1alpha1.AttachRequ
 			}
 		}
 		if !there {
-			old = attachment{owner: who, Context: c, Bytes: req.GetContext()}
+			old = attachment{owner: who, Context: c, Bytes: req.GetContext(), Moved: mode == subject.MigrationTarget}
 		}
 		// It says nothing about which attachment this is. The last one counts.
 		if old.MilliCPU != req.GetCpuMillis() {

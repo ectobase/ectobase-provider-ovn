@@ -47,9 +47,10 @@ type fakeOVN struct {
 	last   *ovnlocal.State // that is in effect
 	opened map[string]bool // attachments whose port was open, ever
 	closed []string
-	over   map[string]bool // attachments that no later state may name
-	named  []string        // those of them that one did
-	taps   map[string]bool // whether a VM has it open
+	helps  map[string][]ovnlocal.Help // each once, one after the other
+	over   map[string]bool            // attachments that no later state may name
+	named  []string                   // those of them that one did
+	taps   map[string]bool            // whether a VM has it open
 	wrong  ovnlocal.Mistakes
 	free   string // the limits that are missing
 	fails  error
@@ -57,7 +58,7 @@ type fakeOVN struct {
 }
 
 func newFakeOVN() *fakeOVN {
-	return &fakeOVN{opened: map[string]bool{}, over: map[string]bool{}, taps: map[string]bool{}}
+	return &fakeOVN{opened: map[string]bool{}, over: map[string]bool{}, taps: map[string]bool{}, helps: map[string][]ovnlocal.Help{}}
 }
 
 func (f *fakeOVN) set(fails error, hangs chan struct{}) {
@@ -83,6 +84,11 @@ func (f *fakeOVN) Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mist
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.last = &want
+	for id, h := range want.Moved {
+		if hs := f.helps[id]; len(hs) == 0 || hs[len(hs)-1] != h {
+			f.helps[id] = append(hs, h)
+		}
+	}
 	for _, id := range want.Over {
 		f.over[id] = true
 	}
@@ -339,11 +345,15 @@ func contextOf(t *testing.T, vpc types.UID, number, port int32) []byte {
 }
 
 func (a *agent) attach(id string, vpc types.UID, number int32) error {
+	return a.attachAs(corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, id, vpc, number)
+}
+
+func (a *agent) attachAs(mode corev1alpha1.GrantMode, id string, vpc types.UID, number int32) error {
 	ctx, cancel := context.WithTimeout(a.t.Context(), 20*time.Second)
 	defer cancel()
 	_, err := networkpluginv1alpha1.NewNetworkPluginClient(a.conn).Attach(ctx, &networkpluginv1alpha1.AttachRequest{
 		AttachmentId: id, Subject: &corev1alpha1.NetworkSubject{MachineId: "m-" + id, Interface: "eth0"}, Epoch: 1,
-		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: contextOf(a.t, vpc, number, 5),
+		Mode: mode, Context: contextOf(a.t, vpc, number, 5),
 		AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP},
 	})
 	return err
@@ -472,6 +482,64 @@ func TestNodeGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	has("the group is gone", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool { return len(g) == 0 })
+}
+
+// A VM that comes with a live move gets help for its open connections: from when its port opens, once, and for
+// a while, whatever restarts. Any other VM gets none.
+func TestNodeHelpsAfterMove(t *testing.T) {
+	create(t, vpcState("nm", 1000900))
+	a := newAgent(t, "a.nm", "nm")
+	a.kill()
+	a.cfg.Help = 4 * time.Second
+	a.start()
+	if err := a.attachAs(corev1alpha1.GrantMode_GRANT_MODE_MIGRATION_TARGET, "nm-2", "nm", 1000900); err != nil {
+		t.Fatal(err)
+	}
+	helps := func() []ovnlocal.Help {
+		a.ovn.mu.Lock()
+		defer a.ovn.mu.Unlock()
+		return slices.Clone(a.ovn.helps["nm-2"])
+	}
+	time.Sleep(1500 * time.Millisecond) // longer than Repair
+	if got := helps(); len(got) > 0 {
+		t.Fatalf("the help began before the port opened: %v", got)
+	}
+	e := placed("i", "nm", "10.0.1.5", "a.nm", "nm-2")
+	create(t, e)
+	is := func(want ...ovnlocal.Help) {
+		t.Helper()
+		poll(t, "the help is as it should be", func() error {
+			if got := helps(); !slices.Equal(got, want) {
+				return fmt.Errorf("it is %v, not %v", got, want)
+			}
+			return nil
+		})
+	}
+	is(ovnlocal.HelpBegins, ovnlocal.HelpGoesOn)
+	a.kill()
+	a.start()
+	is(ovnlocal.HelpBegins, ovnlocal.HelpGoesOn, ovnlocal.HelpOver)
+	a.kill()
+	a.start()
+	a.says("that it is ready", ready)
+	time.Sleep(1500 * time.Millisecond)
+	is(ovnlocal.HelpBegins, ovnlocal.HelpGoesOn, ovnlocal.HelpOver)
+
+	if err := a.attach("nm-3", "nm", 1000900); err != nil {
+		t.Fatal(err)
+	}
+	change(t, e, func(e *dataplanev1alpha1.Endpoint) { e.Spec.Place.Attachment = "nm-3" })
+	poll(t, "the port of a VM that starts here opens", func() error {
+		if !a.ovn.wasOpen("nm-3") {
+			return errors.New("it did not")
+		}
+		return nil
+	})
+	a.ovn.mu.Lock()
+	defer a.ovn.mu.Unlock()
+	if got := a.ovn.helps["nm-3"]; len(got) > 0 {
+		t.Errorf("it gets help: %v", got)
+	}
 }
 
 // An order to close is carried out while OVN hangs, and the host says that it is not ready, and why.

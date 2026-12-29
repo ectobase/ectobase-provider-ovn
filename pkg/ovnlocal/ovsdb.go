@@ -75,6 +75,7 @@ type (
 		Priority  int    `ovsdb:"priority"`
 		Match     string `ovsdb:"match"`
 		Action    string `ovsdb:"action"`
+		Label     int    `ovsdb:"label"` // the mark of the connections that it lets through, 0: none
 	}
 	portGroup struct {
 		UUID        string            `ovsdb:"_uuid"`

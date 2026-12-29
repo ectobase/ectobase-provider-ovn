@@ -94,10 +94,26 @@ Most open connections go on, but not all:
 | Connection | After a live move |
 |---|---|
 | one through a load balancer inside the VPC | goes on, if all hosts choose the target in the same way. That is planned, and makes a new connection a little slower |
-| one that the VM opened, and in which only the other side sends, such as a download | hangs, unless the port also takes packets from the middle of a TCP connection for some minutes. That is planned. For UDP there is no such way |
+| one that the VM opened, and in which only the other side sends, such as a download | goes on with TCP, by [the help](#help). With UDP it hangs until the VM sends again |
 | one through private service connect | ends. A new one works at once |
 | one through NAT or a public address | should go on, as a gateway host translates it, and that does not move. Not tried |
 | any other that a rule allows | goes on |
+
+### The help for open TCP connections { #help }
+
+The new host does not know the connections of the VM. So for 5 minutes its rules also let TCP packets through that come from the middle of a
+connection, in both directions. What goes on by that goes on after the 5 minutes too. A new connection still needs a rule.
+
+**If something is taken away from the VM, the help ends at once:** a rule that goes or changes, a group that the VM leaves, or a VM that leaves a
+group which a rule names. What goes on by the help already stays. A connection that was silent until then may hang.
+
+What to know about it:
+
+- **A connection whose right you took away before the move may go on again,** if one side still tries. To end it for sure, end it in the VM.
+- **A connection that somebody else opened to the VM, and in which only the VM still sends, does not end when its rule goes.** To the new
+  host, the VM opened it.
+- **During the 5 minutes, anybody in the VPC can find out that the VM is there,** and a VM with rules for what it sends can send TCP packets that
+  begin no connection.
 
 A host that learns of the move later has a longer gap for what it sends to the VM.
 

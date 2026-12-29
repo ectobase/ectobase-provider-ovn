@@ -26,12 +26,16 @@ import (
 // switch also closes a port that is in no port group.
 const (
 	inDrop   = 1000 // to a VM: nothing ...
-	inAlways = 1001 // ... but ARP, and what goes to the router ...
-	inRule   = 1002 // ... and what a rule allows
+	inMarked = 1010 // ... but after a live move the connections with a mark ...
+	inMiddle = 1020 // ... and those that get one ...
+	inAlways = 1100 // ... and ARP, and what goes to the router ...
+	inRule   = 1200 // ... and what a rule allows: before the help, as a connection with a right gets no mark
 
-	outAll    = 1001 // from a VM: everything ...
-	outDrop   = 1002 // ... but if one of its groups limits it nothing ...
-	outRule   = 1003 // ... but what a rule allows
+	outAll    = 1000 // from a VM: everything ...
+	outDrop   = 1010 // ... but if one of its groups limits it nothing ...
+	outMarked = 1020 // ... but, as above, those with a mark ...
+	outMiddle = 1030 // ... and those that get one ...
+	outRule   = 1200 // ... and what a rule allows
 	noMcast   = 3000 // never
 	outAlways = 3001 // always
 )
@@ -72,22 +76,7 @@ type peerRules struct {
 // rule applies. If all that takes more than most (0: no bound), the largest stay out.
 func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha1.LeftOut) {
 	rows := groupRows{ports: map[string]*portGroupRows{}, sets: map[string]*addressSet{}}
-	add := func(kind, group, port string, acls ...*acl) {
-		name := groupName(kind, uid, group)
-		g := rows.ports[name]
-		if g == nil {
-			ids := map[string]string{vpcID: string(uid)}
-			if group != "" {
-				ids[groupID] = group
-			}
-			g = &portGroupRows{row: &portGroup{Name: name, ExternalIDs: ids}, acls: map[string]*acl{}}
-			for _, a := range acls {
-				g.acls[a.key()] = a
-			}
-			rows.ports[name] = g
-		}
-		g.members = append(g.members, port)
-	}
+	add := func(kind, group, port string, acls ...*acl) { rows.add(uid, kind, group, port, acls...) }
 	here, subnets := map[string]int{}, map[string]map[types.UID]bool{}
 	for _, name := range slices.Sorted(maps.Keys(v.Endpoints)) {
 		e := v.Endpoints[name]
@@ -152,6 +141,24 @@ func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha
 		}
 	}
 	return rows, left
+}
+
+// add puts a port into a port group. The rules are those of a new one.
+func (want *groupRows) add(uid types.UID, kind, group, port string, acls ...*acl) {
+	name := groupName(kind, uid, group)
+	g := want.ports[name]
+	if g == nil {
+		ids := map[string]string{vpcID: string(uid)}
+		if group != "" {
+			ids[groupID] = group
+		}
+		g = &portGroupRows{row: &portGroup{Name: name, ExternalIDs: ids}, acls: map[string]*acl{}}
+		for _, a := range acls {
+			g.acls[a.key()] = a
+		}
+		want.ports[name] = g
+	}
+	g.members = append(g.members, port)
 }
 
 func family(a netip.Addr) int {

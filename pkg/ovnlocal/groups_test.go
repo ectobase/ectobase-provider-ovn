@@ -53,9 +53,9 @@ func said(v VPC, most int) (rules, sets []string, left []v1alpha1.LeftOut) {
 }
 
 func TestGroups(t *testing.T) {
-	const open4 = "to-lport 1002 outport == @OPEN && ip4.src == {10.0.1.0/24} allow-related"
-	const open6 = "to-lport 1002 outport == @OPEN && ip6.src == {fd00:0:0:1::/64, fe80::/10} allow-related"
-	limit := "from-lport 1002 inport == @LIMITED && ip drop"
+	const open4 = "to-lport 1200 outport == @OPEN && ip4.src == {10.0.1.0/24} allow-related"
+	const open6 = "to-lport 1200 outport == @OPEN && ip6.src == {fd00:0:0:1::/64, fe80::/10} allow-related"
+	limit := "from-lport 1010 inport == @LIMITED && ip drop"
 	groups := map[string]v1alpha1.GroupStateSpec{
 		"db": {Ingress: []v1alpha1.GroupRule{
 			from("web", tcp(5432, 0), tcp(6000, 6010)), from("web", tcp(80, 0), v1alpha1.PortRange{Protocol: "ICMP"}),
@@ -76,20 +76,20 @@ func TestGroups(t *testing.T) {
 		{"rules", map[string]v1alpha1.EndpointSpec{"a": member("h1", 2, "db"), "b": member("h2", 3, "web", "db"), "c": member("h1", 4, "web"), "d": {Subnet: "web", Addresses: []string{"10.0.1.9"}, Groups: []string{"web"}}},
 			[]string{
 				"db: a", "web: c",
-				"to-lport 1002 outport == @db && ip4.src == $web4 && icmp4 allow-related",
-				"to-lport 1002 outport == @db && ip6.src == $web6 && icmp6 allow-related",
-				"to-lport 1002 outport == @db && ip4.src == $web4 && (tcp.dst == {80, 5432} || 6000 <= tcp.dst <= 6010) allow-related",
-				"to-lport 1002 outport == @db && ip6.src == $web6 && (tcp.dst == {80, 5432} || 6000 <= tcp.dst <= 6010) allow-related",
-				"to-lport 1002 outport == @db && ip4.src == 192.0.2.0/24 && udp allow-related",
-				"to-lport 1002 outport == @db && ip6 allow-related",
+				"to-lport 1200 outport == @db && ip4.src == $web4 && icmp4 allow-related",
+				"to-lport 1200 outport == @db && ip6.src == $web6 && icmp6 allow-related",
+				"to-lport 1200 outport == @db && ip4.src == $web4 && (tcp.dst == {80, 5432} || 6000 <= tcp.dst <= 6010) allow-related",
+				"to-lport 1200 outport == @db && ip6.src == $web6 && (tcp.dst == {80, 5432} || 6000 <= tcp.dst <= 6010) allow-related",
+				"to-lport 1200 outport == @db && ip4.src == 192.0.2.0/24 && udp allow-related",
+				"to-lport 1200 outport == @db && ip6 allow-related",
 			}, []string{"web4: 10.0.1.3 10.0.1.4 10.0.1.9", "web6: fd00:0:0:1::3 fd00:0:0:1::4"}},
 		{"it may not send", map[string]v1alpha1.EndpointSpec{"a": member("h1", 2, "closed", "web")}, []string{"LIMITED: a", limit, "closed: a", "web: a"}, nil},
 		{"it may send some", map[string]v1alpha1.EndpointSpec{"a": member("h1", 2, "out"), "b": member("h1", 3, "closed", "out"), "c": member("h1", 4)},
 			[]string{
 				"LIMITED: a b", limit, "OPEN: c", open4, open6, "closed: b", "out: a b",
-				"from-lport 1003 inport == @out && ip4.dst == $web4 && tcp.dst == {443} allow-related",
-				"from-lport 1003 inport == @out && ip6.dst == $web6 && tcp.dst == {443} allow-related",
-				"from-lport 1003 inport == @out && ip4 && udp.dst == {53} allow-related",
+				"from-lport 1200 inport == @out && ip4.dst == $web4 && tcp.dst == {443} allow-related",
+				"from-lport 1200 inport == @out && ip6.dst == $web6 && tcp.dst == {443} allow-related",
+				"from-lport 1200 inport == @out && ip4 && udp.dst == {53} allow-related",
 			}, []string{"web4: ", "web6: "}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -154,7 +154,7 @@ func TestTooLarge(t *testing.T) {
 			t.Errorf("of %d flows: the address sets are %q", most, sets)
 		}
 		// Who may not send all, still may not.
-		if !slices.Contains(rules, "from-lport 1002 inport == @LIMITED && ip drop") {
+		if !slices.Contains(rules, "from-lport 1010 inport == @LIMITED && ip drop") {
 			t.Errorf("of %d flows: it may send everything", most)
 		}
 	}
@@ -169,8 +169,8 @@ func TestClosed(t *testing.T) {
 	}
 	for _, want := range []acl{
 		{Direction: "to-lport", Priority: 1000, Match: "1", Action: "drop"},
-		{Direction: "to-lport", Priority: 1001, Match: `arp || outport == "switch-web"`, Action: "allow"},
-		{Direction: "from-lport", Priority: 1001, Match: "ip", Action: "allow-related"},
+		{Direction: "to-lport", Priority: 1100, Match: `arp || outport == "switch-web"`, Action: "allow"},
+		{Direction: "from-lport", Priority: 1000, Match: "ip", Action: "allow-related"},
 	} {
 		if rows.switches["web"].acls[want.key()] == nil {
 			t.Errorf("there is no rule %s", want.key())

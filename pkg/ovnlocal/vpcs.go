@@ -177,7 +177,7 @@ func (r *logicalRouter) columns() []any     { return []any{&r.Copp, &r.Options, 
 func (r *logicalRouterPort) columns() []any { return []any{&r.MAC, &r.Networks, &r.Ipv6RaConfigs} }
 func (r *logicalSwitch) columns() []any     { return []any{&r.OtherConfig, &r.ExternalIDs} }
 func (r *dhcpOptions) columns() []any       { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
-func (r *acl) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Action} }
+func (r *acl) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Action, &r.Label} }
 func (r *qos) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Bandwidth} }
 func (r *logicalSwitchPort) columns() []any {
 	return []any{&r.Type, &r.Addresses, &r.PortSecurity, &r.Options, &r.Dhcpv4Options, &r.Dhcpv6Options}
@@ -192,7 +192,7 @@ func (r *logicalRouterPort) key() string {
 func (r *logicalSwitch) key() string { return fmt.Sprintf("%q %q", r.OtherConfig, r.ExternalIDs) }
 func (r *dhcpOptions) key() string   { return fmt.Sprintf("%q %q %q", r.CIDR, r.Options, r.ExternalIDs) }
 func (r *acl) key() string {
-	return fmt.Sprintf("%s %d %q %s", r.Direction, r.Priority, r.Match, r.Action)
+	return fmt.Sprintf("%s %d %q %s %d", r.Direction, r.Priority, r.Match, r.Action, r.Label)
 }
 func (r *qos) key() string {
 	return fmt.Sprintf("%s %d %q %v", r.Direction, r.Priority, r.Match, r.Bandwidth)
@@ -264,12 +264,12 @@ func (l *Local) limitLearning(ctx context.Context) (string, error) {
 
 // applyVPCs brings the northbound database to want, with one transaction for each VPC that differs. Those
 // that cannot be written are in broken, and are cut.
-func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, broken map[types.UID]error, left *[]v1alpha1.LeftOut) error {
+func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, broken map[types.UID]error, left *[]v1alpha1.LeftOut) error {
 	limit, err := l.limitLearning(ctx)
 	if err != nil {
 		return err
 	}
-	all, tooMuch, err := l.vpcChanges(ctx, want, limits, limit, broken)
+	all, tooMuch, err := l.vpcChanges(ctx, want, limits, moved, limit, broken)
 	*left = tooMuch
 	errs := []error{err}
 	// Those that have to wait for ovn-controller come last.
@@ -332,7 +332,7 @@ type vpcChange struct {
 
 // vpcChanges returns what is to do for each VPC that differs. Those that go come first, as another may
 // have got their number. A VPC that is in broken, or gets there as there are no rows for it, is only cut.
-func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, limit string, broken map[types.UID]error) ([]vpcChange, []v1alpha1.LeftOut, error) {
+func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, limit string, broken map[types.UID]error) ([]vpcChange, []v1alpha1.LeftOut, error) {
 	have, err := l.readVPCs(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -359,6 +359,7 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits m
 		rows, err := rowsOf(l.Host, uid, want[uid], limits)
 		groups, tooMuch := groupsOf(l.Host, uid, want[uid], l.GroupFlows)
 		left = append(left, tooMuch...)
+		groups.help(l.Host, uid, want[uid], moved, have[uid])
 		t := changes{c: l.nb}
 		if err == nil && broken[uid] == nil {
 			rows.router.Copp, rows.groups = &limit, groups

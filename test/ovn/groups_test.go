@@ -236,21 +236,22 @@ func TestEgress(t *testing.T) {
 	noErrors(t, began)
 }
 
-// talk opens a TCP connection to a port of another guest. One end sends all the time, and the flow is what
+// talk opens a TCP connection to port 8080 of another guest. One end sends all the time, and the flow is what
 // arrives at the other: from the guest that opened it, or only to it.
 func (g *vm) talk(to *vm, at netip.Addr, answers bool) *flow {
 	t := g.w.t
 	t.Helper()
 	var l net.Listener
 	var c net.Conn
-	to.inside(func() (err error) { l, err = net.Listen("tcp", ":0"); return err })
+	to.inside(func() (err error) { l, err = net.Listen("tcp", ":8080"); return err })
 	g.inside(func() (err error) {
-		c, err = net.DialTimeout("tcp", netip.AddrPortFrom(at, uint16(l.Addr().(*net.TCPAddr).Port)).String(), 5*time.Second)
+		c, err = net.DialTimeout("tcp", netip.AddrPortFrom(at, 8080).String(), 5*time.Second)
 		return err
 	})
 	s, err := l.Accept()
 	must(t, err)
-	t.Cleanup(func() { _, _, _ = l.Close(), c.Close(), s.Close() })
+	must(t, l.Close()) // the next one listens there too
+	t.Cleanup(func() { _, _ = c.Close(), s.Close() })
 	from, end := c, s
 	if answers {
 		from, end = s, c

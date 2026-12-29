@@ -77,6 +77,9 @@ type Config struct {
 	// Repair is how often everything is compared and corrected when nothing changes.
 	Repair time.Duration
 	Limits Limits
+	// Help is for how long a VM that came with a live move takes TCP packets from the middle of a connection.
+	// Default 5 minutes.
+	Help time.Duration
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
 	// it is not ready, and tries again.
 	Patience time.Duration
@@ -178,7 +181,7 @@ type Node struct {
 
 // New reads the record. It changes nothing on the host yet.
 func New(cfg Config) (*Node, error) {
-	for d, def := range map[*time.Duration]time.Duration{&cfg.Renew: 4 * time.Second, &cfg.Repair: 10 * time.Second, &cfg.Patience: 30 * time.Second} {
+	for d, def := range map[*time.Duration]time.Duration{&cfg.Renew: 4 * time.Second, &cfg.Repair: 10 * time.Second, &cfg.Patience: 30 * time.Second, &cfg.Help: 5 * time.Minute} {
 		if *d <= 0 {
 			*d = def
 		}
@@ -429,6 +432,9 @@ func (n *Node) apply(ctx context.Context) error {
 	wrong, err := local.Apply(ctx, want)
 	n.mu.Lock()
 	n.over = slices.Delete(n.over, 0, len(want.Over))
+	if err == nil {
+		err = n.helpedLocked(want, wrong)
+	}
 	n.mu.Unlock()
 	if err != nil {
 		return err
@@ -496,7 +502,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 	if e := n.effect; e != nil && e.changes == s.changes && e.taps == n.taps && len(s.missing) == 0 {
 		return want, 0, true, nil
 	}
-	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Limits: map[string]ovnlocal.Limit{}, Over: slices.Clone(n.over)}
+	want = ovnlocal.State{VPCs: s.vpcs, Hosts: s.hosts, Taps: map[string]string{}, Limits: map[string]ovnlocal.Limit{}, Moved: map[string]ovnlocal.Help{}, Over: slices.Clone(n.over)}
 	for _, uid := range s.missing {
 		// At the start its rows may be there, of the time before. Later it is as it was, or not there yet.
 		if n.effect == nil {
@@ -513,7 +519,58 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 			want.Taps[id], want.Limits[id] = TapName(id), n.cfg.Limits.of(a.MilliCPU)
 		}
 	}
-	return want, n.taps, false, n.ensureTapsLocked()
+	return want, n.taps, false, errors.Join(n.helpLocked(want), n.ensureTapsLocked())
+}
+
+// helpLocked says of each VM that came with a live move whether its open connections get help. The time
+// begins when its port opens.
+func (n *Node) helpLocked(want ovnlocal.State) error {
+	now, err := uptime()
+	if err != nil {
+		return err
+	}
+	next := n.rec
+	for id, a := range n.rec.Attachments {
+		if !a.Moved || want.Taps[id] == "" {
+			continue
+		}
+		if a.HelpUntil == 0 {
+			if p := want.VPCs[a.Context.VPC.UID].Endpoints[string(a.Context.Interface.UID)].Place; p == nil || p.Host != n.cfg.Host || p.Attachment != id {
+				continue
+			}
+			if next == n.rec {
+				next = n.rec.clone()
+			}
+			a.HelpUntil = int64((now + n.cfg.Help).Seconds())
+			next.Attachments[id] = a
+		}
+		switch {
+		case int64(now.Seconds()) >= a.HelpUntil:
+			want.Moved[id] = ovnlocal.HelpOver
+		case a.Helped:
+			want.Moved[id] = ovnlocal.HelpGoesOn
+		default:
+			want.Moved[id] = ovnlocal.HelpBegins
+		}
+	}
+	return n.commitLocked(next)
+}
+
+// helpedLocked notes that OVN had the help. From then on only OVN's database knows whether it goes on.
+func (n *Node) helpedLocked(want ovnlocal.State, wrong ovnlocal.Mistakes) error {
+	next := n.rec
+	for id, h := range want.Moved {
+		a, there := n.rec.Attachments[id]
+		if h != ovnlocal.HelpBegins || !there || wrong.VPCs[a.Context.VPC.UID] != nil {
+			continue
+		}
+		if next == n.rec {
+			next = n.rec.clone()
+		}
+		a.Helped = true
+		next.Attachments[id] = a
+	}
+	return n.commitLocked(next)
 }
 
 // ensureTapsLocked makes taps again that somebody deleted.

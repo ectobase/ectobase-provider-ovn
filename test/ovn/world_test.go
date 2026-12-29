@@ -38,6 +38,7 @@ type world struct {
 	groupFlows int
 	taps       map[string]map[string]string // of each host
 	limits     map[string]ovnlocal.Limit    // by attachment
+	moved      map[string]ovnlocal.Help     // by attachment
 	locals     map[string]*ovnlocal.Local
 	links      map[string]*netlink.Handle
 }
@@ -131,7 +132,7 @@ func (w *world) connect(h string) {
 
 // state is what the provider says to a host now: a copy.
 func (w *world) state(h string) ovnlocal.State {
-	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits)}
+	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved)}
 	for uid, v := range w.vpcs {
 		v.Endpoints = maps.Clone(v.Endpoints)
 		s.VPCs[uid] = v

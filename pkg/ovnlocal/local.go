@@ -40,6 +40,8 @@ type State struct {
 	Taps map[string]string
 	// Limits are what the VMs behind these taps may send, by attachment. One that is not here has none.
 	Limits map[string]Limit
+	// Moved are the attachments that came with a live move, and whether their open connections get help.
+	Moved map[string]Help
 	// Over are attachments that Close was called for, and that neither this State nor a later one has in
 	// Taps. So Apply need not remember them.
 	Over []string
@@ -161,7 +163,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	err := errors.Join(
 		l.closeOthers(ctx, open),
 		l.applyHosts(ctx, want.Hosts),
-		l.applyVPCs(ctx, want.VPCs, want.Limits, l.broken, &left),
+		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &left),
 		l.open(ctx, open),
 	)
 	if err == nil {
@@ -246,7 +248,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	vpcs, _, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, limit, l.broken)
+	vpcs, _, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, l.want.Moved, limit, l.broken)
 	if err != nil {
 		return err
 	}

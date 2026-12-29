@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ectobase/ectobase/eri/subject"
 
@@ -42,6 +45,11 @@ type attachment struct {
 	MTU int32 `json:"mtu,omitempty"`
 	// MilliCPU is 1000 for each vCPU of the VM. 0: core did not say.
 	MilliCPU int64 `json:"milliCPU,omitempty"`
+	// Moved: it came with a live move, so its open connections get help (ovnlocal.Help), until the host is up
+	// for HelpUntil seconds. 0: its port did not open yet. Helped: OVN had the help.
+	Moved     bool  `json:"moved,omitempty"`
+	HelpUntil int64 `json:"helpUntil,omitempty"`
+	Helped    bool  `json:"helped,omitempty"`
 }
 
 // released is an attachment that was detached.
@@ -183,6 +191,13 @@ func (r *record) clone() *record {
 	c := newRecord("")
 	_ = json.Unmarshal(b, c)
 	return c
+}
+
+// uptime is how long the host is up. Nobody can set this clock, and it goes on while the host sleeps.
+func uptime() (time.Duration, error) {
+	t := unix.Timespec{}
+	err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &t)
+	return time.Duration(t.Nano()), err
 }
 
 // bootID is the kernel's name of this boot of the host. A container reads the host's.
