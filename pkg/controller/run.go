@@ -153,7 +153,7 @@ func Run(ctx context.Context, o Options) error {
 	ctrl.SetLogger(logr.FromSlogHandler(o.Log.Handler()))
 	scheme := Scheme()
 	m, err := ctrl.NewManager(o.Config, ctrl.Options{
-		Scheme: scheme, Metrics: metricsserver.Options{BindAddress: o.MetricsBindAddress}, HealthProbeBindAddress: o.HealthProbeBindAddress,
+		Scheme: scheme, MapperProvider: kinds, Metrics: metricsserver.Options{BindAddress: o.MetricsBindAddress}, HealthProbeBindAddress: o.HealthProbeBindAddress,
 		LeaderElection: !o.DisableLeaderElection, LeaderElectionID: LeaderElectionID, LeaderElectionNamespace: o.Namespace, LeaderElectionReleaseOnCancel: true,
 		Controller: config.Controller{SkipNameValidation: ptr.To(true)}, // tests run more than one
 	})
