@@ -220,8 +220,8 @@ func TestConnectionLimit(t *testing.T) {
 	if got := len(connect(x, y.v4, 5)); got > 0 {
 		t.Errorf("the limit did not come back: %d new connections get through", got)
 	}
-	// Only the kernel has lost it.
-	on(t, "h1", "ovs-appctl", "dpctl/ct-del-limits", "zone="+strings.Trim(strings.TrimSpace(on(t, "h1", "ovs-vsctl", "get", "bridge", "br-int", "external_ids:ct-zone-"+x.name)), `"`))
+	// Only the kernel has lost it. ovs-vswitchd refuses to do that, as the limit comes from its database.
+	on(t, "h1", "ovs-dpctl", "ct-del-limits", "zone="+strings.Trim(strings.TrimSpace(on(t, "h1", "ovs-vsctl", "get", "bridge", "br-int", "external_ids:ct-zone-"+x.name)), `"`))
 	if free, err := w.locals["h1"].Unlimited(w.ctx()); err != nil || !strings.Contains(free, x.name) {
 		t.Errorf("nobody notices that Linux has no limit: %q, %v", free, err)
 	}
