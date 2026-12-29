@@ -265,10 +265,15 @@ func (g *vm) place() {
 // inside runs f in the network of the guest. What it opens stays there.
 func (g *vm) inside(f func() error) {
 	g.w.t.Helper()
+	must(g.w.t, in(g.ns, f))
+}
+
+// in runs f in a network namespace.
+func in(name string, f func() error) error {
 	done := make(chan error)
 	go func() {
 		runtime.LockOSThread() // and never unlocked: the thread ends with this goroutine
-		ns, err := netns.GetFromName(g.ns)
+		ns, err := netns.GetFromName(name)
 		if err == nil {
 			if err = netns.Set(ns); err == nil {
 				err = f()
@@ -277,7 +282,7 @@ func (g *vm) inside(f func() error) {
 		}
 		done <- err
 	}()
-	must(g.w.t, <-done)
+	return <-done
 }
 
 func (g *vm) socket(at string) (c *net.UDPConn) {

@@ -36,8 +36,8 @@ Not tried: network cards that offload, an update from one version of OVN to anot
 2. VPCs, subnets and addresses, with moves and the cut-off. This is done when it passes the
    [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes. **Built. The first
    end-to-end tests pass, those of the live move among them.**
-3. Security groups. **Being built.** The rules are in effect. Open: a limit
-   for the connections of a VM.
+3. Security groups. **Being built.** The rules, the help after a live move and the limit for connections are written.
+   Open: more tests.
 4. Load balancers, NAT and public addresses. **This is the first release.**
 5. Private service connect.
 6. Peering.

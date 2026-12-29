@@ -394,6 +394,19 @@ func TestNode(t *testing.T) {
 	x.reaches(y, y.ns)
 	y.reaches(x, x.ns)
 
+	// The agent sees to the table of connections, now and if somebody changes it.
+	const seconds = "net.netfilter.nf_conntrack_tcp_timeout_time_wait"
+	for range 2 {
+		eventually(t, "closed connections go after 30 seconds", func() error {
+			if got := strings.TrimSpace(on(t, "h1", "sysctl", "-n", seconds)); got != "30" {
+				return errors.New(got)
+			}
+			return nil
+		})
+		one.says("that nothing is wrong", func(hs v1alpha1.HostState) bool { return ready(hs) && hs.Status.Message == "" })
+		on(t, "h1", "sysctl", "-qw", seconds+"=120")
+	}
+
 	began := time.Now()
 	one.kill()
 	time.Sleep(time.Second)

@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
@@ -135,48 +137,124 @@ func TestLimit(t *testing.T) {
 	small(0)
 }
 
-// What OVN does at the limit of connections (options:ct-zone-limit of a port). Nothing of ours sets it yet.
+// At its limit of connections, a VM gets no new ones, for both families together, and keeps those that it has. No other VM
+// notices.
 func TestConnectionLimit(t *testing.T) {
 	w := newWorld(t)
-	x, y, other := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2"), w.boot("a", "one", "a3", 13, "h1")
-	for _, g := range []*vm{x, y, other} {
+	x, y, other := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2"), w.boot("b", "one", "b1", 11, "h1")
+	peer := w.boot("b", "one", "b2", 12, "h2")
+	for _, g := range []*vm{x, y, other, peer} {
 		g.place()
 	}
-	w.apply()
+	const limit = 20
+	allow := func(connections int, hosts ...string) {
+		w.limits[x.attached] = ovnlocal.Limit{Connections: connections}
+		w.apply(hosts...)
+		time.Sleep(500 * time.Millisecond) // Open vSwitch gets it a moment after the flows
+	}
+	allow(limit)
 	t.Cleanup(func() { output("lab", "on", "h1", "ovs-dpctl", "flush-conntrack") })
 
 	// connect sends from n ports that were not used before, and returns who got an answer.
 	port := uint16(20000)
-	connect := func(g *vm, n int) (through []*net.UDPConn) {
+	connect := func(g *vm, at netip.Addr, n int) (through []*net.UDPConn) {
 		for range n {
 			port++
 			c := g.socket(fmt.Sprintf(":%d", port))
-			if answers(c, y.v4) {
+			if answers(c, at) {
 				through = append(through, c)
 			}
 		}
 		return through
 	}
 	count := func() string { return on(t, "h1", "ovs-appctl", "dpctl/ct-get-limits") }
+	goOn := func(all []*net.UDPConn) {
+		t.Helper()
+		alive := 0
+		for _, c := range all {
+			if answers(c, y.v4) {
+				alive++
+			}
+		}
+		if alive != len(all) {
+			t.Errorf("%d of the %d connections that were there go on", alive, len(all))
+		}
+	}
 
-	const limit = 20
-	on(t, "h1", "ovn-nbctl", "--wait=hv", "set", "logical_switch_port", x.name, fmt.Sprintf("options:ct-zone-limit=%d", limit))
-	first := connect(x, 2*limit)
+	first := connect(x, y.v4, 2*limit)
 	t.Logf("%d of %d new connections get through:\n%s", len(first), 2*limit, count())
 	if len(first) == 0 || len(first) > limit {
 		t.Errorf("the limit is %d", limit)
 	}
-	alive := 0
-	for _, c := range first {
-		if answers(c, y.v4) {
-			alive++
+	goOn(first)
+	if got := len(connect(x, y.v6, 5)); got > 0 {
+		t.Errorf("at the limit, %d new connections with IPv6 get through", got)
+	}
+	if got := len(connect(other, peer.v4, 2*limit)); got != 2*limit {
+		t.Errorf("another customer's VM on the host gets %d of %d connections", got, 2*limit)
+	}
+
+	// It changes while the VM runs. A lower one ends nothing.
+	allow(2*limit, "h1")
+	more := connect(x, y.v4, limit/2)
+	if len(more) != limit/2 {
+		t.Errorf("with a limit of %d, %d of %d more get through", 2*limit, len(more), limit/2)
+	}
+	allow(limit/2, "h1")
+	goOn(append(first, more...))
+	if got := len(connect(x, y.v4, 5)); got > 0 {
+		t.Errorf("above a lower limit, %d new connections get through", got)
+	}
+
+	// By hand, and off again.
+	on(t, "h1", "ovn-nbctl", "remove", "logical_switch_port", x.name, "options", "ct-zone-limit")
+	if err := w.locals["h1"].Settled(w.ctx()); err == nil {
+		t.Error("nobody notices that the limit was removed by hand")
+	}
+	allow(limit/2, "h1")
+	if got := len(connect(x, y.v4, 5)); got > 0 {
+		t.Errorf("the limit did not come back: %d new connections get through", got)
+	}
+	allow(0, "h1")
+	if got := len(connect(x, y.v4, 2*limit)); got != 2*limit {
+		t.Errorf("without a limit, %d of %d get through", got, 2*limit)
+	}
+}
+
+// A closed TCP connection of a VM leaves the host's table after 30 seconds, and not after 120.
+func TestClosedConnectionGoesSoon(t *testing.T) {
+	w := newWorld(t)
+	x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2")
+	x.place()
+	y.place()
+	y.listen(80)
+	w.apply()
+	// The size is one for the whole kernel, and only its first network may change it.
+	must(t, node.ConnectionTable("/proc/sys/net"))
+	must(t, in("h1", func() error { return node.ConnectionTable("/proc/sys/net") }))
+	if got := strings.Fields(on(t, "h1", "sysctl", "-n", "net.netfilter.nf_conntrack_max", "net.netfilter.nf_conntrack_tcp_timeout_time_wait")); fmt.Sprint(got) != "[1000000 30]" {
+		t.Fatalf("the size and the seconds are %v", got)
+	}
+	closed := func() (all []string) {
+		for l := range strings.Lines(output("lab", "on", "h1", "conntrack", "-L", "-p", "tcp")) {
+			if strings.Contains(l, "TIME_WAIT") && strings.Contains(l, "dst="+y.v4.String()+" ") {
+				all = append(all, strings.TrimSpace(l))
+			}
 		}
+		return all
 	}
-	if alive != len(first) {
-		t.Errorf("at the limit, %d of the %d connections that were there go on", alive, len(first))
+	if got := x.gets(y); !slices.Contains(got, "tcp 80 IPv4") {
+		t.Fatalf("it gets %q", got)
 	}
-	if got := len(connect(other, 2*limit)); got != 2*limit {
-		t.Errorf("another VM of the host gets %d of %d connections", got, 2*limit)
+	time.Sleep(time.Second)
+	was := closed()
+	if len(was) == 0 {
+		t.Fatalf("no closed connection is there:\n%s", output("lab", "on", "h1", "conntrack", "-L", "-p", "tcp"))
+	}
+	t.Logf("a second after it was closed: %q", was)
+	time.Sleep(32 * time.Second)
+	if left := closed(); len(left) > 0 {
+		t.Errorf("after 33 seconds: %q", left)
 	}
 }
 

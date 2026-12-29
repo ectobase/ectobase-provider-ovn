@@ -77,6 +77,23 @@ off. Give all hosts the same values, or a VM gets another limit when it moves.
 If a limit does not come into effect, for example as the kernel has no meters, the VM runs without it, and the message in the
 host's `HostState` says so.
 
+## How many connections a VM may have { #connections }
+
+The kernel remembers each open connection of a VM, TCP, UDP and others, in one table for all VMs of a host.
+
+**Each interface of a VM may have 8,000 connections at once for each vCPU, and at most 32,000,** those to the VM among them. At the limit,
+new ones fail, and open ones go on. `--vm-connections-per-vcpu` and `--vm-connections-max` of `ectobase-ovn-node` change it, and 0 for each vCPU turns it off: then one VM can
+fill the table, and no VM of the host gets a new connection. The agent changes two settings of the host, and puts them back if somebody changes them:
+
+- **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it.
+- **A closed TCP connection keeps its place for 30 seconds** (`nf_conntrack_tcp_timeout_time_wait`), and not for 2 minutes. So 32,000 places are about 1,000
+  short connections a second. A shorter time stays.
+
+If that fails, the VMs go on without it, and the message in the host's `HostState` says so.
+
+**Why not more for each VM?** With a limit, the kernel walks through the VM's connections for each new one. In our measurement a new one took 0.15 ms with 16,000
+open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.02 ms, whatever the number.
+
 ## Inside a subnet { #subnet }
 
 **VMs in one subnet trust each other's IPv6 router and neighbour messages.** A VM can say that it is the router, or that another VM's
@@ -122,7 +139,8 @@ What stays open:
 What may hang:
 
 - a client that uses a port below 32768
-- a connection to a VM with groups that is silent for the 5 minutes, and in which the VM is the first to send again. It goes on once the other side sends
+- **a connection to a VM with groups that is silent for the 5 minutes, and in which the VM is the first to send again.** It goes on once the other
+  side sends. TCP keepalives help, on either side, if they come more often than every 5 minutes. The default of Linux is 2 hours
 - one whose rule finds no more room: the help counts for the flows of a VPC (`--vpc-group-flows`), and comes after all rules.
 
 A host that learns of the move later has a longer gap for what it sends to the VM.

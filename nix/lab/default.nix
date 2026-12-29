@@ -27,6 +27,8 @@ in
     writableStore = false;
   };
   boot.kernelModules = [ "bridge" "geneve" "nf_conntrack" "openvswitch" "veth" ];
+  # The agent of a host does it, but here only the first network of the kernel may, and a host is another one.
+  boot.kernel.sysctl."net.netfilter.nf_conntrack_max" = 1000000;
   networking.firewall.enable = false;
   documentation.enable = false;
 

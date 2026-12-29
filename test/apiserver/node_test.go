@@ -53,6 +53,7 @@ type fakeOVN struct {
 	taps   map[string]bool            // whether a VM has it open
 	wrong  ovnlocal.Mistakes
 	free   string // the limits that are missing
+	table  error  // of connections
 	fails  error
 	hangs  chan struct{} // Apply waits for it
 }
@@ -192,6 +193,7 @@ func newAgent(t *testing.T, name string, vpcs ...types.UID) *agent {
 	}
 	a.cfg = node.Config{
 		Host: name, TunnelAddress: "192.0.2.7", StateDir: t.TempDir(), API: api, Taps: a.ovn,
+		Table:   func() error { a.ovn.mu.Lock(); defer a.ovn.mu.Unlock(); return a.ovn.table },
 		Connect: func(context.Context) (node.Local, error) { return a.ovn, nil },
 		Renew:   300 * time.Millisecond, Repair: time.Second, Patience: 2 * time.Second,
 		BootID: func() (string, error) { return a.boot, nil },
@@ -613,10 +615,10 @@ func TestNodeBrokenVPC(t *testing.T) {
 	a.says("nothing more of it", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.Message == "" })
 
 	a.ovn.mu.Lock()
-	a.ovn.free = "a limit is missing"
+	a.ovn.free, a.ovn.table = "a limit is missing", errors.New("no table")
 	a.ovn.mu.Unlock()
 	a.says("which limit is missing, and that it is ready", func(hs dataplanev1alpha1.HostState) bool {
-		return hs.Status.Ready && hs.Status.Message == "a limit is missing"
+		return hs.Status.Ready && hs.Status.Message == "a limit is missing; the table of connections is not as it should be: no table"
 	})
 	if err := a.attach("nw-2", "nw", 1000700); err != nil {
 		t.Errorf("it is right again: %v", err)

@@ -67,6 +67,9 @@ type Config struct {
 	// Connect returns the OVN of the host. It is called again until it does.
 	Connect func(ctx context.Context) (Local, error)
 	Taps    Taps
+	// Table keeps the host's table of connections as it should be (ConnectionTable). It is called again and again. nil:
+	// leave it alone.
+	Table func() error
 	// Filled is a file that is made once OVN's databases have everything, or "". If they began empty,
 	// ovn-controller may start only then: else it takes away the flows of running VMs. The file has to
 	// go with the databases.
@@ -93,15 +96,18 @@ type Config struct {
 type Limits struct {
 	MbitsPerVCPU, MbitsMax       int // a second
 	KpacketsPerVCPU, KpacketsMax int // 1000 packets, a second
+	ConnectionsPerVCPU           int
+	ConnectionsMax               int
 }
 
-// DefaultLimits limit the bandwidth. They do not limit packets: a limit that protects the host from a flood of
+// DefaultLimits limit the bandwidth and the connections. With a limit, the kernel walks through all connections
+// of a VM for each new one, so the ceiling is not higher. They do not limit packets: a limit that protects the host from a flood of
 // new flows would slow down a busy VM too (docs/how-it-works/limits.md).
-var DefaultLimits = Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000}
+var DefaultLimits = Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, ConnectionsPerVCPU: 8000, ConnectionsMax: 32_000}
 
 // Check says what is wrong with them.
 func (l Limits) Check() error {
-	for _, k := range [][2]int{{l.MbitsPerVCPU, l.MbitsMax}, {l.KpacketsPerVCPU, l.KpacketsMax}} {
+	for _, k := range [][2]int{{l.MbitsPerVCPU, l.MbitsMax}, {l.KpacketsPerVCPU, l.KpacketsMax}, {l.ConnectionsPerVCPU, l.ConnectionsMax}} {
 		if k[0] < 0 || k[0] > k[1] && k[0] != 0 {
 			return fmt.Errorf("a limit of %d for each vCPU needs a ceiling of at least that, and it is %d", k[0], k[1])
 		}
@@ -123,7 +129,7 @@ func (l Limits) of(milliCPU int64) ovnlocal.Limit {
 		}
 		return int(max(1, min(int64(base)*milliCPU/1000, int64(ceiling)))) // 0 would be no limit
 	}
-	return ovnlocal.Limit{Mbits: rate(l.MbitsPerVCPU, l.MbitsMax), Kpackets: rate(l.KpacketsPerVCPU, l.KpacketsMax)}
+	return ovnlocal.Limit{Mbits: rate(l.MbitsPerVCPU, l.MbitsMax), Kpackets: rate(l.KpacketsPerVCPU, l.KpacketsMax), Connections: rate(l.ConnectionsPerVCPU, l.ConnectionsMax)}
 }
 
 // bell wakes a loop up. Rung many times, it wakes it once.
@@ -453,6 +459,12 @@ func (n *Node) apply(ctx context.Context) error {
 	unlimited, err := local.Unlimited(ctx)
 	if err != nil {
 		return err
+	}
+	if n.cfg.Table != nil {
+		// The VMs go on without it, but may find the table full.
+		if err := n.cfg.Table(); err != nil {
+			unlimited = strings.TrimPrefix(unlimited+"; the table of connections is not as it should be: "+err.Error(), "; ")
+		}
 	}
 	n.mu.Lock()
 	// What the provider got wrong with a VPC is that VPC's. It has nothing left that the provider took back

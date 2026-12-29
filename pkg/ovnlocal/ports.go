@@ -26,15 +26,17 @@ type port struct {
 	limit                     Limit
 }
 
-// Limit is what the VM behind a port may send, bits and packets counted apart. 0 is no limit. What is over it is
+// Limit is what the VM behind a port may send, bits and packets counted apart, and how many connections it may have
+// at once, those to it among them. 0 is no limit. What it sends over it is
 // dropped: packets at the tap, before Open vSwitch sees them, and bits by a rule of OVN. The port itself takes
 // only one of the two. With both, Linux refuses, and Open vSwitch (4.0.1) sets none.
 type Limit struct {
-	Mbits    int // a second
-	Kpackets int // 1000 packets, a second
+	Mbits       int // a second
+	Kpackets    int // 1000 packets, a second
+	Connections int
 }
 
-// MaxLimit is the most for both. Above, the rate in kbit/s does not fit into the 32 bits of a meter.
+// MaxLimit is the most for each. Above, the rate in kbit/s does not fit into the 32 bits of a meter.
 const MaxLimit = math.MaxUint32 / 1000
 
 // Both bursts are 80 percent of a second, as Open vSwitch recommends: TCP does not get near the rate with less.

@@ -15,9 +15,10 @@ func TestLimitFlags(t *testing.T) {
 		flags []string
 		want  node.Limits
 	}{
-		{want: node.Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000}},
-		{flags: []string{"--vm-bandwidth-per-vcpu=0"}, want: node.Limits{MbitsMax: 10_000}}, // off
-		{flags: []string{"--vm-packets-per-vcpu=50", "--vm-packets-max=200"}, want: node.Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, KpacketsPerVCPU: 50, KpacketsMax: 200}},
+		{want: node.Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, ConnectionsPerVCPU: 8000, ConnectionsMax: 32_000}},
+		{flags: []string{"--vm-bandwidth-per-vcpu=0", "--vm-connections-per-vcpu=0"}, want: node.Limits{MbitsMax: 10_000, ConnectionsMax: 32_000}}, // off
+		{flags: []string{"--vm-packets-per-vcpu=50", "--vm-packets-max=200", "--vm-connections-per-vcpu=10", "--vm-connections-max=20"},
+			want: node.Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, KpacketsPerVCPU: 50, KpacketsMax: 200, ConnectionsPerVCPU: 10, ConnectionsMax: 20}},
 	} {
 		o, err := parse(append(required, c.flags...))
 		if err != nil {

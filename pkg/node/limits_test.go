@@ -4,6 +4,8 @@
 package node
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -13,13 +15,13 @@ import (
 )
 
 func TestLimits(t *testing.T) {
-	l := Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, KpacketsPerVCPU: 50, KpacketsMax: 200}
+	l := Limits{MbitsPerVCPU: 1000, MbitsMax: 10_000, KpacketsPerVCPU: 50, KpacketsMax: 200, ConnectionsPerVCPU: 8000, ConnectionsMax: 32_000}
 	for milliCPU, want := range map[int64]ovnlocal.Limit{
-		4000:   {Mbits: 4000, Kpackets: 200},
-		2500:   {Mbits: 2500, Kpackets: 125},
-		64_000: {Mbits: 10_000, Kpackets: 200},
-		0:      {Mbits: 1000, Kpackets: 50}, // core did not say
-		1:      {Mbits: 1, Kpackets: 1},     // and not 0, which would be no limit
+		4000:   {Mbits: 4000, Kpackets: 200, Connections: 32_000},
+		2500:   {Mbits: 2500, Kpackets: 125, Connections: 20_000},
+		64_000: {Mbits: 10_000, Kpackets: 200, Connections: 32_000},
+		0:      {Mbits: 1000, Kpackets: 50, Connections: 8000}, // core did not say
+		1:      {Mbits: 1, Kpackets: 1, Connections: 8},        // and not 0, which would be no limit
 	} {
 		if got := l.of(milliCPU); got != want {
 			t.Errorf("%d: %+v, not %+v", milliCPU, got, want)
@@ -29,7 +31,7 @@ func TestLimits(t *testing.T) {
 		t.Errorf("without a base for the bandwidth: %+v", got)
 	}
 	for l, ok := range map[Limits]bool{
-		{}: true, l: true, {MbitsPerVCPU: 5}: false, {KpacketsPerVCPU: 5, KpacketsMax: 4}: false, {MbitsPerVCPU: -1, MbitsMax: 1}: false,
+		{}: true, l: true, {MbitsPerVCPU: 5}: false, {KpacketsPerVCPU: 5, KpacketsMax: 4}: false, {MbitsPerVCPU: -1, MbitsMax: 1}: false, {ConnectionsPerVCPU: 5, ConnectionsMax: 4}: false,
 		{MbitsPerVCPU: 1, MbitsMax: 4_294_967}: true, {MbitsPerVCPU: 1, MbitsMax: 4_294_968}: false,
 	} {
 		if err := l.Check(); (err == nil) != ok {
@@ -42,9 +44,41 @@ func TestDefaultLimits(t *testing.T) {
 	if err := DefaultLimits.Check(); err != nil {
 		t.Error(err)
 	}
-	for milliCPU, mbits := range map[int64]int{1000: 1000, 4000: 4000, 16_000: 10_000, 500: 500, 0: 1000} {
-		if got := DefaultLimits.of(milliCPU); got != (ovnlocal.Limit{Mbits: mbits}) {
-			t.Errorf("%d: %+v, not %d Mbit/s and any number of packets", milliCPU, got, mbits)
+	for milliCPU, want := range map[int64][2]int{1000: {1000, 8000}, 4000: {4000, 32_000}, 16_000: {10_000, 32_000}, 500: {500, 4000}, 0: {1000, 8000}} {
+		if got := DefaultLimits.of(milliCPU); got != (ovnlocal.Limit{Mbits: want[0], Connections: want[1]}) {
+			t.Errorf("%d: %+v, not %d Mbit/s and connections, and any number of packets", milliCPU, got, want)
+		}
+	}
+}
+
+// The table of connections is made larger, never smaller, and what was changed by hand comes back.
+func TestConnectionTable(t *testing.T) {
+	d := t.TempDir()
+	if err := ConnectionTable(d); err == nil {
+		t.Error("nobody says that the kernel has no such table")
+	}
+	if err := os.Mkdir(filepath.Join(d, "netfilter"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{filepath.Join(d, "netfilter/nf_conntrack_max"), filepath.Join(d, "netfilter/nf_conntrack_tcp_timeout_time_wait")}
+	for _, c := range []struct{ has, want [2]string }{
+		{[2]string{"262144\n", "120\n"}, [2]string{"1000000", "30"}},
+		{[2]string{"2000000\n", "10\n"}, [2]string{"2000000\n", "10\n"}}, // better already
+	} {
+		for i, f := range files {
+			if err := os.WriteFile(f, []byte(c.has[i]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := ConnectionTable(d); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, f := range files {
+			if b, err := os.ReadFile(f); err != nil || string(b) != c.want[i] {
+				t.Errorf("%s: %q becomes %q, not %q, %v", f, c.has[i], b, c.want[i], err)
+			}
 		}
 	}
 }

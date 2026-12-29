@@ -74,13 +74,23 @@ func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRow
 		}
 		s := r.switches[string(e.Subnet)]
 		s.ports[name] = endpointPort(host, name, e, v.Subnets[i])
-		if limit := limits[e.Place.Attachment]; e.Place.Host == host && limit.Mbits > 0 {
+		if e.Place.Host != host {
+			continue
+		}
+		limit := limits[e.Place.Attachment]
+		if limit.Mbits > 0 {
 			q := limit.bandwidth(name)
 			s.qos[q.key()] = q
+		}
+		if limit.Connections > 0 {
+			s.ports[name].Options[connectionLimit] = strconv.Itoa(limit.Connections)
 		}
 	}
 	return r, nil
 }
+
+// connectionLimit is the option of a port with the most connections that Open vSwitch takes for it.
+const connectionLimit = "ct-zone-limit"
 
 func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, s subnet) error {
 	ids := map[string]string{vpcID: string(vpc), subnetID: string(s.UID)}
@@ -402,6 +412,7 @@ func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
 		var gone []string
 		for _, name := range slices.Sorted(maps.Keys(s.ports)) {
 			was := *s.ports[name]
+			was.Options = maps.Clone(was.Options)
 			if was.Type == "router" {
 				continue
 			}
@@ -409,6 +420,8 @@ func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
 				now := endpointPort(host, name, e, v.Subnets[i])
 				// DHCP only answers the VM itself, and these are references.
 				was.Dhcpv4Options, was.Dhcpv6Options, now.Dhcpv4Options, now.Dhcpv6Options = nil, nil, nil, nil
+				// A limit is no right.
+				delete(was.Options, connectionLimit)
 				if was.key() == now.key() {
 					stay[name] = was.UUID
 					continue
