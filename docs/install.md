@@ -65,7 +65,10 @@ network has more, set `controller.flags.mtu` before you make the first VPC.
     ```sh
     kubectl --context central wait apiservice/v1alpha1.ovn.ectobase.dev --for=condition=Available --timeout=2m
     kubectl --context central get networkplugin ovn.ectobase.dev
+    kubectl --context central api-resources --api-group=ovn.ectobase.dev
     ```
+
+    The last one lists nothing at first: central looks only once a minute which kinds there are. Until then it says `no matches for kind "VPC"`.
 
 !!! danger "The etcd of the provider needs a backup"
 

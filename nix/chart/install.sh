@@ -19,6 +19,7 @@ fail() {
     while read -r namespace pod; do
       echo "--- $namespace/$pod"
       kubectl -n "$namespace" logs "$pod" --all-containers --prefix --tail=15 < /dev/null
+      kubectl -n "$namespace" logs "$pod" --all-containers --prefix --tail=15 --previous < /dev/null 2> /dev/null # before a restart
     done
   exit 1
 }
@@ -72,6 +73,19 @@ install_central() { # the number of the machines
   ovn ectobase-ovn-system --set certManager.enabled=true
   kubectl wait apiservice/v1alpha1.ovn.ectobase.dev --for=condition=Available --timeout=60s
   kubectl get networkplugin ovn.ectobase.dev > /dev/null
+  # Central looks once a minute which kinds there are.
+  until_ok 90 "central does not know the provider's kinds" kubectl get vpcs.ovn.ectobase.dev,subnets.ovn.ectobase.dev
+}
+
+# The controller waits for what it needs, and nobody has to restart it. Only without its certificate for the cells
+# it ends at once and says so, which happens if cert-manager is slower.
+controller_lives() {
+  local pod
+  for pod in $(kubectl -n ectobase-providers get pods -l app.kubernetes.io/instance=ovn,app.kubernetes.io/component=controller -o json |
+    jq -r '.items[] | select(any(.status.containerStatuses[]; .restartCount > 0)) | .metadata.name'); do
+    kubectl -n ectobase-providers logs "$pod" --previous > /run/before.log
+    grep "the certificate for the cells" /run/before.log || fail "the controller $pod was restarted: $(tail -n 3 /run/before.log)"
+  done
 }
 
 # install_cell HOST=NODE... -- FLAG...: the cell-a and this provider in it. The flags are for the chart of core.

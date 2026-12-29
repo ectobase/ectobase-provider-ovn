@@ -21,6 +21,7 @@ metadata: {name: subnet, namespace: tenant}
 spec: {vpcRef: {name: vpc}, ipv4: 10.0.0.0/24, ipv6: "fd00:0:0:1::/64"}
 X
 kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
+controller_lives
 say "the central part of the provider runs"
 
 install_cell host-1="$(hostname)" -- --set-string computelet.flags.cpu=4 --set computelet.flags.memory=4Gi
@@ -51,6 +52,7 @@ until_ok 120 "nothing is served after a restore" served
 until_ok 60 "the host does not get ready after a restore" ready host-1 "$(now)"
 ovn_api patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec":{"goneCells":["cell-b"]}}' --dry-run=server
 kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
+controller_lives
 say "it serves again after a restore"
 
 on_ovn() { kubectl -n "$ns" exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
