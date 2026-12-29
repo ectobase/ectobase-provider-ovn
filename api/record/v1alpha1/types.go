@@ -28,7 +28,7 @@ const (
 type Run struct {
 	// Attachment is the attachment_id.
 	Attachment string `json:"attachment"`
-	// Epoch is that of the Machine.
+	// Epoch is that of the interface. It is above the Machine's if the interface was added later.
 	Epoch int64 `json:"epoch"`
 	// Host is the name of its TunnelHost.
 	Host string `json:"host"`
