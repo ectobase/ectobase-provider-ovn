@@ -5,9 +5,12 @@ package apiserver_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -166,5 +169,35 @@ func TestStartWithoutCentral(t *testing.T) {
 	}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "alone"}, &v1alpha1.VPC{}); !apierrors.IsNotFound(err) {
 		t.Errorf("it was made all the same: %v", err)
+	}
+}
+
+// A replica lives on while etcd does not answer: the kubelet asks what the chart says. A restart would not bring etcd
+// back, and without etcd the server does not even start.
+func TestAliveWithoutEtcd(t *testing.T) {
+	chart, err := os.ReadFile("../../deploy/helm/ectobase-provider-ovn/templates/apiserver.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := map[string]string{}
+	for _, p := range regexp.MustCompile(`(\w+)Probe:\s+httpGet: \{path: "?([^ "]+)"?,`).FindAllStringSubmatch(string(chart), -1) {
+		probes[p[1]] = p[2]
+	}
+	line := newSlowLine(t, env.etcd.URL.Host)
+	r := env.serve(t, "http://"+line.Addr().String(), "central.kubeconfig")
+	t.Cleanup(r.stop)
+	nobody := env.http(t, nil)
+	ask := func(probe string) (int, string) { return nobody.do("GET", r.url+probes[probe], "", nil) }
+
+	line.mu.Lock()
+	defer line.mu.Unlock()
+	poll(t, "it is not ready", func() error {
+		if code, _ := ask("readiness"); code != http.StatusInternalServerError {
+			return fmt.Errorf("%d", code)
+		}
+		return nil
+	})
+	if code, body := ask("liveness"); code != http.StatusOK {
+		t.Errorf("the kubelet restarts it: %d %s", code, body)
 	}
 }

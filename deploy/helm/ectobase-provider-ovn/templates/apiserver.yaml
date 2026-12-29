@@ -155,8 +155,9 @@ spec:
               containerPort: {{ $v.securePort }}
           readinessProbe:
             httpGet: {path: /readyz, port: https, scheme: HTTPS}
+          # Not etcd: a restart would not bring it back, and without it the server does not start.
           livenessProbe:
-            httpGet: {path: /livez, port: https, scheme: HTTPS}
+            httpGet: {path: "/livez?exclude=etcd", port: https, scheme: HTTPS}
             initialDelaySeconds: 15
           resources:
             {{- toYaml $v.resources | nindent 12 }}
