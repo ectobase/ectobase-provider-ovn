@@ -26,10 +26,6 @@ var special = []scenarios.Need{scenarios.ThreeCells, scenarios.FourHosts, scenar
 // leftOut are scenarios that do not fit a network of ours.
 var leftOut = []string{
 	"cell-full-plugins-out", // it breaks the simulated network plugin, and its VM has ours
-	"provider-out-briefly",  // the simulator stops the provider, and it cannot stop ours: TestUnrest does
-	// They start a VM on a host that is just back, and do not wait until the network takes the host too. The VM
-	// starts there all the same, but the cell gives it back once before.
-	"fence-ends", "place-lost",
 }
 
 func named(wanted func([]scenarios.Need) bool) []string {

@@ -87,12 +87,12 @@ nested virtualization. It takes 18 minutes and 9 GB of memory. CI does not run i
 ## With all of ectobase, but no OVN { #sim }
 
 `make test-sim` runs the three programs in [core's simulator](https://ectobase.dev/providers/simulator/): central, two or more cells
-and their hosts, with VMs that are not real. Each host has our agent, with a fake in place of OVN and the taps. It needs Nix, about 20
+and their hosts, with VMs that are not real. Each host has our agent, with a fake in place of OVN and the taps. It needs Nix, about 31
 minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 
 | Test | What it shows |
 |---|---|
-| `TestScenarios`, `TestThreeCells`, `TestFourHosts`, `TestByAddress` | core's own scenarios with a network of ours: starts, moves, lost hosts and cells. At the end nothing of the VMs is left. Four do not fit: `leftOut` in `sim_test.go` says why |
+| `TestScenarios`, `TestThreeCells`, `TestFourHosts`, `TestByAddress` | core's own scenarios with a network of ours: starts, moves, lost hosts and cells. At the end nothing of the VMs is left. One does not fit, and those that stop the network provider are skipped: see `leftOut` and `special` in `sim_test.go` |
 | `TestCutOff` | the hosts of a cell that is cut off cannot reach us either, and their VMs run on |
 | `TestUnrest` | the controller, the API server or an agent dies every few seconds, wherever it is with its work |
 | `TestRestore` | a backup that is older than some VMs, put back while they run |

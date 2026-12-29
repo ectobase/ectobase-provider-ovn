@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -27,6 +28,7 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/storetest"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/claims"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 )
 
 const (
@@ -278,6 +280,49 @@ func TestTwoAsk(t *testing.T) {
 		must(t, w.own.Delete(t.Context(), i))
 		w.gone(i)
 	}
+}
+
+// Core serves 16 grants at once, also two of one interface. Those two get the same, and no two VMs do.
+func TestAtOnce(t *testing.T) {
+	w, v, s := tenant(t)
+	var ms []*vm
+	var grants []*runtimev1alpha1.NetworkAttachment
+	for i := range 8 {
+		m := w.machine("tenant", fmt.Sprintf("vm%d", i), kindSubnet, "web")
+		for _, epoch := range []int64{1, 2000} {
+			m.give("a", epoch, nil)
+			grants = append(grants, m.base)
+		}
+		ms = append(ms, m)
+	}
+	of := map[string]string{}
+	for i, g := range grants {
+		eventually(t, g.Name+" is prepared", func() error {
+			if err := w.central.Get(t.Context(), client.ObjectKeyFromObject(g), g); err != nil || len(g.Status.Context) > 0 {
+				return err
+			}
+			return fmt.Errorf("%+v", g.Status)
+		})
+		c, err := ovncontext.Decode(g.Status.Context)
+		if other := grants[i/2*2].Status.Context; err != nil || !bytes.Equal(g.Status.Context, other) {
+			t.Fatalf("%s got %s and the other grant of its VM %s: %v", g.Name, g.Status.Context, other, err)
+		}
+		m := ms[i/2].m.Name
+		for _, has := range []string{fmt.Sprint("port ", c.Interface.Number), c.Addresses[0].Address, c.Addresses[1].Address} {
+			if o := of[has]; o != "" && o != m {
+				t.Errorf("%s and %s have both %s", o, m, has)
+			}
+			of[has] = m
+		}
+	}
+	for i, m := range ms {
+		must(t, w.central.Delete(t.Context(), grants[2*i]))
+		eventually(t, m.m.Name+" is delegated", m.delegated)
+		m.down()
+	}
+	must(t, w.own.Delete(t.Context(), s))
+	must(t, w.own.Delete(t.Context(), v))
+	w.nothing()
 }
 
 // Of two Subnets that overlap the later one waits, and gets its place when the first goes.
