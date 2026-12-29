@@ -12,13 +12,37 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-utils.follows = "flake-utils";
     };
+    # For the VMs of make test-hosts, and for nothing else.
+    provider-ch = {
+      url = "github:ectobase/ectobase-provider-cloud-hypervisor";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-utils.follows = "flake-utils";
+      inputs.ectobase.follows = "ectobase";
+    };
+    provider-local-ephemeral = {
+      url = "github:ectobase/ectobase-provider-local-ephemeral";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-utils.follows = "flake-utils";
+      inputs.ectobase.follows = "ectobase";
+    };
   };
 
-  outputs = { self, nixpkgs, flake-utils, ectobase, ... }:
+  outputs = { self, nixpkgs, flake-utils, ectobase, provider-ch, provider-local-ephemeral, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" ] (system:
       let
         pkgs = import nixpkgs { inherit system; };
         inherit (pkgs) lib;
+        # The machines of make test-install and make test-hosts.
+        machines = import ./nix/chart {
+          inherit pkgs;
+          packages = self.packages.${system};
+          core = ectobase.packages.${system};
+          coreSource = ectobase;
+          ch = provider-ch.packages.${system};
+          chSource = provider-ch;
+          localEphemeral = provider-local-ephemeral.packages.${system};
+          localEphemeralSource = provider-local-ephemeral;
+        };
       in
       {
         packages = import ./nix/packages.nix {
@@ -69,14 +93,20 @@
           vm-install = ectobase.lib.vmtest.mkTest {
             inherit pkgs;
             name = "install";
-            machines.kube = import ./nix/chart {
-              inherit pkgs;
-              packages = self.packages.${system};
-              core = ectobase.packages.${system};
-              coreSource = ectobase;
-            };
+            machines = { inherit (machines) kube; };
             needsVMs = "Open vSwitch must not get into the kernel of the machine under them";
-            testScript = builtins.readFile ./nix/chart/test.py;
+            testScript = builtins.readFile ./nix/chart/test-install.py;
+          };
+          # make test-hosts: two hosts with VMs of customers.
+          vm-hosts = ectobase.lib.vmtest.mkTest {
+            inherit pkgs;
+            name = "hosts";
+            machines = {
+              kube.imports = with machines; [ kube guests hosts ];
+              hostb.imports = with machines; [ node guests ];
+            };
+            needsVMs = "a host loses its power, and its kernel with it";
+            testScript = builtins.readFile ./nix/chart/test-hosts.py;
           };
         };
 

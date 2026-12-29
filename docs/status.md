@@ -12,8 +12,7 @@ description: "What there is today, what was tried, and what is built in which or
 | packets, moves, the cut-off and restarts, with real OVN and Open vSwitch | hosts as network namespaces in one VM |
 | core's scenarios, a restore, and programs that are killed all the time | [core's simulator](contribute.md#sim), with a fake in place of OVN |
 | the installation from the chart | [a Kubernetes with one node](contribute.md#chart) |
-
-Not tested yet: VMs of customers on several hosts with kernels of their own.
+| VMs of customers, with moves, restarts and three ways to lose a host | [two hosts with kernels of their own](contribute.md#hosts), but no live move |
 
 ## What was tried { #tried }
 
@@ -28,8 +27,7 @@ Six experiments had to show whether the design holds, with OVN 26.09 in disposab
 | Private service connect | works on the host of the consumer, without a gateway |
 | Peering and multicast | both work. Multicast needs the help of the agents, as OVN's own way does not reach VMs on other hosts |
 
-Not tried: network cards that offload, an update from one version of OVN to another, hosts with kernels of their own, and thousands of
-real hosts.
+Not tried: network cards that offload, an update from one version of OVN to another, and thousands of real hosts.
 
 ## The order { #order }
 

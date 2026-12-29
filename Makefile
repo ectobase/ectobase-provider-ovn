@@ -103,6 +103,10 @@ test-ovn: ## Run test/ovn in such a VM, and throw it away. RUN=TestPing for one,
 test-install: ## Install core and the provider from their charts in the Kubernetes of a VM, and throw it away (5 minutes, 6 GB of memory; needs /dev/kvm, no root)
 	@nix/lab/dev.sh install
 
+.PHONY: test-hosts
+test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own: moves, restarts, and three ways to lose a host. RUN="moves power" for some of it (18 minutes, 9 GB of memory; needs /dev/kvm with nested virtualization, no root)
+	@RUN='$(RUN)' nix/lab/dev.sh hosts
+
 .PHONY: test-sim
 test-sim: ## Run test/sim: core's simulator with our programs, and with agents without a kernel. RUN=TestScenarios SCENARIO='host-loss cell-loss' for some of it (20 minutes, 8 GB of memory; needs Nix, no root, no VM)
 	sim="$$(nix build --no-link --print-out-paths .#sim)" && ECTOBASE_SIM_BINARY="$$sim/ectoctl-sim" ECTOBASE_SIM_KUBERNETES_BINARIES="$$sim" SCENARIO='$(SCENARIO)' \

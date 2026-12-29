@@ -1,0 +1,57 @@
+# shellcheck shell=bash
+# Copyright ectobase contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# make test-install: installs core and this provider, and checks that a VPC gets Ready, and that the host is
+# ready by the word of its agent, also after each of its pods was replaced. install.sh is in front of it.
+
+install_central 1
+kubectl create namespace tenant
+kubectl apply -f - <<X
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: VPC
+metadata: {name: vpc, namespace: tenant}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: Subnet
+metadata: {name: subnet, namespace: tenant}
+spec: {vpcRef: {name: vpc}, ipv4: 10.0.0.0/24, ipv6: "fd00:0:0:1::/64"}
+X
+kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
+say "the central part of the provider runs"
+
+install_cell host-1="$(hostname)" -- --set-string computelet.flags.cpu=4 --set computelet.flags.memory=4Gi
+until_ok 120 "the host does not get ready" ready host-1 0
+say "the host is ready: $(host host-1 | jq -c .status)"
+
+for pods in daemonset/ovn-openvswitch deployment/ovn-node-host-1; do
+  kubectl -n $ns rollout restart $pods
+  kubectl -n $ns rollout status $pods --timeout=120s
+  until_ok 60 "the host does not get ready again after a restart of $pods" ready host-1 "$(now)"
+  say "ready again after a restart of $pods"
+done
+
+# What docs/how-it-works/limits.md tells an operator to run.
+on_host() { kubectl -n $ns exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
+on_host ovs-appctl dpctl/show | grep "lookups:"
+on_host ovs-ofctl -O OpenFlow15 dump-ports br-int > /dev/null
+
+# What docs/operate.md says after a restore. The etcd is the same here, so nothing is lost.
+central=ectobase-providers
+kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --replicas=0
+kubectl -n $central wait pod --for=delete -l 'app.kubernetes.io/instance=ovn,app.kubernetes.io/component in (controller,apiserver)' --timeout=2m
+kubectl -n $central create job --from=cronjob/ovn-restored ovn-restored-1
+kubectl -n $central wait job/ovn-restored-1 --for=condition=Complete --timeout=2m
+kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --replicas=2
+served() { ovn_api get histories.record.ovn.ectobase.dev history -o json | jq -e .spec.served; }
+until_ok 120 "nothing is served after a restore" served
+until_ok 60 "the host does not get ready after a restore" ready host-1 "$(now)"
+ovn_api patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec":{"goneCells":["cell-b"]}}' --dry-run=server
+kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
+say "it serves again after a restore"
+
+on_ovn() { kubectl -n $ns exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
+on_ovn ovn-nbctl show | grep -q ectobase-marker
+
+kubectl get pods -A -l app.kubernetes.io/name=ectobase-provider-ovn -o wide
+say "all is well"

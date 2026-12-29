@@ -7,8 +7,8 @@ description: "What the provider needs, its two parts, and the class that users n
 
 !!! warning "Only tried in a test"
 
-    The test `make test-install` does what this page says, in a Kubernetes with one node, without a VM of a customer. There is no release:
-    [build the images](contribute.md#chart) first.
+    The tests [`make test-install`](contribute.md#chart) and [`make test-hosts`](contribute.md#hosts) do what this page says, the second one
+    with VMs of customers on two hosts. There is no release: [build the images](contribute.md#chart) first.
 
 There is one chart, and you install it twice or more:
 
@@ -27,6 +27,9 @@ You need central and a cell, [installed with cert-manager](https://ectobase.dev/
 - **The kernel modules `openvswitch`, `geneve` and `tun`.** The chart loads them if they are not there. It was tried on NixOS only, whose modules
   are elsewhere: set `node.modulesPath: /run/booted-system/kernel-modules/lib/modules` and `node.hostNixStore: true`.
 - **No other Open vSwitch.** The provider brings its own, and keeps its database in `/var/lib/openvswitch`.
+- **A DHCP client and a network manager that leave `ovn-*`, `ovs-system`, `br-int` and `genev_sys_*` alone.** `ovn-*` are the network
+  devices of the VMs: a DHCP client on one asks the VM for an address. For dhcpcd that is
+  `denyinterfaces ovn-* ovs-system br-int genev_sys_*`.
 
 **Connections:**
 

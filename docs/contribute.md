@@ -68,6 +68,22 @@ chart, `make chart-golden` writes down what it renders, so that the change is se
 Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
 the host is ready, restarts Open vSwitch and the agent, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
+## With VMs of customers on two hosts { #hosts }
+
+`make test-hosts` has all of ectobase in a small Kubernetes over two VMs, and each of them is a host with a kernel of its own. Core, this
+provider, Cloud Hypervisor and the local ephemeral disks come from their charts, and the VMs of customers are real, so the machine needs
+nested virtualization. It takes 18 minutes and 9 GB of memory. CI does not run it.
+
+| Part | What it shows |
+|---|---|
+| `moves` | two VMs in two Subnets of a VPC reach each other over IPv4 and IPv6, before and after one of them moves to the other host and back. A customer with the same addresses reaches neither |
+| `restarts` | Open vSwitch, and then OVN with the agent on each host, start again. Pings go on, with at most two seconds lost, and a TCP connection stays open |
+| `closed` | a host is lost for core, but its agent runs. The VM starts again on the other host, and the old one, which still runs, is off the network |
+| `dropped` | the same without the agent and OVN on the lost host: the other hosts drop what the old VM sends |
+| `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back |
+
+`make test-hosts RUN="moves power"` runs some of them. It has no live move, which the local ephemeral disks cannot do.
+
 ## With all of ectobase, but no OVN { #sim }
 
 `make test-sim` runs the three programs in [core's simulator](https://ectobase.dev/providers/simulator/): central, two or more cells
