@@ -53,6 +53,49 @@ The interface and its addresses go with the Machine. Until then they stay the sa
 kubectl get networkinterfaces.ovn.ectobase.dev,ipaddresses.ovn.ectobase.dev
 ```
 
+## Say who may reach a VM { #groups }
+
+Without a group, all VMs of the VPC reach a VM, and nobody from outside. It may send anywhere. A **security group** changes that. This one lets only the
+members of `web` in, and only at one port:
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: web
+spec:
+  vpcRef: {name: shop}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: db
+spec:
+  vpcRef: {name: shop}
+  ingress:
+    - from: {group: {name: web}}       # or prefix: 10.0.1.0/24
+      ports: [{protocol: TCP, port: 5432}]
+```
+
+A `NetworkInterface` names its groups. You can change them while the VM runs. For an interface that was made with the VM, look up its name first:
+
+```sh
+kubectl get networkinterfaces.ovn.ectobase.dev -o custom-columns=NAME:.metadata.name,VM:.status.usedBy.name
+kubectl patch networkinterfaces.ovn.ectobase.dev <name> --type=merge -p '{"spec":{"securityGroups":["db"]}}'
+```
+
+- **Rules only allow.** With several groups, a VM may do what any of them allows. A group without `ingress` lets nobody in, as `web` here.
+- **Answers need no rule.**
+- **Sending is free until a group of the interface has `egress`.** From then on, only what its groups list is allowed. An empty `egress: []` allows nothing. DHCP
+  always works.
+- **Protocols are TCP, UDP and ICMP.** Without `ports`, all protocols are meant. A range is `{protocol: TCP, port: 6000, endPort: 6010}`.
+- **For a whole subnet, name its prefix and not a group.** A group costs the hosts two flows or more for each address in it.
+- **A change is in effect within seconds**, but nothing says when every host has it. A host that has lost contact keeps the old rules until it is back.
+- **If you take a right away**, open TCP connections end too. For UDP, and after a live move, there are [exceptions](how-it-works/limits.md#groups).
+
+`Ready` of the group says if a rule cannot be put into effect, for example as it names a group that is not there. That part stays closed. `Ready` of
+the interface says if it names such a group.
+
 ## Keep an interface or an address { #keep }
 
 Make them yourself, and name the interface in place of the subnet. Then the next VM with it has the same addresses and the same MAC.

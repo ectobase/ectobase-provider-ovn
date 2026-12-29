@@ -7,7 +7,7 @@ description: "An OVN on every host, one control plane above them, and how a VM i
 
 !!! note "Not all of it is built"
 
-    VPCs, subnets, moves and the cut-off are. Security groups, load balancers and gateways are planned. "Tried" means an experiment with OVN alone,
+    VPCs, subnets, security groups, moves and the cut-off are. Load balancers and gateways are planned. "Tried" means an experiment with OVN alone,
     in VMs on one laptop. [Status and order](../status.md) says what comes when.
 
 **Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of
@@ -35,7 +35,7 @@ flowchart TB
 
 | Part | What it does |
 |---|---|
-| API server | serves the VPCs and subnets to users through central's API, and the state of the network to the hosts directly |
+| API server | serves the VPCs, subnets and security groups to users through central's API, and the state of the network to the hosts directly |
 | controller | gives out addresses, and records where each VM is |
 | agent | watches the state of the VPCs of its host, and writes it into the local OVN |
 
@@ -44,6 +44,14 @@ VPCs, so it asks nobody for each packet.
 
 What never changes for a VM, such as its addresses, comes with its attachment, through ectobase. Everything else is watched. So a
 changed rule is one small change, and not one for each VM.
+
+## Security groups { #groups }
+
+The rules are in effect on the host of the VM that they protect or limit, before a packet gets to it or leaves it. OVN does it, with the kernel's memory of
+connections: so answers need no rule. A host has the rules of a group only if it has a VM in it, and the addresses of a group only if one of these rules
+names it. What no rule allows is dropped by a rule of its own.
+
+A port and its rules come in one step, and closed. So a VM never runs without its groups, also not after a move.
 
 ## When something is away { #away }
 

@@ -40,13 +40,13 @@ balancers, and a way in and out come next.
 |---|---|
 | **VPCs and subnets** | routing between the subnets of a VPC, and addresses that may overlap with those of another VPC |
 | **IPv4 and IPv6** | in each subnet, and one address management for everything that has an address |
+| **Security groups** | rules in both directions, by address or by group |
 | **Moves** | a VM keeps its addresses when it moves, also to another cell and while it runs |
 
 Until the first release:
 
 | You will get | With |
 |---|---|
-| **Security groups** | rules in both directions, by address or by group |
 | **Load balancers** | inside a VPC, or on a public address, with health checks |
 | **In and out** | a shared way out (NAT), and public addresses |
 

@@ -77,6 +77,23 @@ off. Give all hosts the same values, or a VM gets another limit when it moves.
 If a limit does not come into effect, for example as the kernel has no meters, the VM runs without it, and the message in the
 host's `HostState` says so.
 
+## Security groups { #groups }
+
+**What large groups cost:** for each rule that names a group, two flows for each address of a member, for each subnet that has a VM on the host. Measured with
+5,000 VMs in 10 subnets, IPv4 and IPv6:
+
+| On one host | Flows | Memory for all of OVN |
+|---|---|---|
+| no groups, 200 VMs here | 65,000 | 1.1 GB |
+| 20 groups of 250, each lets in one other, 200 VMs here | 270,000 | 1.5 GB |
+| one group with all 5,000, one rule for it, 10 VMs here in 10 subnets | 254,000 | 1.6 GB |
+
+**A VPC may have 200,000 such flows on a host** (`--vpc-group-flows`), as all VPCs share its OVN. What does not fit, the largest groups first, stays
+closed, and `Ready` of the `SecurityGroup` says so. A prefix costs next to nothing.
+
+**A right that is taken away** ends open TCP connections at once. For UDP, a connection in which only the other side of the one that opened it still sends goes on
+until the one that opened it sends again. After a live move there is [more](#help).
+
 ## How many connections a VM may have { #connections }
 
 The kernel remembers each open connection of a VM, TCP, UDP and others, in one table for all VMs of a host.
