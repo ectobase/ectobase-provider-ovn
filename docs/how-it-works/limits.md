@@ -101,19 +101,29 @@ Most open connections go on, but not all:
 
 ### The help for open TCP connections { #help }
 
-The new host does not know the connections of the VM. So for 5 minutes its rules also let TCP packets through that come from the middle of a
-connection, in both directions. What goes on by that goes on after the 5 minutes too. A new connection still needs a rule.
+The new host does not know the open connections of the VM. So for 5 minutes its rules also let the answers of TCP connections through:
+packets that begin no connection, and go to a port of a client, from 32768 on. What goes on by that goes on after the 5 minutes too.
+
+The help does not give a right back that you took away before the move: a service on a port below 32768 stays closed for who lost the right to it. For a
+VM with `egress` rules, only the answers get in that these rules allow now.
 
 **If something is taken away from the VM, the help ends at once:** a rule that goes or changes, a group that the VM leaves, or a VM that leaves a
 group which a rule names. What goes on by the help already stays. A connection that was silent until then may hang.
 
-What to know about it:
+What stays open:
 
-- **A connection whose right you took away before the move may go on again,** if one side still tries. To end it for sure, end it in the VM.
-- **A connection that somebody else opened to the VM, and in which only the VM still sends, does not end when its rule goes.** To the new
-  host, the VM opened it.
-- **During the 5 minutes, anybody in the VPC can find out that the VM is there,** and a VM with rules for what it sends can send TCP packets that
-  begin no connection.
+- **A service of the VM on a port from 32768 on.** If you took away the right to it before the move, an open connection may go on again. It cannot
+  if the VM has `egress` rules that do not let it send to that client. To end it for sure, end it in the VM.
+- **A connection that went on by the help, or in which only the VM sent after the move, does not end when its rule goes later.** To the new
+  host, the other side opened it, or the VM.
+- **During the 5 minutes, others can find out that the VM is there,** by a packet to a high port. With `egress` rules, only those can that the
+  VM may send to.
+
+What may hang:
+
+- a client that uses a port below 32768
+- a connection to a VM with groups that is silent for the 5 minutes, and in which the VM is the first to send again. It goes on once the other side sends
+- one whose rule finds no more room: the help counts for the flows of a VPC (`--vpc-group-flows`), and comes after all rules.
 
 A host that learns of the move later has a longer gap for what it sends to the VM.
 

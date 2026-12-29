@@ -239,10 +239,19 @@ func TestEgress(t *testing.T) {
 // talk opens a TCP connection to port 8080 of another guest. One end sends all the time, and the flow is what
 // arrives at the other: from the guest that opened it, or only to it.
 func (g *vm) talk(to *vm, at netip.Addr, answers bool) *flow {
+	g.w.t.Helper()
+	c, s := g.dial(to, at)
+	if answers {
+		return talks(s, c)
+	}
+	return talks(c, s)
+}
+
+// dial returns both ends of a new connection, first that of the guest that opened it.
+func (g *vm) dial(to *vm, at netip.Addr) (c, s net.Conn) {
 	t := g.w.t
 	t.Helper()
 	var l net.Listener
-	var c net.Conn
 	to.inside(func() (err error) { l, err = net.Listen("tcp", ":8080"); return err })
 	g.inside(func() (err error) {
 		c, err = net.DialTimeout("tcp", netip.AddrPortFrom(at, 8080).String(), 5*time.Second)
@@ -252,10 +261,11 @@ func (g *vm) talk(to *vm, at netip.Addr, answers bool) *flow {
 	must(t, err)
 	must(t, l.Close()) // the next one listens there too
 	t.Cleanup(func() { _, _ = c.Close(), s.Close() })
-	from, end := c, s
-	if answers {
-		from, end = s, c
-	}
+	return c, s
+}
+
+// talks lets one end of a connection send all the time. The flow is what the other one gets.
+func talks(from, end net.Conn) *flow {
 	f := &flow{}
 	go func() {
 		for {

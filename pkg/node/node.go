@@ -77,7 +77,7 @@ type Config struct {
 	// Repair is how often everything is compared and corrected when nothing changes.
 	Repair time.Duration
 	Limits Limits
-	// Help is for how long a VM that came with a live move takes TCP packets from the middle of a connection.
+	// Help is for how long a VM that came with a live move gets help for its open TCP connections (ovnlocal.Help).
 	// Default 5 minutes.
 	Help time.Duration
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that

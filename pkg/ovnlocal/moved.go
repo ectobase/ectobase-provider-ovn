@@ -5,6 +5,7 @@ package ovnlocal
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -12,10 +13,25 @@ import (
 )
 
 // The kernel's memory of the connections of a VM stays on the host that it leaves with a live move. On the new
-// one, a rule judges the next packet of an open connection as if it began there: so what was an answer is
-// dropped. The help is a rule for TCP packets from the middle of a connection, for some minutes. What gets in or
-// out by it is marked, and a second rule keeps the marked ones as long as they last. A first packet (SYN) is
-// judged as always. For UDP there is no such way, as nothing tells a first packet from a later one.
+// one, a rule judges the next packet of an open connection as if it began there: so an answer is dropped. The help
+// lets the answers of TCP connections through for some minutes. What gets in or out by it is marked, and a second
+// rule keeps the marked ones as long as they last. For UDP there is no such way, as nothing tells an answer from
+// a first packet.
+//
+// An answer has no SYN, and goes to the port of a client. So who lost the right to a service of the VM does not
+// get in again by the help. A VM that may send everything may have asked anybody, so it gets all answers. Any other
+// one gets only those that its rules for sending allow now. And a VM with groups gives only the answers that its rules for
+// what comes in allow now: else it would open the connection again by itself, as it goes on sending.
+
+// clientPort is the first port that counts as one of a client. Linux takes 32768 to 60999 for them by default, and
+// Windows and IANA those from 49152 on. Services have lower ones by far most of the time, also the NodePorts of
+// Kubernetes (30000 to 32767).
+const clientPort = 32768
+
+// anAnswer is from any port, as a VM may use a high one for a service. One that is dropped has to be sure: it comes
+// from the port of a service.
+var anAnswer = fmt.Sprintf("tcp.dst >= %d && tcp.flags[1] == 0", clientPort)
+var sureAnswer = fmt.Sprintf("ct.new && tcp.src < %d && %s", clientPort, anAnswer)
 
 // Help is where a port is that came with a live move.
 type Help int
@@ -33,47 +49,72 @@ const (
 // The marks. Each side has its own: a connection that came in by the help has no right to send by it.
 const markIn, markOut = 77, 78
 
-// helpGroups are the port groups of the help, for what comes in and for what goes out. The second is only for
-// a VM that may not send everything: any other has a rule for it, and needs no mark.
-var helpGroups = []helpGroup{
-	{"middle", "marked", "to-lport", "outport", inMiddle, inMarked, markIn},
-	{"middleout", "markedout", "from-lport", "inport", outMiddle, outMarked, markOut},
-}
+// The port groups of the help. These are for the minutes, beside "answers", which has the VMs of each group:
+const (
+	helped     = "helped"     // all
+	helpedFree = "helpedfree" // those that may send everything
+)
 
-type helpGroup struct {
-	during, after      string // the kinds: with the help, and for good
-	direction, port    string
-	atFirst, afterward int // the priorities
-	mark               int
-}
+// And these for as long as the VM is here:
+const (
+	marked    = "marked"    // all
+	markedOut = "markedout" // those that may not send everything: any other needs no mark to go on
+	unasked   = "unasked"   // those that have groups and may send everything, but no answers that no rule allows
+)
 
 // help adds the groups for the ports that came with a live move. have is what the database has: the help
 // ends early, in the transaction that takes a right away from the VM. Else a connection that had that right
-// would go on by the help.
+// could go on by the help.
 func (want *groupRows) help(host string, uid types.UID, v VPC, moved map[string]Help, have *vpcRows) {
-	for name, e := range v.Endpoints {
+	rule := func(kind, direction, port string, priority, label int, match string) *acl {
+		return &acl{Direction: direction, Priority: priority, Match: fmt.Sprintf("%s == @%s && %s", port, groupName(kind, uid, ""), match), Action: "allow-related", Label: label}
+	}
+	is := func(mark int) string { return fmt.Sprintf("tcp.flags[1] == 0 && ct.est && ct_label.label == %d", mark) }
+	answers := map[string]bool{} // the groups with a VM that gets the answers to their rules
+	for _, name := range slices.Sorted(maps.Keys(v.Endpoints)) {
+		e := v.Endpoints[name]
 		if e.Place == nil || e.Place.Host != host || moved[e.Place.Attachment] == 0 {
 			continue
 		}
-		on := moved[e.Place.Attachment] != HelpOver
-		if id := have.portOf(name, e.Place.Attachment); id != "" {
-			g := have.groups.ports[groupName(helpGroups[0].during, uid, "")]
-			on = on && g != nil && slices.Contains(g.row.Ports, id) && !want.takesAway(have.groups, uid, name, id)
-		} else {
-			on = moved[e.Place.Attachment] == HelpBegins
+		limited := want.has(groupName("limited", uid, ""), name)
+		want.add(uid, marked, "", name, rule(marked, "to-lport", "outport", inMarked, 0, is(markIn)))
+		switch {
+		case limited:
+			want.add(uid, markedOut, "", name, rule(markedOut, "from-lport", "inport", outMarked, 0, is(markOut)))
+		case !want.has(groupName("open", uid, ""), name):
+			a := rule(unasked, "from-lport", "inport", outAnswer, 0, sureAnswer)
+			a.Action = "drop"
+			want.add(uid, unasked, "", name, a)
 		}
-		for i, h := range helpGroups {
-			if i == 1 && !want.has(groupName("limited", uid, ""), name) {
-				continue
+		on := moved[e.Place.Attachment] == HelpBegins
+		if id := have.portOf(name, e.Place.Attachment); id != "" {
+			g := have.groups.ports[groupName(helped, uid, "")]
+			on = moved[e.Place.Attachment] != HelpOver && g != nil && slices.Contains(g.row.Ports, id) && !want.takesAway(have.groups, uid, name, id)
+		}
+		if !on {
+			continue
+		}
+		want.add(uid, helped, "", name)
+		if !limited {
+			want.add(uid, helpedFree, "", name, rule(helpedFree, "to-lport", "outport", inMiddle, markIn, anAnswer))
+		}
+		for _, g := range e.Groups {
+			if want.has(groupName("g", uid, g), name) {
+				want.add(uid, "answers", g, name)
+				answers[g] = true
 			}
-			middle := fmt.Sprintf("%s == @%%s && tcp.flags[1] == 0", h.port)
-			group := groupName(h.after, uid, "")
-			want.add(uid, h.after, "", name, &acl{Direction: h.direction, Priority: h.afterward, Action: "allow-related",
-				Match: fmt.Sprintf(middle, group) + fmt.Sprintf(" && ct.est && ct_label.label == %d", h.mark)})
-			if on {
-				group := groupName(h.during, uid, "")
-				want.add(uid, h.during, "", name, &acl{Direction: h.direction, Priority: h.atFirst, Action: "allow-related", Label: h.mark, Match: fmt.Sprintf(middle, group)})
-			}
+		}
+	}
+	// The smallest first. For what does not fit any more there is no help.
+	for _, r := range slices.Backward(want.rules) {
+		if !answers[r.group] || want.room >= 0 && r.answerFlows > want.room {
+			continue
+		}
+		if want.room >= 0 {
+			want.room -= r.answerFlows
+		}
+		for _, a := range r.answers {
+			want.ports[groupName("answers", uid, r.group)].acls[a.key()] = a
 		}
 	}
 }
@@ -91,9 +132,8 @@ func (want *groupRows) takesAway(have groupRows, uid types.UID, name, id string)
 		return true
 	}
 	for group, g := range have.ports {
-		if group == limited || !slices.Contains(g.row.Ports, id) || slices.ContainsFunc(helpGroups, func(h helpGroup) bool {
-			return group == groupName(h.during, uid, "") || group == groupName(h.after, uid, "")
-		}) {
+		// The groups that give rights are these.
+		if group != groupName("open", uid, "") && group != groupName("g", uid, g.row.ExternalIDs[groupID]) || !slices.Contains(g.row.Ports, id) {
 			continue
 		}
 		for key, a := range g.acls {

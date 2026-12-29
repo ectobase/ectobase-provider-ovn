@@ -32,6 +32,7 @@ const (
 	inRule   = 1200 // ... and what a rule allows: before the help, as a connection with a right gets no mark
 
 	outAll    = 1000 // from a VM: everything ...
+	outAnswer = 1005 // ... but after a live move no answer that no rule allows ...
 	outDrop   = 1010 // ... but if one of its groups limits it nothing ...
 	outMarked = 1020 // ... but, as above, those with a mark ...
 	outMiddle = 1030 // ... and those that get one ...
@@ -44,6 +45,8 @@ const (
 type groupRows struct {
 	ports map[string]*portGroupRows
 	sets  map[string]*addressSet
+	rules []*peerRules // those that are in the port groups, the largest first
+	room  int          // how many more flows the VPC may take, -1: any number
 }
 
 type portGroupRows struct {
@@ -69,6 +72,10 @@ type peerRules struct {
 	acls  []*acl
 	set   bool // it names a group
 	flows int
+	// answers are for what goes the other way in a TCP connection that the rules allow, for the help after a live
+	// move.
+	answers     []*acl
+	answerFlows int
 }
 
 // groupsOf turns the groups of a VPC into rows: those that have a VM on this host, and the addresses of
@@ -126,8 +133,9 @@ func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha
 			all = append(all, rulesOf(uid, g, "from-lport", v.Groups[g].Egress, members, cost)...)
 		}
 	}
-	kept, left := fit(all, uid, most)
-	for _, r := range kept {
+	var left []v1alpha1.LeftOut
+	rows.rules, rows.room, left = fit(all, uid, most)
+	for _, r := range rows.rules {
 		g := rows.ports[groupName("g", uid, r.group)]
 		for _, a := range r.acls {
 			g.acls[a.key()] = a
@@ -198,8 +206,11 @@ func openRules(group string, subnets []subnet) []*acl {
 // the same addresses in a second one would cost all their flows again.
 func rulesOf(vpc types.UID, group, direction string, rules []v1alpha1.GroupRule, members map[string][2][]string, cost func(addresses, ports int) int) []*peerRules {
 	port, side, priority := "outport", "src", inRule
+	back := acl{Direction: "from-lport", Priority: outMiddle, Action: "allow-related", Label: markOut}
+	backPort, backSide := "inport", "dst"
 	if direction == "from-lport" {
-		port, side, priority = "inport", "dst", outRule
+		port, side, priority, backPort, backSide = backPort, backSide, outRule, port, side
+		back.Direction, back.Priority, back.Label = "to-lport", inMiddle, markIn
 	}
 	type peer struct{ group, prefix string }
 	by := map[peer][]v1alpha1.PortRange{}
@@ -214,23 +225,39 @@ func rulesOf(vpc types.UID, group, direction string, rules []v1alpha1.GroupRule,
 	for _, p := range slices.SortedFunc(maps.Keys(by), func(a, b peer) int { return cmp.Or(cmp.Compare(a.group, b.group), cmp.Compare(a.prefix, b.prefix)) }) {
 		rule := &peerRules{group: group, peer: cmp.Or(p.group, p.prefix), set: p.group != ""}
 		for f, kind := range []string{"a4", "a6"} {
-			address, count := fmt.Sprintf("ip%d.%s == $%s", 4+2*f, side, groupName(kind, vpc, p.group)), len(members[p.group][f])
+			address, count := "$"+groupName(kind, vpc, p.group), len(members[p.group][f])
 			if p.group == "" {
 				r, err := netip.ParsePrefix(p.prefix)
 				if err != nil || family(r.Addr()) != f {
 					continue
 				}
-				if address, count = fmt.Sprintf("ip%d.%s == %s", 4+2*f, side, r.Masked()), 1; r.Bits() == 0 {
-					address = fmt.Sprintf("ip%d", 4+2*f)
+				if address, count = r.Masked().String(), 1; r.Bits() == 0 {
+					address = ""
 				}
 			}
+			from := func(side string) string {
+				if address == "" {
+					return fmt.Sprintf("ip%d", 4+2*f)
+				}
+				return fmt.Sprintf("ip%d.%s == %s", 4+2*f, side, address)
+			}
 			for _, m := range protocols(by[p], f) {
-				match := fmt.Sprintf("%s == @%s && %s", port, groupName("g", vpc, group), address)
+				match := fmt.Sprintf("%s == @%s && %s", port, groupName("g", vpc, group), from(side))
 				if m.match != "" {
 					match += " && " + m.match
 				}
 				rule.acls = append(rule.acls, &acl{Direction: direction, Priority: priority, Match: match, Action: "allow-related"})
 				rule.flows += cost(count, m.flows)
+				if m.match != "" && !strings.Contains(m.match, "tcp") {
+					continue
+				}
+				answer := back
+				if answer.Match = fmt.Sprintf("%s == @%s && %s", backPort, groupName("answers", vpc, group), from(backSide)); m.match != "" {
+					answer.Match += " && " + strings.ReplaceAll(m.match, "tcp.dst", "tcp.src")
+				}
+				answer.Match += " && " + anAnswer
+				rule.answers = append(rule.answers, &answer)
+				rule.answerFlows += cost(count, m.flows)
 			}
 		}
 		out = append(out, rule)
@@ -302,7 +329,7 @@ func portMatch(protocol string, ports []v1alpha1.PortRange) (string, int) {
 
 // fit leaves out the largest until the rest needs no more than most flows. All customers of a host share
 // its OVN, so none of them may fill it. What stays out stays closed.
-func fit(all []*peerRules, vpc types.UID, most int) (kept []*peerRules, left []v1alpha1.LeftOut) {
+func fit(all []*peerRules, vpc types.UID, most int) (kept []*peerRules, room int, left []v1alpha1.LeftOut) {
 	sum := 0
 	for _, r := range all {
 		sum += r.flows
@@ -318,7 +345,10 @@ func fit(all []*peerRules, vpc types.UID, most int) (kept []*peerRules, left []v
 		slices.Sort(out[name])
 		left = append(left, v1alpha1.LeftOut{Group: name, Peers: slices.Compact(out[name])})
 	}
-	return all, left
+	if most == 0 {
+		return all, -1, left
+	}
+	return all, most - sum, left
 }
 
 // groups turns the port groups and address sets that are there into want. ports are the UUIDs of the ports
