@@ -290,6 +290,7 @@ spec:
             - "--vm-bandwidth-per-vcpu=1000"
             - "--vm-packets-max=0"
             - "--vm-packets-per-vcpu=0"
+            - "--vpc-group-flows=200000"
           env: *env
           resources:
             limits:
@@ -519,6 +520,7 @@ spec:
             - "--vm-bandwidth-per-vcpu=1000"
             - "--vm-packets-max=0"
             - "--vm-packets-per-vcpu=0"
+            - "--vpc-group-flows=200000"
           env: *env
           resources:
             limits:

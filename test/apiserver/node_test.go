@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
@@ -32,6 +33,7 @@ import (
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
@@ -424,6 +426,52 @@ func TestNodeFollows(t *testing.T) {
 		return nil
 	})
 	a.says("that it is ready", ready)
+}
+
+// The host follows the groups of its VPCs, and says what of them it leaves out, and when that is over.
+func TestNodeGroups(t *testing.T) {
+	group := func(vpc types.UID, name string) *dataplanev1alpha1.GroupState {
+		return &dataplanev1alpha1.GroupState{
+			ObjectMeta: metav1.ObjectMeta{Name: dataplane.GroupStateName(vpc, name)},
+			Spec:       dataplanev1alpha1.GroupStateSpec{VPC: vpc, Group: name, Ingress: []dataplanev1alpha1.GroupRule{{Group: "web"}}, LimitsEgress: true},
+		}
+	}
+	db := group("nz", "db")
+	create(t, vpcState("nz", 1000800), vpcState("ny", 1000810), db, group("ny", "other"))
+	a := newAgent(t, "a.nz", "nz")
+	has := func(what string, f func(map[string]dataplanev1alpha1.GroupStateSpec) bool) {
+		t.Helper()
+		poll(t, what, func() error {
+			if g := a.ovn.state().VPCs["nz"].Groups; !f(g) {
+				return fmt.Errorf("it has %v", g)
+			}
+			return nil
+		})
+	}
+	has("the group is there, and not that of another VPC", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool {
+		return len(g) == 1 && len(g["db"].Ingress) == 1 && g["db"].LimitsEgress // and no rule: it may send nothing
+	})
+	change(t, db, func(g *dataplanev1alpha1.GroupState) { g.Spec.Ingress = nil })
+	has("the rule is gone", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool {
+		return len(g) == 1 && len(g["db"].Ingress) == 0
+	})
+	a.applies(db.ResourceVersion) // so whoever took a right away can see that it is over
+
+	leaves := func(left ...dataplanev1alpha1.LeftOut) {
+		t.Helper()
+		a.ovn.mu.Lock()
+		a.ovn.wrong = ovnlocal.Mistakes{LeftOut: left}
+		a.ovn.mu.Unlock()
+		a.says("what it leaves out", func(hs dataplanev1alpha1.HostState) bool {
+			return hs.Status.Ready && equality.Semantic.DeepEqual(hs.Status.LeftOut, left)
+		})
+	}
+	leaves(dataplanev1alpha1.LeftOut{Group: db.Name, Peers: []string{"web"}})
+	leaves()
+	if err := env.controller(t).Delete(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	has("the group is gone", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool { return len(g) == 0 })
 }
 
 // An order to close is carried out while OVN hangs, and the host says that it is not ready, and why.

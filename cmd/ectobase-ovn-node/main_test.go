@@ -22,8 +22,8 @@ func TestLimitFlags(t *testing.T) {
 		o, err := parse(append(required, c.flags...))
 		if err != nil {
 			t.Errorf("%v: %v", c.flags, err)
-		} else if o.limits != c.want {
-			t.Errorf("%v: %+v, not %+v", c.flags, o.limits, c.want)
+		} else if o.limits != c.want || o.ovn.GroupFlows != 200_000 {
+			t.Errorf("%v: %+v and %d flows, not %+v", c.flags, o.limits, o.ovn.GroupFlows, c.want)
 		}
 	}
 }

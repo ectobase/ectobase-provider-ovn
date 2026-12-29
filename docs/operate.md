@@ -11,6 +11,9 @@ The commands have the names of [the installation](install.md): the release `ovn`
 
 Upgrade central's part first, then each cell. Running VMs keep their network.
 
+An agent from before the security groups does not know them, and lets everything of the VPC in. So make the first `SecurityGroup` only once all cells are
+upgraded.
+
 ```sh
 helm --kube-context central upgrade ovn deploy/helm/ectobase-provider-ovn -n ectobase-ovn-system -f ovn-central.yaml --wait
 helm --kube-context cell-a  upgrade ovn deploy/helm/ectobase-provider-ovn -n ectobase-system -f ovn-cell-a.yaml --wait

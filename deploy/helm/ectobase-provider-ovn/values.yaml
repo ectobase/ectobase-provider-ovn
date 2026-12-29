@@ -145,6 +145,9 @@ node:
     vm-bandwidth-per-vcpu: 1000
     vm-packets-max: 0
     vm-packets-per-vcpu: 0
+    # How many flows the security groups of one VPC may take on a host. What does not fit stays closed, and
+    # the SecurityGroup says so. 0: no limit.
+    vpc-group-flows: 200000
   extraArgs: []
   resources:
     requests: {cpu: 50m, memory: 64Mi}

@@ -32,13 +32,14 @@ import (
 // world is what the provider would say, with an ovnlocal on each host of the lab. A test changes it,
 // and then tells hosts of it (apply).
 type world struct {
-	t      *testing.T
-	vpcs   map[types.UID]ovnlocal.VPC
-	hosts  map[string]v1alpha1.TunnelHostSpec
-	taps   map[string]map[string]string // of each host
-	limits map[string]ovnlocal.Limit    // by attachment
-	locals map[string]*ovnlocal.Local
-	links  map[string]*netlink.Handle
+	t          *testing.T
+	vpcs       map[types.UID]ovnlocal.VPC
+	hosts      map[string]v1alpha1.TunnelHostSpec
+	groupFlows int
+	taps       map[string]map[string]string // of each host
+	limits     map[string]ovnlocal.Limit    // by attachment
+	locals     map[string]*ovnlocal.Local
+	links      map[string]*netlink.Handle
 }
 
 const patience = 20 * time.Second
@@ -87,7 +88,7 @@ func newWorld(t *testing.T) *world {
 			cancel()
 			w.locals[h].Disconnect()
 			output("lab", "on", h, "ovn-nbctl", "--if-exists", "lr-del", "ectobase-marker", "--", "--if-exists", "ls-del", "ectobase-marker") // of every host, for good
-			if left := output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true"); left != "" {
+			if left := output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true") + output("lab", "on", h, "ovn-nbctl", "--bare", "--columns=name", "list", "port_group", "--", "list", "address_set"); left != "" {
 				t.Errorf("left on %s:\n%s", h, left)
 			}
 		}
@@ -122,7 +123,7 @@ func (w *world) connect(h string) {
 	d := "/run/lab/hosts/" + h
 	l, err := ovnlocal.New(w.ctx(), ovnlocal.Config{
 		Host: h, Northbound: "unix:" + d + "/nb.sock", Southbound: "unix:" + d + "/sb.sock", OpenVSwitch: "unix:" + d + "/db.sock",
-		RunDir: d, Links: w.links[h], Log: testr.NewWithOptions(w.t, testr.Options{Verbosity: 0}),
+		RunDir: d, Links: w.links[h], GroupFlows: w.groupFlows, Log: testr.NewWithOptions(w.t, testr.Options{Verbosity: 0}),
 	})
 	must(w.t, err)
 	w.locals[h] = l

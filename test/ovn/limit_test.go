@@ -135,9 +135,7 @@ func TestLimit(t *testing.T) {
 	small(0)
 }
 
-// What OVN does at the limit of connections (options:ct-zone-limit of a port). Nothing of ours sets it yet: our
-// rules look at each packet alone, so there are no connections. A rule with a state stands in for the security
-// groups.
+// What OVN does at the limit of connections (options:ct-zone-limit of a port). Nothing of ours sets it yet.
 func TestConnectionLimit(t *testing.T) {
 	w := newWorld(t)
 	x, y, other := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2"), w.boot("a", "one", "a3", 13, "h1")
@@ -163,14 +161,8 @@ func TestConnectionLimit(t *testing.T) {
 
 	const limit = 20
 	on(t, "h1", "ovn-nbctl", "--wait=hv", "set", "logical_switch_port", x.name, fmt.Sprintf("options:ct-zone-limit=%d", limit))
-	if got := len(connect(x, 2*limit)); got != 2*limit {
-		t.Errorf("without a rule that has a state, %d of %d connections get through", got, 2*limit)
-	}
-	t.Logf("without a rule that has a state:\n%s", count())
-
-	on(t, "h1", "ovn-nbctl", "--wait=hv", "acl-add", "a-one", "from-lport", "3002", "ip", "allow-related")
 	first := connect(x, 2*limit)
-	t.Logf("with one, %d of %d new connections get through:\n%s", len(first), 2*limit, count())
+	t.Logf("%d of %d new connections get through:\n%s", len(first), 2*limit, count())
 	if len(first) == 0 || len(first) > limit {
 		t.Errorf("the limit is %d", limit)
 	}

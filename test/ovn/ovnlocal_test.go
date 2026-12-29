@@ -492,12 +492,15 @@ func TestBrokenVPC(t *testing.T) {
 			}
 			x, y := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h2")
 			here, there := w.boot("a", "one", "a3", 13, "h1"), w.boot("a", "one", "a4", 14, "h2")
-			other := w.boot("b", "one", "b1", 11, "h1")
-			for _, g := range []*vm{x, y, here, there, other} {
+			other, member := w.boot("b", "one", "b1", 11, "h1"), w.boot("a", "one", "a6", 16, "h1")
+			for _, g := range []*vm{x, y, here, there, other, member} {
 				g.place()
 			}
+			w.group("a", "g", v1alpha1.GroupStateSpec{Ingress: append(rule("", "0.0.0.0/0"), rule("", "::/0")...)})
+			member.joins("g")
 			w.apply()
-			from, to := x.sendTo(y), y.sendTo(x)
+			from, to, revoked := x.sendTo(y), y.sendTo(x), y.sendTo(member)
+			revoked.starts(t)
 			from.starts(t)
 			to.starts(t)
 			x.reaches(there, there.ns)
@@ -508,6 +511,7 @@ func TestBrokenVPC(t *testing.T) {
 			bad := right
 			bad.Subnets = slices.Clone(right.Subnets)
 			spoil(&bad)
+			bad.Groups = map[string]v1alpha1.GroupStateSpec{"g": {}}
 			w.vpcs["a"] = bad
 			delete(bad.Endpoints, "a4")
 			delete(bad.Endpoints, "a3")
@@ -519,7 +523,11 @@ func TestBrokenVPC(t *testing.T) {
 			w.vpcs["a"] = bad
 			for range 2 {
 				h1()
+				ended := time.Now()
 				other.reaches(more, more.ns)
+				if n := revoked.after(ended.Add(100 * time.Millisecond)); n > 0 {
+					t.Errorf("a right was taken away, and %d packets come in", n)
+				}
 				x.reaches(late, "nobody")
 				for _, name := range []string{here.name, there.name} {
 					if left := on(t, "h1", "ovn-nbctl", "--columns=name", "--bare", "find", "Logical_Switch_Port", "name="+name); strings.TrimSpace(left) != "" {

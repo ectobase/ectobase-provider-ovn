@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -162,6 +163,8 @@ type Node struct {
 	trouble string
 	// flaw is what is wrong with single VPCs or VMs. The host is ready all the same.
 	flaw string
+	// leftOut are the rules of groups that are not in effect here.
+	leftOut []v1alpha1.LeftOut
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
@@ -454,6 +457,10 @@ func (n *Node) apply(ctx context.Context) error {
 		n.flaw = flaw
 		n.cfg.Log.Info("what is wrong with single VPCs or VMs", "now", flaw)
 	}
+	if !equality.Semantic.DeepEqual(n.leftOut, wrong.LeftOut) {
+		n.leftOut = wrong.LeftOut
+		n.cfg.Log.Info("what of the groups stays closed, as it needs too many flows", "now", n.leftOut)
+	}
 	if slices.Contains(s.close, string(s.uid)) && s.dropped(n.cfg.Host, string(s.uid)) {
 		n.begun = s.uid
 	}
@@ -612,6 +619,7 @@ func (n *Node) report(ctx context.Context) error {
 	status := map[string]any{
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
 		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
+		"leftOut": n.leftOut,
 	}
 	n.mu.Unlock()
 	// Only if it is still the same HostState: another one begins anew.
