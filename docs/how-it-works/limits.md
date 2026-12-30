@@ -88,11 +88,48 @@ host's `HostState` says so.
 | 20 groups of 250, each lets in one other, 200 VMs here | 270,000 | 1.5 GB |
 | one group with all 5,000, one rule for it, 10 VMs here in 10 subnets | 254,000 | 1.6 GB |
 
-**A VPC may have 200,000 such flows on a host** (`--vpc-group-flows`), as all VPCs share its OVN. What does not fit, the largest groups first, stays
+**A VPC may have 200,000 such flows on a host** (`--vpc-group-flows`), with those of its [load balancers](#balancers), as all VPCs share its OVN. What does not fit, the largest groups first, stays
 closed, and `Ready` of the `SecurityGroup` says so. A prefix costs next to nothing.
 
 **A right that is taken away** ends open TCP connections at once. For UDP, a connection in which only the other side of the one that opened it still sends goes on
 until the one that opened it sends again. After a live move there is [more](#help).
+
+## Load balancers { #balancers }
+
+Every host with a VM of the VPC has all load balancers of the VPC. **For each address and port that is a flow for each target, two for each subnet, and two more.** Measured
+on one host with 100 VMs, in a VPC with 5,000 in 10 subnets, with one port, IPv4 and IPv6. The times are for OVN to follow, from the faster of
+two runs. Other work ran on the machine, and the slower one took up to twice as long for all, up to 0.6 seconds for one that gets ill, and up to 2 seconds for a new one:
+
+| Load balancers, targets of each | Flows more, on 59,000 | Memory more | All are new | A target gets ill or well | One is new |
+|---|---|---|---|---|---|
+| 1, 10 | 1,300 | none | 0.9 s | below 0.1 s | 0.3 s |
+| 100, 10 | 7,800 | none | 2.3 s | below 0.1 s | 0.2 s |
+| 1,000, 10 | 66,000 | 150 MB | 14 s | 0.1 s | 0.8 s |
+| 100, 100 | 26,000 | 150 MB | 5.5 s | below 0.1 s | 0.3 s |
+| 100, 250 | 56,000 | 160 MB | 11 s | 0.1 s | 0.7 s |
+
+They count for the 200,000 flows of a VPC on a host, together with the [groups](#groups). If a load balancer does not fit, that host refuses all connections to it, and `Ready` says so.
+
+- **A new connection takes longer** until the first answer: 1.3 ms instead of 0.9 in one run, 2.4 instead of 0.8 in another, both on a busy machine. Each one is new to
+  the kernel, so its first packet goes to `ovs-vswitchd`, as in a [flood](#flood). How fast data flows after that was not measured.
+- **A refused connection costs `ovn-controller` work**, as it writes the answer. It is one program for all VMs of the host, which also answers their DHCP. So for each port of a load balancer, a
+  subnet gets at most 1,000 such answers a second on a host. Beyond that a client hears nothing, and tries again. Without this limit, one VM that knocked at a load balancer without targets kept a VM of another VPC
+  from its addresses.
+- **UDP health checks see little.** A target is ill only if it answers that nothing listens at the port. One that hangs or drops everything counts as healthy.
+- **A UDP client that always sends from the same port stays with its target**, also if that is ill or gone, until it was silent for 30 seconds, or 2 minutes if there were answers. To
+  the kernel it is one connection.
+- **There is no draining.** Take the label away, and the target gets no new connections. Those that it has go on.
+- **The health of a VM that restarts at once on the same host may be the old one for a few seconds.** Until then new connections to it may be refused by its own system.
+
+Which connections end:
+
+| What happens | Open connections |
+|---|---|
+| a target gets ill, or is none any more | go on for as long as it answers |
+| a target moves live | go on |
+| the client moves live | [go on if the client sends next](#live-move) |
+| the host of a target is lost | hang. New ones get to the others once the host is recorded as dropped. Until then those hang too that would get to its targets |
+| the load balancer goes | end |
 
 ## How many connections a VM may have { #connections }
 
@@ -127,8 +164,9 @@ Most open connections go on, but not all:
 
 | Connection | After a live move |
 |---|---|
-| one through a load balancer inside the VPC | goes on, if all hosts choose the target in the same way. That is planned, and makes a new connection a little slower |
-| one that the VM opened, and in which only the other side sends, such as a download | goes on with TCP, by [the help](#help). With UDP it hangs until the VM sends again |
+| one through a load balancer inside the VPC, and its target moves | goes on |
+| one through a load balancer, and the client moves | goes on if the client is the next to send: its new host then chooses the same target. If only the target sends, such as in a **download, it hangs** or is reset, and has to be started again. It also ends if its target got ill or went since it was opened, as the new host then chooses another one |
+| any other that the VM opened, and in which only the other side sends, such as a download | goes on with TCP, by [the help](#help). With UDP it hangs until the VM sends again |
 | one through private service connect | ends. A new one works at once |
 | one through NAT or a public address | should go on, as a gateway host translates it, and that does not move. Not tried |
 | any other that a rule allows | goes on |

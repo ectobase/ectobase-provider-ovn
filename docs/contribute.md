@@ -54,9 +54,9 @@ program. Each program is a unit of systemd, so `journalctl -u h1-ovn-controller`
 A new program needs a line in `nix/lab/programs`, which says where it runs and with which arguments. A program from nixpkgs, such as
 etcd, has to be in the packages of `nix/lab/default.nix` as well.
 
-`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in a minute or two, and throws it away. It also checks that they fail when the
+`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in about 20 minutes, and throws it away. It also checks that they fail when the
 OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. `RUN=TestMeasureFlood`
-measures how many new flows a host manages, and `RUN=TestMeasureGroups` what security groups cost. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
+measures how many new flows a host manages, `RUN=TestMeasureGroups` what security groups cost, and `RUN=TestMeasureBalancers` what load balancers do. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
 ## The images and the chart { #chart }
@@ -72,7 +72,7 @@ the host is ready, restarts Open vSwitch and the agent, and goes through the ste
 
 `make test-hosts` has all of ectobase in a small Kubernetes over two VMs, and each of them is a host with a kernel of its own. Core, this
 provider, Cloud Hypervisor and the local ephemeral disks come from their charts, and the VMs of customers are real, so the machine needs
-nested virtualization. It takes about 21 minutes and 9 GB of memory. CI does not run it.
+nested virtualization. It takes about 32 minutes and 9 GB of memory. CI does not run it.
 
 | Part | What it shows |
 |---|---|
@@ -81,9 +81,14 @@ nested virtualization. It takes about 21 minutes and 9 GB of memory. CI does not
 | `restarts` | Open vSwitch, and then OVN with the agent on each host, start again. Pings go on, with at most two seconds lost, and a TCP connection stays open |
 | `closed` | a host is lost for core, but its agent runs. The VM starts again on the other host, and the old one, which still runs, is off the network |
 | `dropped` | the same without the agent and OVN on the lost host: the other hosts drop what the old VM sends |
+| `balancer` | VMs on both hosts are targets of a load balancer. A client gets the same targets from both hosts, over TCP and UDP. Open connections go on when the client or a target is on the other host. Then a host with targets loses its power: they go, and have their places again when they are back |
 | `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back |
 
 `make test-hosts RUN="moves power"` runs some of them. It has no live move, which the local ephemeral disks cannot do.
+
+So in `balancer`, a move is another VM with the same interface on the other host. `test/carry` in the guests takes the open TCP connections along: the kernel gives out their state and takes
+it in again. For the network that is what a live move is, with a host that never saw the connection. It does not show how long the gap is, nor the [help](how-it-works/limits.md#help) of the agent,
+as that is only for a move without a stop in between.
 
 ## With all of ectobase, but no OVN { #sim }
 

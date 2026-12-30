@@ -140,7 +140,7 @@ Then [make a VPC](use.md).
 | `node.flags.vm-bandwidth-per-vcpu`, `vm-bandwidth-max` | 1000, 10000 | [what a VM may send](how-it-works/limits.md#bandwidth), in Mbit/s |
 | `node.flags.vm-packets-per-vcpu`, `vm-packets-max` | 0, no limit | [a VM that floods](how-it-works/limits.md#flood) |
 | `node.flags.vm-connections-per-vcpu`, `vm-connections-max` | 8000, 32000 | [how many connections a VM may have](how-it-works/limits.md#connections) |
-| `node.flags.vpc-group-flows` | 200000 | what the security groups of one VPC may take of a host. What does not fit stays closed |
+| `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |

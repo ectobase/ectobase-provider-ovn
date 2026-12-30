@@ -5,7 +5,7 @@
 A network provider on [OVN](https://www.ovn.org/) that gives the VMs of [ectobase](https://github.com/ectobase/ectobase)
 VPCs.
 
-**There is no release yet.** VPCs and subnets with IPv4 and IPv6 are built, with security groups, moves and the cut-off of a lost host.
+**There is no release yet.** VPCs and subnets with IPv4 and IPv6 are built, with security groups, load balancers inside a VPC, moves and the cut-off of a lost host.
 Everything else on this page is planned.
 
 **Documentation: [ovn.ectobase.dev](https://ovn.ectobase.dev)** says how to install and use it, and has its limits and what comes next.
@@ -15,7 +15,8 @@ Everything else on this page is planned.
 - VPCs with subnets, routing between them, and addresses that may overlap between VPCs
 - IPv4 and IPv6, and one address management for everything that has an address
 - security groups, by address or by group
-- next: load balancers, a shared way out, and public addresses
+- load balancers inside a VPC, with health checks
+- next: a shared way out, public addresses, and load balancers for the outside
 - after the first release: private service connect, peering, multicast between VMs
 
 ## How it works

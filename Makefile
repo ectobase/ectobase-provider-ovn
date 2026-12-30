@@ -104,7 +104,7 @@ test-install: ## Install core and the provider from their charts in the Kubernet
 	@nix/lab/dev.sh install
 
 .PHONY: test-hosts
-test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own: moves, security groups, restarts, and three ways to lose a host. RUN="moves power" for some of it (21 minutes, 9 GB of memory; needs /dev/kvm with nested virtualization, no root)
+test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own: moves, security groups, restarts, a load balancer, and three ways to lose a host. RUN="moves power" for some of it (32 minutes, 9 GB of memory; needs /dev/kvm with nested virtualization, no root)
 	@RUN='$(RUN)' nix/lab/dev.sh hosts
 
 .PHONY: test-sim
