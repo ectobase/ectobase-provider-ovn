@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -251,7 +253,7 @@ func (w *world) join(name, network string) *cell {
 // host is a new one in a cell: central hears of it, and the cell asks whether it is ready.
 func (c *cell) host(name, address string) *agent {
 	w := c.w
-	h := &agent{w: w, c: c, name: dataplane.HostName(c.cc.Name, name), address: address, open: map[string]bool{}, done: make(chan struct{})}
+	h := &agent{w: w, c: c, name: dataplane.HostName(c.cc.Name, name), address: address, open: map[string]bool{}, ill: map[types.UID][]dataplanev1alpha1.Check{}, done: make(chan struct{})}
 	c.hosts[name] = h
 	c.cc.Status.Hosts = append(c.cc.Status.Hosts, computev1alpha1.CellHost{Name: name, UID: types.UID(name + "-uid")})
 	must(w, w.central.Status().Update(w.Context(), c.cc))
@@ -357,11 +359,26 @@ type agent struct {
 	name, address string
 	silent        atomic.Bool
 	leftOut       atomic.Pointer[[]dataplanev1alpha1.LeftOut]
+	refused       atomic.Pointer[[]types.UID]
+	mute          atomic.Bool // it does not say what it found out about targets
 	stop          func()
 	done          chan struct{}
 
 	mu   sync.Mutex
 	open map[string]bool
+	ill  map[types.UID][]dataplanev1alpha1.Check // what the Endpoint of a target does not pass
+}
+
+// ail has a target fail these checks, wherever it is.
+func (w *world) ail(i *ovnv1alpha1.NetworkInterface, checks ...dataplanev1alpha1.Check) {
+	must(w, w.own.Get(w.Context(), client.ObjectKeyFromObject(i), i))
+	for _, c := range w.cells {
+		for _, h := range c.hosts {
+			h.mu.Lock()
+			h.ill[i.Status.ID] = checks
+			h.mu.Unlock()
+		}
+	}
 }
 
 func (a *agent) run(ctx context.Context) {
@@ -392,9 +409,12 @@ func (a *agent) step(ctx context.Context) error {
 	if err := c.Get(ctx, client.ObjectKey{Name: recordv1alpha1.HistoryName}, h); err != nil {
 		return err
 	}
-	hs.Status = dataplanev1alpha1.HostStateStatus{RenewTime: metav1.NowMicro(), TunnelAddress: a.address, Closed: hs.Spec.Close, Applied: hs.Status.Applied, Ready: true}
+	hs.Status = dataplanev1alpha1.HostStateStatus{RenewTime: metav1.NowMicro(), TunnelAddress: a.address, Closed: hs.Spec.Close, Applied: hs.Status.Applied, Ready: true, Checked: hs.Status.Checked}
 	if l := a.leftOut.Load(); l != nil {
 		hs.Status.LeftOut = *l
+	}
+	if l := a.refused.Load(); l != nil {
+		hs.Status.Refused = *l
 	}
 	a.mu.Lock()
 	for _, id := range hs.Spec.Close {
@@ -403,6 +423,7 @@ func (a *agent) step(ctx context.Context) error {
 	a.mu.Unlock()
 	if h.Spec.Served {
 		all, open := &dataplanev1alpha1.VPCStateList{}, map[string]bool{}
+		var checked []dataplanev1alpha1.Checked
 		if err := c.List(ctx, all); err != nil {
 			return err
 		}
@@ -415,15 +436,46 @@ func (a *agent) step(ctx context.Context) error {
 				in := find(all.Items, func(v dataplanev1alpha1.VPCState) bool { return v.Name == string(e.Spec.VPC) })
 				if p := e.Spec.Place; p != nil && p.Host == a.name && in != nil && find(in.Spec.Subnets, func(s dataplanev1alpha1.SubnetState) bool { return s.UID == e.Spec.Subnet }) != nil {
 					open[p.Attachment] = true
+					c, err := a.check(ctx, &e)
+					if err != nil {
+						return err
+					}
+					checked = append(checked, c...)
 				}
 			}
 		}
 		a.mu.Lock()
 		a.open = open
+		if !a.mute.Load() {
+			hs.Status.Checked = checked
+		}
 		a.mu.Unlock()
 		hs.Status.Applied = &dataplanev1alpha1.Version{History: h.Spec.ID, ResourceVersion: all.ResourceVersion}
 	}
 	return client.IgnoreNotFound(c.Status().Update(ctx, hs))
+}
+
+// check is what the host finds out about an interface, if it is a target.
+func (a *agent) check(ctx context.Context, e *dataplanev1alpha1.Endpoint) ([]dataplanev1alpha1.Checked, error) {
+	l := &dataplanev1alpha1.BalancerStateList{}
+	if err := a.w.own.List(ctx, l, client.MatchingFields{"spec.vpc": string(e.Spec.VPC)}); err != nil {
+		return nil, err
+	}
+	target, passed := false, sets.New[dataplanev1alpha1.Check]()
+	for _, b := range l.Items {
+		if find(b.Spec.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return string(t.Endpoint) == e.Name }) != nil {
+			target = true
+			passed.Insert(b.Spec.ChecksOf(e.Spec.Addresses)...)
+		}
+	}
+	if !target {
+		return nil, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := dataplanev1alpha1.Checked{Endpoint: types.UID(e.Name), Attachment: e.Spec.Place.Attachment, Healthy: passed.Delete(a.ill[types.UID(e.Name)]...).UnsortedList()}
+	slices.SortFunc(c.Healthy, func(a, b dataplanev1alpha1.Check) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return []dataplanev1alpha1.Checked{c}, nil
 }
 
 func (a *agent) has(attachment string) bool {
@@ -594,6 +646,8 @@ func (w *world) condition(o client.Object) metav1.Condition {
 		all = o.Status.Conditions
 	case *ovnv1alpha1.SecurityGroup:
 		all = o.Status.Conditions
+	case *ovnv1alpha1.LoadBalancer:
+		all = o.Status.Conditions
 	}
 	if c := meta.FindStatusCondition(all, ovnv1alpha1.ConditionReady); c != nil {
 		return *c
@@ -613,8 +667,8 @@ func (w *world) nothing() {
 	w.Helper()
 	eventually(w, "nothing is left", func() error {
 		var left []string
-		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.SecurityGroupList{},
-			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.ClaimList{}} {
+		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.SecurityGroupList{}, &ovnv1alpha1.LoadBalancerList{},
+			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.BalancerStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.ClaimList{}} {
 			if err := w.own.List(w.Context(), l); err != nil {
 				return err
 			}

@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -13,8 +14,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -110,6 +113,9 @@ func shown(o client.Object) (w what) {
 		c(o.Status.Conditions)
 	case *ovnv1alpha1.SecurityGroup:
 		c(o.Status.Conditions)
+	case *ovnv1alpha1.LoadBalancer:
+		w.addresses = strings.Join(o.Status.Addresses, ",")
+		c(o.Status.Conditions)
 	case *ovnv1alpha1.NetworkInterface:
 		w.id, w.addresses = o.Status.ID, strings.Join(o.Status.Addresses, ",")
 		if o.Status.UsedBy != nil {
@@ -170,6 +176,39 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 		}
 		return rs
 	}
+	// balancerWith is the LoadBalancer of a BalancerState, and balancersOf those that have an Endpoint as a target.
+	balancerWith := func(ctx context.Context, state string) []reconcile.Request {
+		return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.MatchingFields{byID: state})
+	}
+	balancersOf := func(ctx context.Context, endpoint string) (rs []reconcile.Request) {
+		for _, s := range list(ctx, &dataplanev1alpha1.BalancerStateList{}, client.MatchingFields{byTarget: endpoint}) {
+			rs = append(rs, balancerWith(ctx, s.Name)...)
+		}
+		return rs
+	}
+	// hostSays has the load balancers looked at about which a host says something else than before.
+	hostSays := func(ctx context.Context, was, now dataplanev1alpha1.HostStateStatus, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		add := func(rs []reconcile.Request) {
+			for _, r := range rs {
+				q.Add(r)
+			}
+		}
+		for id := range sets.New(was.Refused...).SymmetricDifference(sets.New(now.Refused...)) {
+			add(balancerWith(ctx, string(id)))
+		}
+		if equality.Semantic.DeepEqual(was.Checked, now.Checked) {
+			return
+		}
+		before := map[types.UID]dataplanev1alpha1.Checked{}
+		for _, c := range was.Checked {
+			before[c.Endpoint] = c
+		}
+		for _, c := range now.Checked { // of one that is no target any more nobody asks
+			if !equality.Semantic.DeepEqual(before[c.Endpoint], c) {
+				add(balancersOf(ctx, string(c.Endpoint)))
+			}
+		}
+	}
 	return errors.Join(
 		run(add("vpcs").For(&ovnv1alpha1.VPC{}).
 			Watches(&ovnv1alpha1.Subnet{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
@@ -208,6 +247,14 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				i := o.(*ovnv1alpha1.NetworkInterface)
 				return append(list(ctx, &ovnv1alpha1.IPAddressList{}, client.InNamespace(i.Namespace), client.MatchingFields{byUser: string(i.UID)}), named(i.Namespace, i.Name+ipv4, i.Name+ipv6)...)
 			}), builder.WithPredicates(shows())).
+			// A load balancer keeps its addresses until the hosts are told that it is gone.
+			Watches(&dataplanev1alpha1.BalancerState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.IPAddressList{}, client.MatchingFields{byUser: o.GetName()})
+			}), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.LoadBalancer{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return append(list(ctx, &ovnv1alpha1.IPAddressList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byUser: string(o.GetUID())}),
+					named(o.GetNamespace(), o.GetName()+ofBalancer+ipv4, o.GetName()+ofBalancer+ipv6)...)
+			}), builder.WithPredicates(deletions())).
 			// Somebody waits for an address that is free now.
 			Watches(&recordv1alpha1.Claim{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
 				subnet, ok := strings.CutPrefix(o.(*recordv1alpha1.Claim).Spec.Scope, record.AddressScope(""))
@@ -273,6 +320,64 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return list(ctx, &dataplanev1alpha1.GroupStateList{}, client.MatchingFields{inVPC: string(o.(*ovnv1alpha1.VPC).Status.ID)})
 			}), builder.WithPredicates(deletions())),
 			1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileGroupState(ctx, k.Name) })),
+
+		run(add("balancers").For(&ovnv1alpha1.LoadBalancer{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byVPC: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.Subnet{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byVPC: o.(*ovnv1alpha1.Subnet).Spec.VPCRef.Name})
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				rs := list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byName: o.GetName()})
+				s := &ovnv1alpha1.Subnet{}
+				if name := o.(*ovnv1alpha1.IPAddress).Spec.SubnetRef.Name; strings.HasPrefix(o.GetName(), name+ofChecks) && c.Get(ctx, client.ObjectKey{Namespace: o.GetNamespace(), Name: name}, s) == nil {
+					rs = append(rs, list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byVPC: s.Spec.VPCRef.Name})...)
+				}
+				return rs
+			}), builder.WithPredicates(shows())).
+			// The labels say whose target it is. An update asks for the old ones too.
+			Watches(&ovnv1alpha1.NetworkInterface{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				l := &ovnv1alpha1.LoadBalancerList{}
+				_ = list(ctx, l, client.InNamespace(o.GetNamespace()))
+				for _, b := range l.Items {
+					if s, err := metav1.LabelSelectorAsSelector(&b.Spec.Targets); err == nil && s.Matches(labels.Set(o.GetLabels())) {
+						rs = append(rs, named(b.Namespace, b.Name)...)
+					}
+				}
+				return rs
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+				return !maps.Equal(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) || shown(e.ObjectOld).id != shown(e.ObjectNew).id
+			}})).
+			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request { return balancersOf(ctx, o.GetName()) }),
+				builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+					return !equality.Semantic.DeepEqual(e.ObjectOld.(*dataplanev1alpha1.Endpoint).Spec.Place, e.ObjectNew.(*dataplanev1alpha1.Endpoint).Spec.Place)
+				}})).
+			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				for _, e := range list(ctx, &dataplanev1alpha1.EndpointList{}, client.MatchingFields{onHost: o.GetName()}) {
+					rs = append(rs, balancersOf(ctx, e.Name)...)
+				}
+				return rs
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+				return (len(e.ObjectOld.(*dataplanev1alpha1.TunnelHost).Spec.DroppedFor) == 0) != (len(e.ObjectNew.(*dataplanev1alpha1.TunnelHost).Spec.DroppedFor) == 0)
+			}})).
+			// A host says something every few seconds: only what is new about a target counts.
+			Watches(&dataplanev1alpha1.HostState{}, handler.Funcs{
+				CreateFunc: func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					hostSays(ctx, dataplanev1alpha1.HostStateStatus{}, e.Object.(*dataplanev1alpha1.HostState).Status, q)
+				},
+				UpdateFunc: func(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					hostSays(ctx, e.ObjectOld.(*dataplanev1alpha1.HostState).Status, e.ObjectNew.(*dataplanev1alpha1.HostState).Status, q)
+				},
+				DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					hostSays(ctx, e.Object.(*dataplanev1alpha1.HostState).Status, dataplanev1alpha1.HostStateStatus{}, q)
+				},
+			}).
+			Watches(&dataplanev1alpha1.BalancerState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request { return balancerWith(ctx, o.GetName()) })), 4, plain(n.reconcileBalancer)),
+
+		run(add("balancerstates").For(&dataplanev1alpha1.BalancerState{}).
+			Watches(&ovnv1alpha1.LoadBalancer{}, of(func(_ context.Context, o client.Object) []reconcile.Request { return named("", string(o.GetUID())) }), builder.WithPredicates(deletions())),
+			1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileBalancerState(ctx, k.Name) })),
 
 		run(add("claims").For(&recordv1alpha1.Claim{}).
 			Watches(&ovnv1alpha1.VPC{}, of(claimsOf(list, kindVPC)), builder.WithPredicates(deletions())).

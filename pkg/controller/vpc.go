@@ -273,9 +273,11 @@ func ranges(s *ovnv1alpha1.Subnet) map[ovnv1alpha1.IPFamily]netip.Prefix {
 
 // The names of the IPAddresses that the controller makes.
 const (
-	ofGateway = ".gateway"
-	ipv4      = ".ipv4"
-	ipv6      = ".ipv6"
+	ofGateway  = ".gateway"      // after the name of the Subnet
+	ofChecks   = ".health"       // also after that
+	ofBalancer = ".loadbalancer" // after the name of the LoadBalancer
+	ipv4       = ".ipv4"
+	ipv6       = ".ipv6"
 )
 
 func suffix(f ovnv1alpha1.IPFamily) string {

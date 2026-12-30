@@ -80,8 +80,15 @@ func (n *network) addressUser(ctx context.Context, a *ovnv1alpha1.IPAddress) (bo
 		return false, nil
 	}
 	var o client.Object = &ovnv1alpha1.NetworkInterface{}
-	if u.Kind == kindSubnet {
+	switch u.Kind {
+	case kindSubnet:
 		o = &ovnv1alpha1.Subnet{}
+	case kindBalancer:
+		// The hosts have the address until its BalancerState is gone.
+		if _, there, err := get(ctx, n.live, "", string(u.UID), &dataplanev1alpha1.BalancerState{}); err != nil || there {
+			return there, err
+		}
+		o = &ovnv1alpha1.LoadBalancer{}
 	}
 	o, there, err := get(ctx, n.live, a.Namespace, u.Name, o)
 	return there && o.GetUID() == u.UID, err
@@ -115,15 +122,28 @@ func (n *network) leftOver(ctx context.Context, a *ovnv1alpha1.IPAddress) bool {
 	if !was {
 		name, was = strings.CutSuffix(a.Name, ipv6)
 	}
-	var o client.Object = &ovnv1alpha1.NetworkInterface{}
-	if s, of := strings.CutSuffix(name, ofGateway); of && a.Spec.Address != "" {
-		name, o = s, &ovnv1alpha1.Subnet{}
-	}
 	if !was {
 		return false
 	}
-	o, there, err := get(ctx, n.live, a.Namespace, name, o)
-	return err == nil && (!there || gone(o))
+	left := func(name string, o client.Object) bool {
+		o, there, err := get(ctx, n.live, a.Namespace, name, o)
+		return err == nil && (!there || gone(o))
+	}
+	if s, of := strings.CutSuffix(name, ofGateway); of && a.Spec.Address != "" {
+		return left(s, &ovnv1alpha1.Subnet{})
+	}
+	if forChecks(a) {
+		return left(a.Spec.SubnetRef.Name, &ovnv1alpha1.Subnet{})
+	}
+	if b, of := strings.CutSuffix(name, ofBalancer); of && !left(b, &ovnv1alpha1.LoadBalancer{}) {
+		return false
+	}
+	return left(name, &ovnv1alpha1.NetworkInterface{}) // also one whose name ends like that
+}
+
+// forChecks says whether an address was made for the health checks in its Subnet.
+func forChecks(a *ovnv1alpha1.IPAddress) bool {
+	return a.Spec.Ephemeral && a.Name == a.Spec.SubnetRef.Name+ofChecks+suffix(a.Spec.Family)
 }
 
 // address claims the address. The gateway's comes before all others of a Subnet.
@@ -178,7 +198,7 @@ func (n *network) address(ctx context.Context, a *ovnv1alpha1.IPAddress) error {
 		return err
 	}
 	a.Status.Address = got
-	if isGateway && a.Status.UsedBy == nil {
+	if (isGateway || forChecks(a)) && a.Status.UsedBy == nil {
 		a.Status.UsedBy = &ovnv1alpha1.AddressUser{Kind: kindSubnet, Name: s.Name, UID: s.UID}
 	}
 	return nil

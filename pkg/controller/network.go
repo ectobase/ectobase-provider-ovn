@@ -33,6 +33,7 @@ const (
 	kindSubnet    = ovnv1alpha1.KindSubnet
 	kindInterface = ovnv1alpha1.KindNetworkInterface
 	kindAddress   = "IPAddress"
+	kindBalancer  = "LoadBalancer"
 )
 
 // again is how soon something is looked at again whose end no event tells, and unready how soon what
@@ -57,6 +58,9 @@ const (
 	byPeer    = "peers" // the groups that the rules of a SecurityGroup name
 	byGroup   = "spec.group"
 	leavesOut = "status.leftOut" // the GroupStates that a host leaves something out of
+	refuses   = "status.refused" // the BalancerStates whose connections a host refuses
+	byTarget  = "spec.targets"   // the Endpoints that a BalancerState has
+	onHost    = "spec.place.host"
 )
 
 // network has what the controllers of the users' objects share.
@@ -134,6 +138,31 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 			}
 			return names
 		}},
+		{&ovnv1alpha1.LoadBalancer{}, byID, func(o client.Object) []string { return []string{string(o.GetUID())} }},
+		{&ovnv1alpha1.LoadBalancer{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.LoadBalancer).Spec.VPCRef.Name} }},
+		{&ovnv1alpha1.LoadBalancer{}, byName, func(o client.Object) []string {
+			return append([]string{o.GetName() + ofBalancer + ipv4, o.GetName() + ofBalancer + ipv6}, o.(*ovnv1alpha1.LoadBalancer).Spec.Addresses...)
+		}},
+		{&dataplanev1alpha1.BalancerState{}, byTarget, func(o client.Object) (ids []string) {
+			for _, t := range o.(*dataplanev1alpha1.BalancerState).Spec.Targets {
+				if t.Endpoint != "" {
+					ids = append(ids, string(t.Endpoint))
+				}
+			}
+			return ids
+		}},
+		{&dataplanev1alpha1.HostState{}, refuses, func(o client.Object) (names []string) {
+			for _, id := range o.(*dataplanev1alpha1.HostState).Status.Refused {
+				names = append(names, string(id))
+			}
+			return names
+		}},
+		{&dataplanev1alpha1.Endpoint{}, onHost, func(o client.Object) []string {
+			if p := o.(*dataplanev1alpha1.Endpoint).Spec.Place; p != nil {
+				return []string{p.Host}
+			}
+			return nil
+		}},
 		{&recordv1alpha1.Claim{}, about, func(o client.Object) []string {
 			c := o.(*recordv1alpha1.Claim).Spec
 			return []string{c.Object, idKey(types.UID(c.Owner))}
@@ -200,6 +229,8 @@ const (
 	reasonWrong     = "Invalid"
 	reasonTooLarge  = "TooLarge"
 	reasonNoGroup   = "GroupNotFound" // all the rest is as it should be
+	reasonNoTarget  = "NoTarget"
+	reasonUnhealthy = "NoHealthyTarget"
 	reasonAvailable = "Available"
 )
 
