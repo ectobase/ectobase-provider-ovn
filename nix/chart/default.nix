@@ -22,8 +22,14 @@ let
     finalImageTag = "v3.7.5";
     hash = "sha256-w8B7oHHvm/ltL4iH6SO8+aS12ahC1FmVgpka6jKDwaQ=";
   };
+  # test/carry, for the guests.
+  carry = pkgs.runCommand "carry" { nativeBuildInputs = [ pkgs.go ]; } ''
+    export HOME=$TMPDIR GO111MODULE=off CGO_ENABLED=0
+    go build -trimpath -ldflags="-s -w" -o $out ${../../test/carry/main.go}
+  '';
   # That of the tests of Cloud Hypervisor, with what a DHCP client needs.
   guest = ch.test-guest.override {
+    makeInitrd = args: pkgs.makeInitrd (args // { contents = args.contents ++ [ { object = carry; symlink = "/carry"; } ]; });
     makeModulesClosure = args: pkgs.makeModulesClosure (args // { rootModules = args.rootModules ++ [ "af_packet" ]; });
   };
   scripts = lib.fileset.toSource { root = ./.; fileset = lib.fileset.fileFilter (f: f.hasExt "sh") ./.; };
