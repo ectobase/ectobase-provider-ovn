@@ -271,7 +271,69 @@ func (r *restore) rebuild(ctx context.Context, s *said) error {
 	if err := r.vpcs(ctx, states.Items, vpcs, owners); err != nil {
 		return err
 	}
+	if err := r.balancers(ctx, owners); err != nil {
+		return err
+	}
 	return r.hosts(ctx, s)
+}
+
+// balancers takes back what load balancers of the backup have, where a VM has the address by now: else the
+// hosts would send what is for the VM to the load balancer. A LoadBalancer whose own address it is says so in
+// Ready (Taken). One that only checked its targets from there gets another address for that.
+func (r *restore) balancers(ctx context.Context, owners map[string]string) error {
+	owner := func(subnet types.UID, address string) string { return owners[record.AddressScope(subnet)+"/"+address] }
+	taken := func(subnet types.UID, address string) bool { return owner(subnet, address) != "" }
+	states := &dataplanev1alpha1.BalancerStateList{}
+	if err := r.live.List(ctx, states); err != nil {
+		return err
+	}
+	for i := range states.Items {
+		s := &states.Items[i]
+		if slices.ContainsFunc(append(slices.Clone(s.Spec.Sources), dataplanev1alpha1.CheckSource{Subnet: s.Spec.Subnet, Addresses: s.Spec.Addresses}), func(x dataplanev1alpha1.CheckSource) bool {
+			return slices.ContainsFunc(x.Addresses, func(a string) bool { return taken(x.Subnet, a) })
+		}) {
+			if err := client.IgnoreNotFound(r.c.Delete(ctx, s)); err != nil {
+				return err
+			}
+		}
+	}
+	subnets, addresses := &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}
+	if err := errors.Join(r.live.List(ctx, subnets), r.live.List(ctx, addresses)); err != nil {
+		return err
+	}
+	ids := map[client.ObjectKey]types.UID{}
+	for _, s := range subnets.Items {
+		ids[client.ObjectKeyFromObject(&s)] = s.Status.ID
+	}
+	for i := range addresses.Items {
+		a := &addresses.Items[i]
+		vm := owner(ids[client.ObjectKey{Namespace: a.Namespace, Name: a.Spec.SubnetRef.Name}], a.Status.Address)
+		if vm == "" {
+			continue
+		}
+		if u := a.Status.UsedBy; u != nil && u.Kind == kindBalancer {
+			// Not left to the controllers: until they come to it, the load balancer would take it once more.
+			if vm == string(a.UID) {
+				a.Status.UsedBy = nil // the VM has this very IPAddress
+			} else if err := ready(&a.Status.Conditions, a.Generation, because(reasonTaken, "%s: a VM has it", a.Status.Address)); err != nil {
+				return err
+			}
+			if err := r.c.Status().Update(ctx, a); err != nil {
+				return err
+			}
+		}
+		if !forChecks(a) {
+			continue
+		}
+		a.Finalizers = nil // its Subnet is there, and would keep it
+		if err := r.c.Update(ctx, a); err != nil {
+			return err
+		}
+		if err := client.IgnoreNotFound(r.c.Delete(ctx, a)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // vpcs makes the VPCStates of the VMs. One of the backup, or a subnet in it, whose number a VM has

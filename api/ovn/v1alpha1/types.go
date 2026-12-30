@@ -157,7 +157,7 @@ type IPAddressSpec struct {
 	// +optional
 	Address string `json:"address,omitempty"`
 	// Ephemeral: the address goes with its user. The provider sets it on those that it makes
-	// for a NetworkInterface that names none. Set it to false to keep such an address. It
+	// for a NetworkInterface or a LoadBalancer that names none. Set it to false to keep such an address. It
 	// cannot be set to true later.
 	// +optional
 	Ephemeral bool `json:"ephemeral,omitempty"`
@@ -165,7 +165,7 @@ type IPAddressSpec struct {
 
 // AddressUser is who has an address.
 type AddressUser struct {
-	// Kind is NetworkInterface, or Subnet for the gateway.
+	// Kind is NetworkInterface or LoadBalancer, or Subnet for its gateway and its health checks.
 	Kind string `json:"kind"`
 	// Name of the user, in the same namespace.
 	Name string `json:"name"`
@@ -193,7 +193,7 @@ type IPAddressStatus struct {
 
 // IPAddress is one address of a Subnet that is in use or reserved. Everything that has an
 // address has one. Make one yourself to choose an address, or to keep it when its user goes:
-// a NetworkInterface then names it. One that is deleted goes once nobody uses it.
+// a NetworkInterface or a LoadBalancer then names it. One that is deleted goes once nobody uses it.
 type IPAddress struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -401,4 +401,99 @@ type SecurityGroupList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []SecurityGroup `json:"items"`
+}
+
+// SessionAffinity says how long a client stays with a target.
+type SessionAffinity string
+
+// SessionAffinityClientIP sends all connections of one address to the same target, as long as the healthy
+// targets stay the same.
+const SessionAffinityClientIP SessionAffinity = "ClientIP"
+
+// LoadBalancerPort is a port of a load balancer.
+type LoadBalancerPort struct {
+	// Protocol is TCP or UDP.
+	Protocol Protocol `json:"protocol"`
+	// Port is the one that clients connect to.
+	Port int32 `json:"port"`
+	// TargetPort is the port of the targets. Without it, it is the same as port.
+	// +optional
+	TargetPort int32 `json:"targetPort,omitempty"`
+}
+
+// HealthCheck says how a target is checked.
+type HealthCheck struct {
+	// Port is the TCP port that has to accept a connection.
+	Port int32 `json:"port"`
+}
+
+// LoadBalancerSpec says what is spread over whom.
+type LoadBalancerSpec struct {
+	// VPCRef names the VPC whose VMs can use it. It cannot be changed.
+	VPCRef LocalReference `json:"vpcRef"`
+	// SubnetRef names the Subnet of the VPC that its addresses are from. It cannot be changed.
+	SubnetRef LocalReference `json:"subnetRef"`
+	// Addresses are the names of IPAddresses of the subnet, at most one of each family, and the load
+	// balancer has only these. Without any it gets a free one of each family of the subnet, which goes
+	// with it. They cannot be changed.
+	// +optional
+	// +listType=atomic
+	Addresses []string `json:"addresses,omitempty"`
+	// Ports are the ports that it takes connections at.
+	// +listType=atomic
+	Ports []LoadBalancerPort `json:"ports"`
+	// Targets selects NetworkInterfaces of the VPC by their labels.
+	Targets metav1.LabelSelector `json:"targets"`
+	// HealthCheck says how a target is checked. Without it, the port itself is checked.
+	// +optional
+	HealthCheck *HealthCheck `json:"healthCheck,omitempty"`
+	// SessionAffinity is ClientIP, or empty: then each connection may get another target.
+	// +optional
+	SessionAffinity SessionAffinity `json:"sessionAffinity,omitempty"`
+}
+
+// LoadBalancerStatus is what the provider says of a LoadBalancer.
+type LoadBalancerStatus struct {
+	// Addresses are its addresses, at most one of each family. One that is there never changes.
+	// +optional
+	// +listType=atomic
+	Addresses []string `json:"addresses,omitempty"`
+	// Targets is how many NetworkInterfaces it has as targets.
+	// +optional
+	Targets int32 `json:"targets,omitempty"`
+	// Unhealthy are the names of the targets of which a check failed, or that no VM uses. They get no new
+	// connection at that port.
+	// +optional
+	// +listType=atomic
+	Unhealthy []string `json:"unhealthy,omitempty"`
+	// Conditions has Ready: at each port and address a target takes connections. Its reason says why not,
+	// for example that none is healthy. New connections there are refused then.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// LoadBalancer has an address in a VPC, and spreads the connections to it over its targets. Only the
+// VMs of the VPC reach it. A target sees the address of the client, and its SecurityGroups have to let
+// that in.
+type LoadBalancer struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec LoadBalancerSpec `json:"spec"`
+	// +optional
+	Status LoadBalancerStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// LoadBalancerList is a list of LoadBalancers.
+type LoadBalancerList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []LoadBalancer `json:"items"`
 }

@@ -184,6 +184,101 @@ type GroupStateList struct {
 	Items []GroupState `json:"items"`
 }
 
+// Check is what is checked of a target: whether it takes connections at a port.
+type Check struct {
+	// Family is IPv4 or IPv6.
+	Family string `json:"family"`
+	// Protocol is TCP or UDP.
+	Protocol string `json:"protocol"`
+	// Port is the port of the target that is checked.
+	Port int32 `json:"port"`
+}
+
+// BalancerPort is a port of a load balancer.
+type BalancerPort struct {
+	// Protocol is TCP or UDP.
+	Protocol string `json:"protocol"`
+	// Port is the one that clients connect to.
+	Port int32 `json:"port"`
+	// TargetPort is the port of the targets.
+	TargetPort int32 `json:"targetPort"`
+}
+
+// CheckSource is where the health checks in a subnet come from.
+type CheckSource struct {
+	// Subnet is the UID of the Subnet.
+	Subnet types.UID `json:"subnet"`
+	// Addresses are reserved for it, at most one of each family.
+	// +listType=atomic
+	Addresses []string `json:"addresses"`
+}
+
+// BalancerTarget is a place in the list of targets.
+type BalancerTarget struct {
+	// Endpoint is the name of the Endpoint that has the place. Empty: nobody has it, and others fill it.
+	// +optional
+	Endpoint types.UID `json:"endpoint,omitempty"`
+	// Attachment is the one that healthy is about. The hosts need not know it.
+	// +optional
+	Attachment string `json:"attachment,omitempty"`
+	// Healthy are the checks that it passed. Without the one of a port, others fill its place there.
+	// +optional
+	// +listType=atomic
+	Healthy []Check `json:"healthy,omitempty"`
+}
+
+// BalancerStateSpec is what a host needs to know of a LoadBalancer.
+type BalancerStateSpec struct {
+	// VPC is the UID of its VPC. A host lists and watches by it (the field selector
+	// spec.vpc).
+	VPC types.UID `json:"vpc"`
+	// Subnet is the UID of the Subnet that its addresses are from.
+	Subnet types.UID `json:"subnet"`
+	// Addresses are its addresses, at most one of each family.
+	// +listType=atomic
+	Addresses []string `json:"addresses"`
+	// Ports are the ports that it takes connections at.
+	// +listType=atomic
+	Ports []BalancerPort `json:"ports"`
+	// CheckPort is the TCP port that is checked for all of them. 0: each targetPort.
+	// +optional
+	CheckPort int32 `json:"checkPort,omitempty"`
+	// ClientIP: all connections of one address get the same target.
+	// +optional
+	ClientIP bool `json:"clientIP,omitempty"`
+	// Sources are where the health checks come from, for each subnet with a target.
+	// +optional
+	// +listType=map
+	// +listMapKey=subnet
+	Sources []CheckSource `json:"sources,omitempty"`
+	// Targets are the places. Each host chooses one by the addresses and ports of a connection, so all
+	// choose the same. A target keeps its place, also while it is not healthy.
+	// +optional
+	// +listType=atomic
+	Targets []BalancerTarget `json:"targets,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// BalancerState is a LoadBalancer for the hosts that have a VM in its VPC. Its name is the UID of the
+// LoadBalancer.
+type BalancerState struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec BalancerStateSpec `json:"spec"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// BalancerStateList is a list of BalancerStates.
+type BalancerStateList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []BalancerState `json:"items"`
+}
+
 // TunnelHostSpec is what the other hosts need to know of a host.
 type TunnelHostSpec struct {
 	// Address is the one that the host sends from, and gets tunnels at. It does not change
@@ -256,6 +351,18 @@ type LeftOut struct {
 	Peers []string `json:"peers"`
 }
 
+// Checked is what a host found out about a target of load balancers that runs on it.
+type Checked struct {
+	// Endpoint is the name of the Endpoint.
+	Endpoint types.UID `json:"endpoint"`
+	// Attachment is the one that was checked. What is said of another one counts for nothing.
+	Attachment string `json:"attachment"`
+	// Healthy are the checks that it passed. The others failed.
+	// +optional
+	// +listType=atomic
+	Healthy []Check `json:"healthy,omitempty"`
+}
+
 // HostStateStatus is what the host says of itself. It writes it every few seconds as a sign
 // of life, and at once when it closed a port.
 type HostStateStatus struct {
@@ -285,6 +392,17 @@ type HostStateStatus struct {
 	// +listType=map
 	// +listMapKey=group
 	LeftOut []LeftOut `json:"leftOut,omitempty"`
+	// Refused are the names of the BalancerStates whose connections the host refuses, as they need more
+	// flows than there may be.
+	// +optional
+	// +listType=set
+	Refused []types.UID `json:"refused,omitempty"`
+	// Checked are the targets of load balancers on the host whose checks are done. It changes only when
+	// one of them does.
+	// +optional
+	// +listType=map
+	// +listMapKey=endpoint
+	Checked []Checked `json:"checked,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

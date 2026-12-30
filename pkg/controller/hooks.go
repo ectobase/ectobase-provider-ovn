@@ -195,7 +195,7 @@ func (n *network) contextOf(ctx context.Context, i *ovnv1alpha1.NetworkInterface
 		Interface: ovncontext.Numbered{UID: i.Status.ID, Number: port, Name: i.Name},
 		Groups:    i.Spec.SecurityGroups,
 	}
-	as, err := n.addressesOf(ctx, i, s)
+	as, err := n.addressesOf(ctx, interfaceAt(i), s)
 	if err != nil {
 		return c, fmt.Errorf("%w: %w", errNotYet, err)
 	}

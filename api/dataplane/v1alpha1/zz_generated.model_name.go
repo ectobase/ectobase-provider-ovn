@@ -9,6 +9,46 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BalancerPort) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.BalancerPort"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BalancerState) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.BalancerState"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BalancerStateList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.BalancerStateList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BalancerStateSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.BalancerStateSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in BalancerTarget) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.BalancerTarget"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in Check) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.Check"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in CheckSource) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.CheckSource"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in Checked) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.Checked"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Endpoint) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.Endpoint"
 }

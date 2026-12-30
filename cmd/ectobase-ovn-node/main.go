@@ -75,7 +75,7 @@ func parse(args []string) (*options, error) {
 	fs.IntVar(&o.limits.KpacketsMax, "vm-packets-max", d.KpacketsMax, "The most packets, however many vCPUs it has, in 1000 packets a second.")
 	fs.IntVar(&o.limits.ConnectionsPerVCPU, "vm-connections-per-vcpu", d.ConnectionsPerVCPU, "How many connections each interface of a VM may have at once for each of its vCPUs, those to it among them. At the limit new ones fail, and open ones go on. 0: no limit, and one VM can fill the host's table for all others.")
 	fs.IntVar(&o.limits.ConnectionsMax, "vm-connections-max", d.ConnectionsMax, "The most connections, however many vCPUs it has. With more, each new one takes the host longer.")
-	fs.IntVar(&o.ovn.GroupFlows, "vpc-group-flows", 200_000, "The most flows that the security groups of one VPC may take on this host, so that no customer fills it for all others. The agent counts two for each address of a group that a rule names, for each subnet with a VM of the group with the rule. What does not fit stays closed, the largest first, and the SecurityGroup says so. 0: no limit.")
+	fs.IntVar(&o.ovn.GroupFlows, "vpc-group-flows", 200_000, "The most flows that the security groups and load balancers of one VPC may take on this host, so that no customer fills it for all others. The agent counts two for each address of a group that a rule names, for each subnet with a VM of the group with the rule, and for each address and port of a load balancer one for each target and two for each subnet. What does not fit stays closed, the largest first, and the SecurityGroup or LoadBalancer says so. 0: no limit.")
 	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
 	if err := fs.Parse(args); err != nil {
 		return nil, err

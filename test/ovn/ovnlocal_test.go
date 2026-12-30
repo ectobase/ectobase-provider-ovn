@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -652,8 +653,19 @@ func TestDHCP(t *testing.T) {
 // lease takes the addresses away from a guest, and waits until it has all of them again, and its routes,
 // from router advertisements and DHCP.
 func (g *vm) lease() {
+	g.w.t.Helper()
+	if wrong := g.leased(); wrong != "" {
+		g.w.t.Fatal(wrong)
+	}
+}
+
+// leased says what is missing after 20 seconds.
+func (g *vm) leased() string {
 	x, t := g, g.w.t
 	t.Helper()
+	if g.release != nil {
+		g.release()
+	}
 	run(t, "ip", "-n", x.ns, "addr", "flush", "dev", "eth0", "scope", "global")
 	run(t, "ip", "-n", x.ns, "route", "flush", "default")
 	client := exec.Command("ip", "netns", "exec", x.ns, "unshare", "-m", "sh", "-c",
@@ -662,7 +674,8 @@ func (g *vm) lease() {
 	must(t, err)
 	client.Stdout, client.Stderr = log, log
 	must(t, client.Start())
-	t.Cleanup(func() { _ = client.Process.Signal(unix.SIGTERM); _ = client.Wait() }) // it gives everything back
+	g.release = sync.OnceFunc(func() { _ = client.Process.Signal(unix.SIGTERM); _ = client.Wait() }) // it gives everything back
+	t.Cleanup(g.release)
 	want := []string{x.v4.String() + "/24", x.v6.String() + "/", "mtu 1500", "default via 10.0.1.1", "default via fe80::"}
 	var got string
 	for range 100 {
@@ -674,12 +687,12 @@ func (g *vm) lease() {
 			}
 		}
 		if missing == 0 {
-			return
+			return ""
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	said, _ := os.ReadFile(log.Name())
-	t.Fatalf("not all of %q in:\n%s\n%s", want, got, said)
+	return fmt.Sprintf("not all of %q in:\n%s\n%s", want, got, said)
 }
 
 // What a VM sends to all reaches nobody, neither on another host nor on its own.

@@ -12,6 +12,9 @@
 #   restarts Open vSwitch and OVN start again under open connections
 #   closed   host-2 is lost for core, but its agent hears of it: the VM starts again, and the old one is off the net
 #   dropped  the same, but the agent and OVN of host-2 are dead too
+#   balancer a load balancer with targets on both hosts: whom a client gets from each host, and what becomes of open
+#            connections when the client or a target is on the other host
+#   balancer-lost, balancer-back   host-2 has no power: its targets go, and come back
 #   lost     host-2 has no power: its VM starts again on host-1
 #   back     host-2 has started again, and gets a VM
 #
@@ -346,6 +349,173 @@ silent() {
   until_ok 180 "host-2 does not come back" in_service host-2
   say "host-2 is back"
   gone "$vm"
+}
+
+# --- A load balancer. The guests run /carry (test/carry), which can take open TCP connections along to another VM.
+
+targets() { kubectl -n one get loadbalancers.ovn.ectobase.dev api -o json; }
+# healthy N: the load balancer has N targets that take connections, and no others.
+healthy() { targets | jq -e --argjson n "$1" '(.status.targets // 0) - (.status.unhealthy // [] | length) == $n'; }
+is_ready() { targets | jq -e --arg is "$1" '.status.conditions[] | select(.type == "Ready") | .status == $is or .reason == $is'; }
+
+# give VM STATE: writes it into /tmp/state, in lines that the console takes.
+give() {
+  local rest=$2
+  guest "$1" 'rm -f /tmp/state'
+  while [ -n "$rest" ]; do
+    guest "$1" "printf %s ${rest:0:600} >> /tmp/state"
+    rest=${rest:600}
+  done
+}
+# serves VM [STATE]: it answers with its name, also at the connections of STATE.
+serves() {
+  local how="serve 7000 ${1#*/}"
+  if [ -n "${2:-}" ]; then
+    give "$1" "$2"
+    how="thaw /tmp/state 7000 ${1#*/}"
+  fi
+  guest "$1" "/carry $how > /tmp/carry.log 2>&1 &"
+  sleep 1
+  ! guest "$1" 'grep carry: /tmp/carry.log' || fail "$1 does not serve"
+}
+# frozen VM: its /carry ends, and its connections stay open for the other side.
+frozen() { guest "$1" '/carry freeze' | sed -n 's/^STATE //p'; }
+# elsewhere VM HOST: another VM gets the interface, and so the addresses, at that host.
+elsewhere() {
+  gone "$1"
+  boot "$1" "NetworkInterface/${1#*/}" "$2" External
+}
+# whom FIRST: who answers the client at both addresses, for some ports of its own.
+whom() {
+  local at
+  for at in 10.0.1.80 fd00:0:0:1::80; do guest one/client "/carry who $at 80 $1 25"; done
+}
+# each WORDS: every connection of the client is with the one that it began with.
+each() {
+  local said
+  said=$(guest one/client "/carry $1") || fail "the client does not $1"
+  jq -en --arg said "$said" '$said | [splits("\\s+") | select(. != "") | split("=")] | length == 16 and all(.[0] == .[1])' > /dev/null || fail "$2: $said"
+  say "$2: all 16 connections go on"
+}
+
+balancer() {
+  local n before now state
+  kubectl -n one apply -f - <<'Y'
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata: {name: api-v4}
+spec: {subnetRef: {name: front}, address: 10.0.1.80}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata: {name: api-v6}
+spec: {subnetRef: {name: front}, address: "fd00:0:0:1::80"}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: LoadBalancer
+metadata: {name: api}
+spec:
+  vpcRef: {name: vpc}
+  subnetRef: {name: front}
+  addresses: [api-v4, api-v6]
+  ports: [{protocol: TCP, port: 80, targetPort: 7000}, {protocol: UDP, port: 80, targetPort: 7000}]
+  targets: {matchLabels: {app: api}}
+Y
+  for n in client t1 t2 t3; do
+    kubectl -n one apply -f - <<Y
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NetworkInterface
+metadata: {name: $n, labels: {app: $([ $n = client ] && echo client || echo api)}}
+spec: {subnetRef: {name: $([ $n = t3 ] && echo back || echo front)}}
+Y
+  done
+  until_ok 30 "a load balancer without a healthy target does not say so" is_ready NoHealthyTarget
+  boot one/client NetworkInterface/client host-2 External
+  whom 20000 | grep -v '^\(TCP\|UDP\)\( refused\)*$' && fail "nobody is healthy, and not all is refused"
+  boot one/t1 NetworkInterface/t1 host-1 External
+  boot one/t2 NetworkInterface/t2 host-2 External
+  boot one/t3 NetworkInterface/t3 host-2 External
+  for n in t1 t2 t3; do serves one/$n; done
+  until_ok 60 "the targets do not get healthy" healthy 3
+  is_ready True || fail "the load balancer is not ready"
+
+  # The client of host-2 and that of host-1 have the same addresses and use the same ports.
+  before=$(whom 21000)
+  for n in t1 t2 t3; do grep -q $n <<< "$before" || fail "nothing gets to $n: $before"; done
+  ! grep -q nobody <<< "$before" || fail "some get nobody: $before"
+  guest one/client '(/carry open 10.0.1.80 80 22000 8 > /tmp/carry.log 2>&1) &'
+  sleep 3
+  state=$(frozen one/client)
+  guest one/client '(/carry open fd00:0:0:1::80 80 22000 8 > /tmp/carry.log 2>&1) &'
+  sleep 3
+  state=$(jq -rn --arg a "$state" --arg b "$(frozen one/client)" '[$a, $b | @base64d | fromjson] | add | tojson | @base64')
+  elsewhere one/client host-1
+  give one/client "$state"
+  guest one/client '(/carry thaw /tmp/state > /tmp/carry.log 2>&1) &'
+  sleep 1
+  each ask "the client is on the other host, and sends"
+  now=$(whom 21000)
+  [ "$now" = "$before" ] || fail "host-1 chooses
+$now
+and host-2
+$before"
+  say "both hosts choose the same targets for 100 connections and packets"
+
+  # A target goes to the other host. Once as it answers, and once as it is the first to send.
+  state=$(frozen one/t2)
+  elsewhere one/t2 host-1
+  serves one/t2 "$state"
+  until_ok 60 "the target does not get healthy again" healthy 3
+  each ask "a target is on the other host, and the client sends"
+  state=$(frozen one/t2)
+  elsewhere one/t2 host-2
+  serves one/t2 "$state"
+  until_ok 60 "the target does not get healthy again" healthy 3
+  guest one/t2 '/carry push'
+  sleep 1
+  now=$(guest one/client '/carry heard')
+  # shellcheck disable=SC2015 # fail does not come back
+  grep -q 't2=t2' <<< "$now" && ! grep -q 't2=nobody' <<< "$now" || fail "the target is back on its host, and what it sends does not get through: $now"
+  each ask "it sent first, and then the client"
+  now=$(whom 21000)
+  [ "$now" = "$before" ] || fail "after the moves the hosts choose
+$now
+and not
+$before"
+  echo "$before" > /run/balancer.whom
+}
+
+balancer-lost() {
+  local now began=$SECONDS
+  # t2 and t3 were there, and t1 is here.
+  until_ok 120 "the targets on the lost host stay" healthy 1
+  say "the targets are gone $((SECONDS - began)) s after the test saw that host-2 has no power"
+  # From other ports than before: what the kernel knows from the last 30 seconds is no new connection to it, with UDP.
+  now=$(whom 23000)
+  ! grep -q 'nobody\|refused\|t2\|t3' <<< "$now" || fail "with a lost host, the client gets $now"
+  now=$(guest one/client '/carry ask')
+  # shellcheck disable=SC2015
+  grep -q 't1=t1' <<< "$now" && ! grep -q 't1=[^t]' <<< "$now" || fail "the connections to the target that is left are gone: $now"
+  say "all new connections get to the target that is left, and the old ones to it go on"
+}
+
+balancer-back() {
+  local n now
+  until_ok 300 "host-2 does not come back" in_service host-2
+  for n in t2 t3; do
+    elsewhere one/$n host-2
+    serves one/$n
+  done
+  until_ok 60 "the targets do not come back" healthy 3
+  now=$(whom 21000)
+  [ "$now" = "$(cat /run/balancer.whom)" ] || fail "the targets are back, and the client gets
+$now
+and not
+$(cat /run/balancer.whom)"
+  say "the targets have the places that they had"
+  for n in client t1 t2 t3; do gone one/$n; done
+  kubectl -n one delete loadbalancers.ovn.ectobase.dev/api networkinterfaces.ovn.ectobase.dev/{client,t1,t2,t3} --timeout=60s
+  kubectl -n one delete ipaddresses.ovn.ectobase.dev api-v4 api-v6 --timeout=60s
 }
 
 before-lost() {

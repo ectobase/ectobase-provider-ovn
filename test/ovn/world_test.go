@@ -103,7 +103,8 @@ func newWorld(t *testing.T) *world {
 // left is what of a test is still in OVN's databases.
 func left(h string) string {
 	return strings.TrimSpace(output("lab", "on", h, "ovn-nbctl", "show") + output("lab", "on", h, "ovn-sbctl", "find", "chassis", "other_config:is-remote=true") +
-		output("lab", "on", h, "ovn-nbctl", "--bare", "--columns=name", "list", "port_group", "--", "list", "address_set"))
+		output("lab", "on", h, "ovn-nbctl", "--bare", "--columns=name", "list", "port_group", "--", "list", "address_set", "--", "list", "load_balancer", "--", "list", "load_balancer_group") +
+		output("lab", "on", h, "ovn-sbctl", "--bare", "--columns=logical_port", "list", "service_monitor"))
 }
 
 // The check at the end of each test finds what is left, and only that.
@@ -116,6 +117,8 @@ func TestLeft(t *testing.T) {
 		{{"pg-add", "forgotten"}, {"pg-del", "forgotten"}},
 		{{"create", "address_set", "name=forgotten"}, {"destroy", "address_set", "forgotten"}},
 		{{"ls-add", "forgotten"}, {"ls-del", "forgotten"}},
+		{{"lb-add", "forgotten", "192.0.2.1:1", "192.0.2.2:1"}, {"lb-del", "forgotten"}},
+		{{"create", "load_balancer_group", "name=forgotten"}, {"destroy", "load_balancer_group", "forgotten"}},
 	} {
 		on(t, h, append([]string{"ovn-nbctl"}, c[0]...)...)
 		if got := left(h); !strings.Contains(got, "forgotten") {
@@ -200,6 +203,7 @@ type vm struct {
 	vpc                           types.UID
 	name, ns, host, tap, attached string
 	v4, v6                        netip.Addr
+	release                       func() // its DHCP client, if it has one
 }
 
 // boot makes a guest with interface number n of a subnet, and its closed tap on host h. The Endpoint has

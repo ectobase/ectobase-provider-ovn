@@ -23,6 +23,14 @@ import (
 
 func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenAPIDefinition {
 	return map[string]common.OpenAPIDefinition{
+		v1alpha1.BalancerPort{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerPort(ref),
+		v1alpha1.BalancerState{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerState(ref),
+		v1alpha1.BalancerStateList{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateList(ref),
+		v1alpha1.BalancerStateSpec{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateSpec(ref),
+		v1alpha1.BalancerTarget{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerTarget(ref),
+		v1alpha1.Check{}.OpenAPIModelName():                     schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Check(ref),
+		v1alpha1.CheckSource{}.OpenAPIModelName():               schema_ectobase_provider_ovn_api_dataplane_v1alpha1_CheckSource(ref),
+		v1alpha1.Checked{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Checked(ref),
 		v1alpha1.Endpoint{}.OpenAPIModelName():                  schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Endpoint(ref),
 		v1alpha1.EndpointList{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointList(ref),
 		v1alpha1.EndpointSpec{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref),
@@ -47,12 +55,18 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Version{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Version(ref),
 		ovnv1alpha1.AddressUser{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref),
 		ovnv1alpha1.EgressRule{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref),
+		ovnv1alpha1.HealthCheck{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_HealthCheck(ref),
 		ovnv1alpha1.IPAddress{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref),
 		ovnv1alpha1.IPAddressList{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressList(ref),
 		ovnv1alpha1.IPAddressSpec{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref),
 		ovnv1alpha1.IPAddressStatus{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressStatus(ref),
 		ovnv1alpha1.IngressRule{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_IngressRule(ref),
 		ovnv1alpha1.InterfaceUser{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceUser(ref),
+		ovnv1alpha1.LoadBalancer{}.OpenAPIModelName():           schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancer(ref),
+		ovnv1alpha1.LoadBalancerList{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerList(ref),
+		ovnv1alpha1.LoadBalancerPort{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerPort(ref),
+		ovnv1alpha1.LoadBalancerSpec{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerSpec(ref),
+		ovnv1alpha1.LoadBalancerStatus{}.OpenAPIModelName():     schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerStatus(ref),
 		ovnv1alpha1.LocalReference{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref),
 		ovnv1alpha1.NetworkInterface{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref),
 		ovnv1alpha1.NetworkInterfaceList{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceList(ref),
@@ -142,6 +156,432 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		runtime.TypeMeta{}.OpenAPIModelName():                   schema_k8sio_apimachinery_pkg_runtime_TypeMeta(ref),
 		runtime.Unknown{}.OpenAPIModelName():                    schema_k8sio_apimachinery_pkg_runtime_Unknown(ref),
 		version.Info{}.OpenAPIModelName():                       schema_k8sio_apimachinery_pkg_version_Info(ref),
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerPort(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BalancerPort is a port of a load balancer.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"protocol": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Protocol is TCP or UDP.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the one that clients connect to.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"targetPort": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetPort is the port of the targets.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"protocol", "port", "targetPort"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerState(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BalancerState is a LoadBalancer for the hosts that have a VM in its VPC. Its name is the UID of the LoadBalancer.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.BalancerStateSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.BalancerStateSpec{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BalancerStateList is a list of BalancerStates.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.BalancerState{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.BalancerState{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BalancerStateSpec is what a host needs to know of a LoadBalancer.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"vpc": {
+						SchemaProps: spec.SchemaProps{
+							Description: "VPC is the UID of its VPC. A host lists and watches by it (the field selector spec.vpc).",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"subnet": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Subnet is the UID of the Subnet that its addresses are from.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are its addresses, at most one of each family.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"ports": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports are the ports that it takes connections at.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.BalancerPort{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"checkPort": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CheckPort is the TCP port that is checked for all of them. 0: each targetPort.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"clientIP": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ClientIP: all connections of one address get the same target.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"sources": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"subnet",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Sources are where the health checks come from, for each subnet with a target.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.CheckSource{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"targets": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Targets are the places. Each host chooses one by the addresses and ports of a connection, so all choose the same. A target keeps its place, also while it is not healthy.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.BalancerTarget{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"vpc", "subnet", "addresses", "ports"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.BalancerPort{}.OpenAPIModelName(), v1alpha1.BalancerTarget{}.OpenAPIModelName(), v1alpha1.CheckSource{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerTarget(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BalancerTarget is a place in the list of targets.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is the name of the Endpoint that has the place. Empty: nobody has it, and others fill it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"attachment": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Attachment is the one that healthy is about. The hosts need not know it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"healthy": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Healthy are the checks that it passed. Without the one of a port, others fill its place there.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.Check{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.Check{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Check(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Check is what is checked of a target: whether it takes connections at a port.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"family": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Family is IPv4 or IPv6.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"protocol": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Protocol is TCP or UDP.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the port of the target that is checked.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"family", "protocol", "port"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_CheckSource(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "CheckSource is where the health checks in a subnet come from.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"subnet": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Subnet is the UID of the Subnet.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are reserved for it, at most one of each family.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"subnet", "addresses"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Checked(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Checked is what a host found out about a target of load balancers that runs on it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is the name of the Endpoint.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"attachment": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Attachment is the one that was checked. What is said of another one counts for nothing.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"healthy": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Healthy are the checks that it passed. The others failed.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.Check{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"endpoint", "attachment"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.Check{}.OpenAPIModelName()},
 	}
 }
 
@@ -773,11 +1213,51 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 							},
 						},
 					},
+					"refused": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Refused are the names of the BalancerStates whose connections the host refuses, as they need more flows than there may be.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"checked": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"endpoint",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Checked are the targets of load balancers on the host whose checks are done. It changes only when one of them does.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.Checked{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.LeftOut{}.OpenAPIModelName(), v1alpha1.Version{}.OpenAPIModelName(), metav1.MicroTime{}.OpenAPIModelName()},
+			v1alpha1.Checked{}.OpenAPIModelName(), v1alpha1.LeftOut{}.OpenAPIModelName(), v1alpha1.Version{}.OpenAPIModelName(), metav1.MicroTime{}.OpenAPIModelName()},
 	}
 }
 
@@ -1245,7 +1725,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.Refere
 				Properties: map[string]spec.Schema{
 					"kind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Kind is NetworkInterface, or Subnet for the gateway.",
+							Description: "Kind is NetworkInterface or LoadBalancer, or Subnet for its gateway and its health checks.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1315,11 +1795,33 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref common.Referen
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_HealthCheck(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HealthCheck says how a target is checked.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the TCP port that has to accept a connection.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"port"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface then names it. One that is deleted goes once nobody uses it.",
+				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface or a LoadBalancer then names it. One that is deleted goes once nobody uses it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1441,7 +1943,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref common.Refe
 					},
 					"ephemeral": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Ephemeral: the address goes with its user. The provider sets it on those that it makes for a NetworkInterface that names none. Set it to false to keep such an address. It cannot be set to true later.",
+							Description: "Ephemeral: the address goes with its user. The provider sets it on those that it makes for a NetworkInterface or a LoadBalancer that names none. Set it to false to keep such an address. It cannot be set to true later.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -1588,6 +2090,307 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_InterfaceUser(ref common.Refe
 				Required: []string{"kind", "name", "uid", "interface"},
 			},
 		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancer(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "LoadBalancer has an address in a VPC, and spreads the connections to it over its targets. Only the VMs of the VPC reach it. A target sees the address of the client, and its SecurityGroups have to let that in.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.LoadBalancerSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.LoadBalancerStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.LoadBalancerSpec{}.OpenAPIModelName(), ovnv1alpha1.LoadBalancerStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "LoadBalancerList is a list of LoadBalancers.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.LoadBalancer{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.LoadBalancer{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerPort(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "LoadBalancerPort is a port of a load balancer.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"protocol": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Protocol is TCP or UDP.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the one that clients connect to.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"targetPort": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TargetPort is the port of the targets. Without it, it is the same as port.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"protocol", "port"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "LoadBalancerSpec says what is spread over whom.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"vpcRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "VPCRef names the VPC whose VMs can use it. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"subnetRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SubnetRef names the Subnet of the VPC that its addresses are from. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are the names of IPAddresses of the subnet, at most one of each family, and the load balancer has only these. Without any it gets a free one of each family of the subnet, which goes with it. They cannot be changed.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"ports": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports are the ports that it takes connections at.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.LoadBalancerPort{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"targets": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Targets selects NetworkInterfaces of the VPC by their labels.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
+						},
+					},
+					"healthCheck": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HealthCheck says how a target is checked. Without it, the port itself is checked.",
+							Ref:         ref(ovnv1alpha1.HealthCheck{}.OpenAPIModelName()),
+						},
+					},
+					"sessionAffinity": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SessionAffinity is ClientIP, or empty: then each connection may get another target.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"vpcRef", "subnetRef", "ports", "targets"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.HealthCheck{}.OpenAPIModelName(), ovnv1alpha1.LoadBalancerPort{}.OpenAPIModelName(), ovnv1alpha1.LocalReference{}.OpenAPIModelName(), metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "LoadBalancerStatus is what the provider says of a LoadBalancer.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are its addresses, at most one of each family. One that is there never changes.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"targets": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Targets is how many NetworkInterfaces it has as targets.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"unhealthy": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Unhealthy are the names of the targets of which a check failed, or that no VM uses. They get no new connection at that port.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions has Ready: at each port and address a target takes connections. Its reason says why not, for example that none is healthy. New connections there are refused then.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 

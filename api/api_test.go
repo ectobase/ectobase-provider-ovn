@@ -74,7 +74,7 @@ func TestExamples(t *testing.T) {
 		}
 		kinds++
 	}
-	if kinds != 6 {
+	if kinds != 7 {
 		t.Errorf("%d objects", kinds)
 	}
 }

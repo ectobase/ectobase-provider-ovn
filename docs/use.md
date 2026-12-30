@@ -1,6 +1,6 @@
 ---
 title: "Use"
-description: "Make a VPC and a subnet, give a VM an interface, and keep an address"
+description: "Make a VPC and a subnet, give a VM an interface, keep an address, and spread connections over VMs"
 ---
 
 # Use
@@ -123,6 +123,44 @@ spec:
 ```
 
 One VM at a time can have an interface. Another one that names it waits.
+
+## One address for several VMs { #balancer }
+
+A **load balancer** has an address of a subnet, and spreads the connections to it over the interfaces with a label. It is for the VMs of its VPC.
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: LoadBalancer
+metadata:
+  name: api
+spec:
+  vpcRef: {name: shop}
+  subnetRef: {name: web}                    # where its addresses come from
+  ports: [{protocol: TCP, port: 443, targetPort: 8443}]
+  targets: {matchLabels: {app: api}}
+```
+
+```sh
+kubectl label networkinterfaces.ovn.ectobase.dev <name> app=api
+kubectl wait loadbalancers.ovn.ectobase.dev/api --for=condition=Ready --timeout=1m
+kubectl get loadbalancers.ovn.ectobase.dev/api -o jsonpath='{.status}'       # its addresses, and which targets are ill
+```
+
+- **It gets a free address of each family of the subnet.** To keep one, make an `IPAddress` as [above](#keep) and name it in
+  `addresses`. Then it has only those that you name.
+- **A target sees the address of the client**, as if there were no load balancer. Only a VM that reaches itself through it sees the load balancer's.
+- **Security groups judge the client and the target**, as without a load balancer. A target has to let in its clients at its `targetPort`, and a client with
+  `egress` has to be allowed to send there. A VM may always reach itself through it, and the health checks need no rule.
+- **Which target a connection gets depends on the addresses and ports of both sides.** With `sessionAffinity: ClientIP`, all connections of a client get the
+  same one, for as long as the healthy targets stay the same.
+- **The host of a target checks it every second**, with a TCP connection to `targetPort`, or to the port in `healthCheck: {port: 10256}`. A new target gets connections after its first good
+  check. After two failed ones it gets no new ones, and those that it has go on.
+- **For UDP without `healthCheck`, a target is ill only if it says that nothing listens there** (ICMP). One that is silent counts as healthy. So name a TCP port, if the VM has one.
+- **If no target is healthy, or none is there, new connections are refused at once**, and `Ready` says why. Those that are open go on for as long as their target answers.
+- **At most 250 targets and 16 ports.** If more interfaces have the label, the oldest 250 are targets, and `Ready` says so.
+- `ports`, `targets`, `healthCheck` and `sessionAffinity` can be changed. The network, the subnet and the addresses cannot.
+
+After a live move of a client, [some connections hang](how-it-works/limits.md#live-move).
 
 ## Delete { #delete }
 

@@ -23,6 +23,86 @@ func init() {
 // RegisterConversions adds conversion functions to the given scheme.
 // Public to allow building arbitrary schemes.
 func RegisterConversions(s *runtime.Scheme) error {
+	if err := s.AddGeneratedConversionFunc((*BalancerPort)(nil), (*dataplane.BalancerPort)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_BalancerPort_To_dataplane_BalancerPort(a.(*BalancerPort), b.(*dataplane.BalancerPort), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.BalancerPort)(nil), (*BalancerPort)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_BalancerPort_To_v1alpha1_BalancerPort(a.(*dataplane.BalancerPort), b.(*BalancerPort), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*BalancerState)(nil), (*dataplane.BalancerState)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_BalancerState_To_dataplane_BalancerState(a.(*BalancerState), b.(*dataplane.BalancerState), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.BalancerState)(nil), (*BalancerState)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_BalancerState_To_v1alpha1_BalancerState(a.(*dataplane.BalancerState), b.(*BalancerState), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*BalancerStateList)(nil), (*dataplane.BalancerStateList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_BalancerStateList_To_dataplane_BalancerStateList(a.(*BalancerStateList), b.(*dataplane.BalancerStateList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.BalancerStateList)(nil), (*BalancerStateList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_BalancerStateList_To_v1alpha1_BalancerStateList(a.(*dataplane.BalancerStateList), b.(*BalancerStateList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*BalancerStateSpec)(nil), (*dataplane.BalancerStateSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_BalancerStateSpec_To_dataplane_BalancerStateSpec(a.(*BalancerStateSpec), b.(*dataplane.BalancerStateSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.BalancerStateSpec)(nil), (*BalancerStateSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_BalancerStateSpec_To_v1alpha1_BalancerStateSpec(a.(*dataplane.BalancerStateSpec), b.(*BalancerStateSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*BalancerTarget)(nil), (*dataplane.BalancerTarget)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_BalancerTarget_To_dataplane_BalancerTarget(a.(*BalancerTarget), b.(*dataplane.BalancerTarget), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.BalancerTarget)(nil), (*BalancerTarget)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_BalancerTarget_To_v1alpha1_BalancerTarget(a.(*dataplane.BalancerTarget), b.(*BalancerTarget), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*Check)(nil), (*dataplane.Check)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_Check_To_dataplane_Check(a.(*Check), b.(*dataplane.Check), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.Check)(nil), (*Check)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_Check_To_v1alpha1_Check(a.(*dataplane.Check), b.(*Check), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*CheckSource)(nil), (*dataplane.CheckSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_CheckSource_To_dataplane_CheckSource(a.(*CheckSource), b.(*dataplane.CheckSource), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.CheckSource)(nil), (*CheckSource)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_CheckSource_To_v1alpha1_CheckSource(a.(*dataplane.CheckSource), b.(*CheckSource), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*Checked)(nil), (*dataplane.Checked)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_Checked_To_dataplane_Checked(a.(*Checked), b.(*dataplane.Checked), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.Checked)(nil), (*Checked)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_Checked_To_v1alpha1_Checked(a.(*dataplane.Checked), b.(*Checked), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*Endpoint)(nil), (*dataplane.Endpoint)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_Endpoint_To_dataplane_Endpoint(a.(*Endpoint), b.(*dataplane.Endpoint), scope)
 	}); err != nil {
@@ -244,6 +324,174 @@ func RegisterConversions(s *runtime.Scheme) error {
 		return err
 	}
 	return nil
+}
+
+func autoConvert_v1alpha1_BalancerPort_To_dataplane_BalancerPort(in *BalancerPort, out *dataplane.BalancerPort, s conversion.Scope) error {
+	*out = *(*dataplane.BalancerPort)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_BalancerPort_To_dataplane_BalancerPort is an autogenerated conversion function.
+func Convert_v1alpha1_BalancerPort_To_dataplane_BalancerPort(in *BalancerPort, out *dataplane.BalancerPort, s conversion.Scope) error {
+	return autoConvert_v1alpha1_BalancerPort_To_dataplane_BalancerPort(in, out, s)
+}
+
+func autoConvert_dataplane_BalancerPort_To_v1alpha1_BalancerPort(in *dataplane.BalancerPort, out *BalancerPort, s conversion.Scope) error {
+	*out = *(*BalancerPort)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_BalancerPort_To_v1alpha1_BalancerPort is an autogenerated conversion function.
+func Convert_dataplane_BalancerPort_To_v1alpha1_BalancerPort(in *dataplane.BalancerPort, out *BalancerPort, s conversion.Scope) error {
+	return autoConvert_dataplane_BalancerPort_To_v1alpha1_BalancerPort(in, out, s)
+}
+
+func autoConvert_v1alpha1_BalancerState_To_dataplane_BalancerState(in *BalancerState, out *dataplane.BalancerState, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_BalancerStateSpec_To_dataplane_BalancerStateSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_BalancerState_To_dataplane_BalancerState is an autogenerated conversion function.
+func Convert_v1alpha1_BalancerState_To_dataplane_BalancerState(in *BalancerState, out *dataplane.BalancerState, s conversion.Scope) error {
+	return autoConvert_v1alpha1_BalancerState_To_dataplane_BalancerState(in, out, s)
+}
+
+func autoConvert_dataplane_BalancerState_To_v1alpha1_BalancerState(in *dataplane.BalancerState, out *BalancerState, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_dataplane_BalancerStateSpec_To_v1alpha1_BalancerStateSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_dataplane_BalancerState_To_v1alpha1_BalancerState is an autogenerated conversion function.
+func Convert_dataplane_BalancerState_To_v1alpha1_BalancerState(in *dataplane.BalancerState, out *BalancerState, s conversion.Scope) error {
+	return autoConvert_dataplane_BalancerState_To_v1alpha1_BalancerState(in, out, s)
+}
+
+func autoConvert_v1alpha1_BalancerStateList_To_dataplane_BalancerStateList(in *BalancerStateList, out *dataplane.BalancerStateList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]dataplane.BalancerState)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_BalancerStateList_To_dataplane_BalancerStateList is an autogenerated conversion function.
+func Convert_v1alpha1_BalancerStateList_To_dataplane_BalancerStateList(in *BalancerStateList, out *dataplane.BalancerStateList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_BalancerStateList_To_dataplane_BalancerStateList(in, out, s)
+}
+
+func autoConvert_dataplane_BalancerStateList_To_v1alpha1_BalancerStateList(in *dataplane.BalancerStateList, out *BalancerStateList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]BalancerState)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_dataplane_BalancerStateList_To_v1alpha1_BalancerStateList is an autogenerated conversion function.
+func Convert_dataplane_BalancerStateList_To_v1alpha1_BalancerStateList(in *dataplane.BalancerStateList, out *BalancerStateList, s conversion.Scope) error {
+	return autoConvert_dataplane_BalancerStateList_To_v1alpha1_BalancerStateList(in, out, s)
+}
+
+func autoConvert_v1alpha1_BalancerStateSpec_To_dataplane_BalancerStateSpec(in *BalancerStateSpec, out *dataplane.BalancerStateSpec, s conversion.Scope) error {
+	*out = *(*dataplane.BalancerStateSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_BalancerStateSpec_To_dataplane_BalancerStateSpec is an autogenerated conversion function.
+func Convert_v1alpha1_BalancerStateSpec_To_dataplane_BalancerStateSpec(in *BalancerStateSpec, out *dataplane.BalancerStateSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_BalancerStateSpec_To_dataplane_BalancerStateSpec(in, out, s)
+}
+
+func autoConvert_dataplane_BalancerStateSpec_To_v1alpha1_BalancerStateSpec(in *dataplane.BalancerStateSpec, out *BalancerStateSpec, s conversion.Scope) error {
+	*out = *(*BalancerStateSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_BalancerStateSpec_To_v1alpha1_BalancerStateSpec is an autogenerated conversion function.
+func Convert_dataplane_BalancerStateSpec_To_v1alpha1_BalancerStateSpec(in *dataplane.BalancerStateSpec, out *BalancerStateSpec, s conversion.Scope) error {
+	return autoConvert_dataplane_BalancerStateSpec_To_v1alpha1_BalancerStateSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_BalancerTarget_To_dataplane_BalancerTarget(in *BalancerTarget, out *dataplane.BalancerTarget, s conversion.Scope) error {
+	*out = *(*dataplane.BalancerTarget)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_BalancerTarget_To_dataplane_BalancerTarget is an autogenerated conversion function.
+func Convert_v1alpha1_BalancerTarget_To_dataplane_BalancerTarget(in *BalancerTarget, out *dataplane.BalancerTarget, s conversion.Scope) error {
+	return autoConvert_v1alpha1_BalancerTarget_To_dataplane_BalancerTarget(in, out, s)
+}
+
+func autoConvert_dataplane_BalancerTarget_To_v1alpha1_BalancerTarget(in *dataplane.BalancerTarget, out *BalancerTarget, s conversion.Scope) error {
+	*out = *(*BalancerTarget)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_BalancerTarget_To_v1alpha1_BalancerTarget is an autogenerated conversion function.
+func Convert_dataplane_BalancerTarget_To_v1alpha1_BalancerTarget(in *dataplane.BalancerTarget, out *BalancerTarget, s conversion.Scope) error {
+	return autoConvert_dataplane_BalancerTarget_To_v1alpha1_BalancerTarget(in, out, s)
+}
+
+func autoConvert_v1alpha1_Check_To_dataplane_Check(in *Check, out *dataplane.Check, s conversion.Scope) error {
+	*out = *(*dataplane.Check)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_Check_To_dataplane_Check is an autogenerated conversion function.
+func Convert_v1alpha1_Check_To_dataplane_Check(in *Check, out *dataplane.Check, s conversion.Scope) error {
+	return autoConvert_v1alpha1_Check_To_dataplane_Check(in, out, s)
+}
+
+func autoConvert_dataplane_Check_To_v1alpha1_Check(in *dataplane.Check, out *Check, s conversion.Scope) error {
+	*out = *(*Check)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_Check_To_v1alpha1_Check is an autogenerated conversion function.
+func Convert_dataplane_Check_To_v1alpha1_Check(in *dataplane.Check, out *Check, s conversion.Scope) error {
+	return autoConvert_dataplane_Check_To_v1alpha1_Check(in, out, s)
+}
+
+func autoConvert_v1alpha1_CheckSource_To_dataplane_CheckSource(in *CheckSource, out *dataplane.CheckSource, s conversion.Scope) error {
+	*out = *(*dataplane.CheckSource)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_CheckSource_To_dataplane_CheckSource is an autogenerated conversion function.
+func Convert_v1alpha1_CheckSource_To_dataplane_CheckSource(in *CheckSource, out *dataplane.CheckSource, s conversion.Scope) error {
+	return autoConvert_v1alpha1_CheckSource_To_dataplane_CheckSource(in, out, s)
+}
+
+func autoConvert_dataplane_CheckSource_To_v1alpha1_CheckSource(in *dataplane.CheckSource, out *CheckSource, s conversion.Scope) error {
+	*out = *(*CheckSource)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_CheckSource_To_v1alpha1_CheckSource is an autogenerated conversion function.
+func Convert_dataplane_CheckSource_To_v1alpha1_CheckSource(in *dataplane.CheckSource, out *CheckSource, s conversion.Scope) error {
+	return autoConvert_dataplane_CheckSource_To_v1alpha1_CheckSource(in, out, s)
+}
+
+func autoConvert_v1alpha1_Checked_To_dataplane_Checked(in *Checked, out *dataplane.Checked, s conversion.Scope) error {
+	*out = *(*dataplane.Checked)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_Checked_To_dataplane_Checked is an autogenerated conversion function.
+func Convert_v1alpha1_Checked_To_dataplane_Checked(in *Checked, out *dataplane.Checked, s conversion.Scope) error {
+	return autoConvert_v1alpha1_Checked_To_dataplane_Checked(in, out, s)
+}
+
+func autoConvert_dataplane_Checked_To_v1alpha1_Checked(in *dataplane.Checked, out *Checked, s conversion.Scope) error {
+	*out = *(*Checked)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_Checked_To_v1alpha1_Checked is an autogenerated conversion function.
+func Convert_dataplane_Checked_To_v1alpha1_Checked(in *dataplane.Checked, out *Checked, s conversion.Scope) error {
+	return autoConvert_dataplane_Checked_To_v1alpha1_Checked(in, out, s)
 }
 
 func autoConvert_v1alpha1_Endpoint_To_dataplane_Endpoint(in *Endpoint, out *dataplane.Endpoint, s conversion.Scope) error {

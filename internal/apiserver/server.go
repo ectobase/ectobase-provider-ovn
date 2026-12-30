@@ -95,9 +95,11 @@ func Main() int {
 		With(apiserver.Resource(&ovn.IPAddress{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&ovn.NetworkInterface{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&ovn.SecurityGroup{}, ovnv1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&ovn.LoadBalancer{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.VPCState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.Endpoint{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.GroupState{}, dataplanev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&dataplane.BalancerState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.TunnelHost{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.HostState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&record.InterfaceRecord{}, recordv1alpha1.SchemeGroupVersion)).

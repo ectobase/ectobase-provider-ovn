@@ -5,6 +5,7 @@ package ovn
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -80,4 +81,16 @@ func (o *NetworkInterface) ConvertToTable(context.Context, runtime.Object) (*met
 // ConvertToTable is what kubectl get shows.
 func (o *SecurityGroup) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
 	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"VPC", "The VPC that it is of.", o.Spec.VPCRef.Name})
+}
+
+// ConvertToTable is what kubectl get shows.
+func (o *LoadBalancer) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
+	ports := make([]string, 0, len(o.Spec.Ports))
+	for _, p := range o.Spec.Ports {
+		ports = append(ports, fmt.Sprintf("%d/%s", p.Port, p.Protocol))
+	}
+	n := int(o.Status.Targets)
+	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"Addresses", "Its addresses.", strings.Join(o.Status.Addresses, ",")},
+		column{"Ports", "The ports that it takes connections at.", strings.Join(ports, ",")},
+		column{"Healthy", "How many of its targets passed every check.", fmt.Sprintf("%d/%d", n-len(o.Status.Unhealthy), n)})
 }

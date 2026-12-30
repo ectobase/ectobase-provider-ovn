@@ -12,8 +12,8 @@ hide:
 
 # VPCs with OVN
 
-A network provider that gives the VMs of [ectobase](https://ectobase.dev) VPCs and subnets with routing. Security groups, load
-balancers, and a way in and out come next.
+A network provider that gives the VMs of [ectobase](https://ectobase.dev) VPCs and subnets with routing, security groups and load
+balancers. A way in and out comes next.
 
 [Install :material-arrow-right:](install.md){ .md-button .md-button--primary }
 [Status and order](status.md){ .md-button }
@@ -41,13 +41,14 @@ balancers, and a way in and out come next.
 | **VPCs and subnets** | routing between the subnets of a VPC, and addresses that may overlap with those of another VPC |
 | **IPv4 and IPv6** | in each subnet, and one address management for everything that has an address |
 | **Security groups** | rules in both directions, by address or by group |
+| **Load balancers** | inside a VPC, with health checks |
 | **Moves** | a VM keeps its addresses when it moves, also to another cell and while it runs |
 
 Until the first release:
 
 | You will get | With |
 |---|---|
-| **Load balancers** | inside a VPC, or on a public address, with health checks |
+| **Load balancers for the outside** | on a public address |
 | **In and out** | a shared way out (NAT), and public addresses |
 
 After the first release:

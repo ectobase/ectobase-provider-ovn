@@ -217,7 +217,7 @@ func (n *network) interfaceOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 			return err
 		}
 	}
-	addresses, err := n.addressesOf(ctx, i, s)
+	addresses, err := n.addressesOf(ctx, interfaceAt(i), s)
 	if err != nil {
 		return err
 	}
@@ -241,12 +241,30 @@ func (n *network) interfaceOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 	return nil
 }
 
-// addressesOf are the IPAddresses of an interface, one of each family of its Subnet: those that it
+// addressee is who gets addresses of a Subnet: a NetworkInterface or a LoadBalancer.
+type addressee struct {
+	client.Object
+	kind   string
+	subnet string
+	// names are the IPAddresses that it names. onlyNamed: it has no others.
+	names     []string
+	onlyNamed bool
+	// prefix is what the names of those begin with that are made for it.
+	prefix string
+	// had are the addresses that it has by its status.
+	had []string
+}
+
+func interfaceAt(i *ovnv1alpha1.NetworkInterface) addressee {
+	return addressee{Object: i, kind: kindInterface, subnet: i.Spec.SubnetRef.Name, names: i.Spec.Addresses, prefix: i.Name, had: i.Status.Addresses}
+}
+
+// addressesOf are the IPAddresses of an addressee, one of each family of its Subnet: those that it
 // names, and for the rest those that are made for it. They are its own once they are returned.
-func (n *network) addressesOf(ctx context.Context, i *ovnv1alpha1.NetworkInterface, s *ovnv1alpha1.Subnet) ([]*ovnv1alpha1.IPAddress, error) {
+func (n *network) addressesOf(ctx context.Context, i addressee, s *ovnv1alpha1.Subnet) ([]*ovnv1alpha1.IPAddress, error) {
 	of := map[ovnv1alpha1.IPFamily]*ovnv1alpha1.IPAddress{}
-	for _, name := range i.Spec.Addresses {
-		a, there, err := get(ctx, n.c, i.Namespace, name, &ovnv1alpha1.IPAddress{})
+	for _, name := range i.names {
+		a, there, err := get(ctx, n.c, i.GetNamespace(), name, &ovnv1alpha1.IPAddress{})
 		switch {
 		case err != nil:
 			return nil, err
@@ -265,7 +283,7 @@ func (n *network) addressesOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 		if _, ok := has[f]; !ok {
 			continue // an address of a family that the Subnet has not is not ready, and is found below
 		}
-		if of[f] == nil {
+		if of[f] == nil && !i.onlyNamed {
 			a, err := n.made(ctx, i, f)
 			if err != nil {
 				return nil, err
@@ -279,8 +297,16 @@ func (n *network) addressesOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 			continue
 		}
 		u := a.Status.UsedBy
-		if u != nil && u.UID != i.UID {
+		if u != nil && u.UID != i.GetUID() {
 			return nil, because(reasonTaken, "the %s %s has the IPAddress %s", u.Kind, u.Name, a.Name)
+		}
+		if i.kind == kindBalancer {
+			// After a restore a VM may have it, and its interface does not say so yet.
+			if vm, err := n.addressOfVM(a); err != nil {
+				return nil, err
+			} else if vm != "" {
+				return nil, because(reasonTaken, "%s has the IPAddress %s", vm, a.Name)
+			}
 		}
 		if why, ok := isReady(a.Status.Conditions, u != nil); !ok {
 			return nil, because(reasonNotReady, "the IPAddress %s: %s", a.Name, why)
@@ -289,7 +315,7 @@ func (n *network) addressesOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 	}
 	for _, a := range all {
 		if a.Status.UsedBy == nil {
-			a.Status.UsedBy = &ovnv1alpha1.AddressUser{Kind: kindInterface, Name: i.Name, UID: i.UID}
+			a.Status.UsedBy = &ovnv1alpha1.AddressUser{Kind: i.kind, Name: i.GetName(), UID: i.GetUID()}
 			if err := n.c.Status().Update(ctx, a); err != nil { // on the version that was read
 				return nil, err
 			}
@@ -298,9 +324,9 @@ func (n *network) addressesOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 	return all, nil
 }
 
-// made is the ephemeral IPAddress of an interface that names none of a family.
-func (n *network) made(ctx context.Context, i *ovnv1alpha1.NetworkInterface, f ovnv1alpha1.IPFamily) (*ovnv1alpha1.IPAddress, error) {
-	a, there, err := get(ctx, n.c, i.Namespace, i.Name+suffix(f), &ovnv1alpha1.IPAddress{})
+// made is the ephemeral IPAddress of an addressee that names none of a family.
+func (n *network) made(ctx context.Context, i addressee, f ovnv1alpha1.IPFamily) (*ovnv1alpha1.IPAddress, error) {
+	a, there, err := get(ctx, n.c, i.GetNamespace(), i.prefix+suffix(f), &ovnv1alpha1.IPAddress{})
 	if err != nil {
 		return nil, err
 	}
@@ -308,21 +334,21 @@ func (n *network) made(ctx context.Context, i *ovnv1alpha1.NetworkInterface, f o
 		if gone(i) {
 			return nil, because(reasonDeleting, "it is being deleted")
 		}
-		a = &ovnv1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: i.Namespace, Name: i.Name + suffix(f)},
-			Spec: ovnv1alpha1.IPAddressSpec{SubnetRef: i.Spec.SubnetRef, Family: f, Ephemeral: true}}
+		a = &ovnv1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: i.GetNamespace(), Name: i.prefix + suffix(f)},
+			Spec: ovnv1alpha1.IPAddressSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: i.subnet}, Family: f, Ephemeral: true}}
 		// It had one: a restore lost that. It keeps its address, whose claim may be there still.
-		if j := slices.IndexFunc(i.Status.Addresses, func(s string) bool {
+		if j := slices.IndexFunc(i.had, func(s string) bool {
 			ip, err := netip.ParseAddr(s)
 			return err == nil && ip.Is4() == (f == ovnv1alpha1.IPv4)
 		}); j >= 0 {
-			a.Spec.Address, a.Spec.Ephemeral = i.Status.Addresses[j], false // as in makeAgain
+			a.Spec.Address, a.Spec.Ephemeral = i.had[j], false // as in makeAgain
 			a.Annotations = map[string]string{ovnv1alpha1.AnnotationMadeAgain: time.Now().UTC().Format(time.RFC3339)}
 		}
 		if err := n.c.Create(ctx, a); err != nil && !apierrors.IsAlreadyExists(err) {
 			return nil, err
 		}
 	}
-	if u := a.Status.UsedBy; a.Spec.SubnetRef != i.Spec.SubnetRef || a.Spec.Family != f || u == nil && !a.Spec.Ephemeral && !slices.Contains(i.Status.Addresses, a.Spec.Address) {
+	if u := a.Status.UsedBy; a.Spec.SubnetRef.Name != i.subnet || a.Spec.Family != f || u == nil && !a.Spec.Ephemeral && !slices.Contains(i.had, a.Spec.Address) {
 		return nil, because(reasonTaken, "the IPAddress %s is somebody else's: delete it, or name the one that you want in spec.addresses", a.Name)
 	}
 	return a, nil

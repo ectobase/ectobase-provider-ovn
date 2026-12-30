@@ -5,14 +5,14 @@ description: "What there is today, what was tried, and what is built in which or
 
 # Status and order
 
-**There is no release.** You can [build and install](install.md) steps 2 and 3 below: VPCs, subnets and addresses, with moves and the cut-off, and security groups.
+**There is no release.** You can [build and install](install.md) steps 2 and 3 below: VPCs, subnets and addresses, with moves and the cut-off, security groups, and load balancers inside a VPC.
 
 | Tested | How |
 |---|---|
-| packets, moves, security groups, the cut-off and restarts, with real OVN and Open vSwitch | hosts as network namespaces in one VM |
+| packets, moves, security groups, load balancers, the cut-off and restarts, with real OVN and Open vSwitch | hosts as network namespaces in one VM |
 | core's scenarios, a restore, and programs that are killed all the time | [core's simulator](contribute.md#sim), with a fake in place of OVN |
 | the installation from the chart | [a Kubernetes with one node](contribute.md#chart) |
-| VMs of customers, with moves, security groups, restarts and three ways to lose a host | [two hosts with kernels of their own](contribute.md#hosts), but no live move |
+| VMs of customers, with moves, security groups, a load balancer, restarts and three ways to lose a host | [two hosts with kernels of their own](contribute.md#hosts), but no live move |
 | live moves within a cell and between two cells | ectobase's end-to-end tests, with Cloud Hypervisor and Ceph, on one machine |
 
 ## What was tried { #tried }
@@ -37,7 +37,7 @@ Not tried: network cards that offload, an update from one version of OVN to anot
    [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes. **Built. The first
    end-to-end tests pass, those of the live move among them.**
 3. Security groups, with a limit for the connections of a VM. **Built.** Not tried: network cards that track connections themselves.
-4. Load balancers, NAT and public addresses. **This is the first release.**
+4. Load balancers inside a VPC. **Built.** Then NAT, public addresses, and load balancers for the outside. **This is the first release.**
 5. Private service connect.
 6. Peering.
 7. Multicast, and offloading to network cards.

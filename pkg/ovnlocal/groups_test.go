@@ -32,7 +32,7 @@ func member(host string, n int32, groups ...string) v1alpha1.EndpointSpec {
 
 // said is what the groups of a VPC come to on h1, to be read.
 func said(v VPC, most int) (rules, sets []string, left []v1alpha1.LeftOut) {
-	rows, left := groupsOf("h1", "v", v, most)
+	rows, left, _ := groupsOf("h1", "v", v, most)
 	names := []string{groupName("open", "v", ""), "OPEN", groupName("limited", "v", ""), "LIMITED"}
 	for g := range v.Groups {
 		names = append(names, groupName("g", "v", g), g, groupName("a4", "v", g), g+"4", groupName("a6", "v", g), g+"6")
@@ -170,7 +170,7 @@ func TestClosed(t *testing.T) {
 	for _, want := range []acl{
 		{Direction: "to-lport", Priority: 1000, Match: "1", Action: "drop"},
 		{Direction: "to-lport", Priority: 1100, Match: `arp || outport == "switch-web"`, Action: "allow"},
-		{Direction: "from-lport", Priority: 1000, Match: "ip", Action: "allow-related"},
+		{Direction: "from-lport", Priority: 1000, Match: "ip", Action: "allow-related", Options: afterBalancer},
 	} {
 		if rows.switches["web"].acls[want.key()] == nil {
 			t.Errorf("there is no rule %s", want.key())

@@ -40,6 +40,8 @@ apiVersion: ovn.ectobase.dev/v1alpha1
 kind: NetworkInterface
 metadata:
   name: web-1
+  labels:
+    app: web
 spec:
   subnetRef:
     name: web
@@ -64,3 +66,21 @@ spec:
     - from:
         group:
           name: web
+---
+# One address for all interfaces with a label: it spreads the connections over their VMs. Only the VMs of
+# the VPC reach it.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: LoadBalancer
+metadata:
+  name: web
+spec:
+  vpcRef:
+    name: shop
+  subnetRef:
+    name: web
+  ports:
+    - protocol: TCP
+      port: 443
+  targets:
+    matchLabels:
+      app: web

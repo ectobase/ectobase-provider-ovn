@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ovn-kubernetes/libovsdb/client"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
@@ -36,6 +37,7 @@ type vpcRows struct {
 	switches    map[string]*switchRows
 	dhcp        map[string]*dhcpOptions // by dhcpKey
 	groups      groupRows
+	balancers   balancerRows
 }
 
 type switchRows struct {
@@ -67,6 +69,11 @@ func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRow
 			return nil, fmt.Errorf("subnet %s: %w", s.UID, err)
 		}
 	}
+	for _, s := range v.Subnets {
+		if own := proxied(v, s.UID); own != "" {
+			r.switches[string(s.UID)].ports[switchPortName(s.UID)].Options[proxyOption] = own
+		}
+	}
 	for name, e := range v.Endpoints {
 		i := slices.IndexFunc(v.Subnets, func(s subnet) bool { return s.UID == e.Subnet })
 		if i < 0 || e.Place == nil {
@@ -88,6 +95,9 @@ func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRow
 	}
 	return r, nil
 }
+
+// proxyOption is that of a router's port with the addresses that it answers for, beside its own.
+const proxyOption = "arp_proxy"
 
 // connectionLimit is the option of a port with the most connections that Open vSwitch takes for it.
 const connectionLimit = "ct-zone-limit"
@@ -138,9 +148,11 @@ func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, s subnet) error {
 	for _, a := range []*acl{
 		{Direction: "to-lport", Priority: inDrop, Action: "drop", Match: "1"},
 		{Direction: "to-lport", Priority: inAlways, Action: "allow", Match: fmt.Sprintf("arp || outport == %q", sp.Name)},
-		{Direction: "from-lport", Priority: outAll, Action: "allow-related", Match: "ip"},
-		{Direction: "from-lport", Priority: outAlways, Action: "allow", Match: fmt.Sprintf("inport == %q || (udp.src == 68 && udp.dst == 67) || (udp.src == 546 && udp.dst == 547)", sp.Name)},
-		{Direction: "from-lport", Priority: noMcast, Action: "drop", Match: "eth.mcast && ip"},
+		{Direction: "from-lport", Priority: outAll, Action: "allow-related", Match: "ip", Options: afterBalancer},
+		{Direction: "from-lport", Priority: outAlways, Action: "allow", Match: fmt.Sprintf("inport == %q || (udp.src == 68 && udp.dst == 67) || (udp.src == 546 && udp.dst == 547)", sp.Name), Options: afterBalancer},
+		// The answer to a health check. OVN has a rule of its own for it, but only among those before the load balancers.
+		{Direction: "from-lport", Priority: outAlways, Action: "allow", Match: "eth.dst == $svc_monitor_mac", Options: afterBalancer},
+		{Direction: "from-lport", Priority: noMcast, Action: "drop", Match: "eth.mcast && ip", Options: afterBalancer},
 	} {
 		r.switches[string(s.UID)].acls[a.key()] = a
 	}
@@ -185,10 +197,12 @@ func endpointPort(host, name string, e v1alpha1.EndpointSpec, s subnet) *logical
 
 func (r *logicalRouter) columns() []any     { return []any{&r.Copp, &r.Options, &r.ExternalIDs} }
 func (r *logicalRouterPort) columns() []any { return []any{&r.MAC, &r.Networks, &r.Ipv6RaConfigs} }
-func (r *logicalSwitch) columns() []any     { return []any{&r.OtherConfig, &r.ExternalIDs} }
+func (r *logicalSwitch) columns() []any     { return []any{&r.Copp, &r.OtherConfig, &r.ExternalIDs} }
 func (r *dhcpOptions) columns() []any       { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
-func (r *acl) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Action, &r.Label} }
-func (r *qos) columns() []any               { return []any{&r.Direction, &r.Priority, &r.Match, &r.Bandwidth} }
+func (r *acl) columns() []any {
+	return []any{&r.Direction, &r.Priority, &r.Match, &r.Action, &r.Label, &r.Options}
+}
+func (r *qos) columns() []any { return []any{&r.Direction, &r.Priority, &r.Match, &r.Bandwidth} }
 func (r *logicalSwitchPort) columns() []any {
 	return []any{&r.Type, &r.Addresses, &r.PortSecurity, &r.Options, &r.Dhcpv4Options, &r.Dhcpv6Options}
 }
@@ -199,10 +213,12 @@ func (r *logicalRouter) key() string {
 func (r *logicalRouterPort) key() string {
 	return fmt.Sprintf("%q %q %q", r.MAC, slices.Sorted(slices.Values(r.Networks)), r.Ipv6RaConfigs)
 }
-func (r *logicalSwitch) key() string { return fmt.Sprintf("%q %q", r.OtherConfig, r.ExternalIDs) }
-func (r *dhcpOptions) key() string   { return fmt.Sprintf("%q %q %q", r.CIDR, r.Options, r.ExternalIDs) }
+func (r *logicalSwitch) key() string {
+	return fmt.Sprintf("%q %q %q", text(r.Copp), r.OtherConfig, r.ExternalIDs)
+}
+func (r *dhcpOptions) key() string { return fmt.Sprintf("%q %q %q", r.CIDR, r.Options, r.ExternalIDs) }
 func (r *acl) key() string {
-	return fmt.Sprintf("%s %d %q %s %d", r.Direction, r.Priority, r.Match, r.Action, r.Label)
+	return fmt.Sprintf("%s %d %q %s %d %q", r.Direction, r.Priority, r.Match, r.Action, r.Label, r.Options)
 }
 func (r *qos) key() string {
 	return fmt.Sprintf("%s %d %q %v", r.Direction, r.Priority, r.Match, r.Bandwidth)
@@ -218,69 +234,124 @@ func text(s *string) string {
 	return *s
 }
 
+// What a guest makes ovn-controller do itself has a limit, as it has one thread for all of that, and all VMs of the
+// host need it, for DHCP and others.
+//
 // A router of OVN learns each address that a neighbour advertisement names, though it needs none of them,
 // as it knows all addresses of the subnets. A guest may name any link-local address, and OVN sets no
 // limit: one VM could fill the databases and the flows of the whole host. OVN has no switch for it. So a router
 // takes one a second, and forgets them after a minute.
+//
+// ovn-controller also writes the answer to each connection that a load balancer refuses, and reads the answers to
+// health checks, for which a guest can send anything. Beyond the limit a client hears nothing, and tries again.
 const (
-	learningLimit = "ectobase-learning"
-	learnedFor    = "60"
+	routerLimit = "ectobase-learning"
+	switchLimit = "ectobase-answers"
+	learnedFor  = "60"
 )
 
-// learning returns the UUID of the limit that the routers refer to. Empty: it is not there, or not as it
-// has to be.
-func (l *Local) learning(ctx context.Context) (string, error) {
+// messageLimit is how many messages of a kind each router or switch gives to ovn-controller, a second.
+type messageLimit struct {
+	meter string
+	rate  int
+}
+
+// Those of the switches must not have nd-na: with that, OVN also limits the answers to the VMs' own questions for neighbours.
+var messageLimits = map[string]map[string]messageLimit{
+	routerLimit: {"nd-na": {routerLimit, 1}},
+	switchLimit: {"reject": {"ectobase-reject", 1000}, "svc-monitor": {"ectobase-svc-monitor", 5000}},
+}
+
+// limited returns the UUIDs of the limits that the routers and switches refer to, by name. nil: not all are there and as
+// they have to be.
+func (l *Local) limited(ctx context.Context) (map[string]string, error) {
 	limits, err1 := list[copp](ctx, l.nb)
 	meters, err2 := list[meter](ctx, l.nb)
 	bands, err3 := byUUID(ctx, l.nb, func(b meterBand) string { return b.UUID })
 	if err := errors.Join(err1, err2, err3); err != nil {
-		return "", err
+		return nil, err
 	}
-	right := slices.ContainsFunc(meters, func(m meter) bool {
-		return m.Name == learningLimit && m.Unit == "pktps" && m.Fair != nil && *m.Fair && len(m.Bands) == 1 && bands[m.Bands[0]].Rate == 1
-	})
-	for _, c := range limits {
-		if right && c.Name == learningLimit && c.Meters["nd-na"] == learningLimit {
-			return c.UUID, nil
+	out := map[string]string{}
+	for name, kinds := range messageLimits {
+		want := map[string]string{}
+		for kind, m := range kinds {
+			want[kind] = m.meter
+			if !slices.ContainsFunc(meters, func(have meter) bool {
+				return have.Name == m.meter && have.Unit == "pktps" && have.Fair != nil && *have.Fair && len(have.Bands) == 1 && bands[have.Bands[0]].Rate == m.rate
+			}) {
+				return nil, nil
+			}
 		}
+		i := slices.IndexFunc(limits, func(c copp) bool { return c.Name == name && maps.Equal(c.Meters, want) })
+		if i < 0 {
+			return nil, nil
+		}
+		out[name] = limits[i].UUID
 	}
-	return "", nil
+	return out, nil
 }
 
-// limitLearning returns the same, and makes it if it has to.
-func (l *Local) limitLearning(ctx context.Context) (string, error) {
-	if limit, err := l.learning(ctx); err != nil || limit != "" {
+// limitMessages returns the same, and makes them if it has to.
+func (l *Local) limitMessages(ctx context.Context) (map[string]string, error) {
+	if limit, err := l.limited(ctx); err != nil || limit != nil {
 		return limit, err
 	}
 	t := changes{c: l.nb}
-	named := []ovsdb.Condition{ovsdb.NewCondition("name", ovsdb.ConditionEqual, learningLimit)}
-	for _, table := range []string{"Copp", "Meter"} {
-		t.ops = append(t.ops, ovsdb.Operation{Op: ovsdb.OperationDelete, Table: table, Where: named})
+	remove := func(table, name string) {
+		t.ops = append(t.ops, ovsdb.Operation{Op: ovsdb.OperationDelete, Table: table, Where: []ovsdb.Condition{ovsdb.NewCondition("name", ovsdb.ConditionEqual, name)}})
 	}
-	each := true // router, and not all of them together
-	band := &meterBand{UUID: t.name(), Action: "drop", Rate: 1}
-	t.create(band)
-	t.create(&meter{UUID: t.name(), Name: learningLimit, Unit: "pktps", Fair: &each, Bands: []string{band.UUID}})
-	t.create(&copp{UUID: t.name(), Name: learningLimit, Meters: map[string]string{"nd-na": learningLimit}})
+	each := true // router or switch, and not all of them together
+	at := map[string]int{}
+	for _, name := range slices.Sorted(maps.Keys(messageLimits)) {
+		remove("Copp", name)
+		row := &copp{UUID: t.name(), Name: name, Meters: map[string]string{}}
+		for _, kind := range slices.Sorted(maps.Keys(messageLimits[name])) {
+			m := messageLimits[name][kind]
+			remove("Meter", m.meter)
+			band := &meterBand{UUID: t.name(), Action: "drop", Rate: m.rate}
+			t.create(band)
+			t.create(&meter{UUID: t.name(), Name: m.meter, Unit: "pktps", Fair: &each, Bands: []string{band.UUID}})
+			row.Meters[kind] = m.meter
+		}
+		at[name] = len(t.ops)
+		t.create(row)
+	}
 	if t.err != nil {
-		return "", t.err
+		return nil, t.err
 	}
 	results, err := transact(ctx, l.nb, t.ops)
 	if err != nil {
-		return "", fmt.Errorf("the limit for what routers learn: %w", err)
+		return nil, fmt.Errorf("the limits for what ovn-controller gets: %w", err)
 	}
-	return results[len(results)-1].UUID.GoUUID, nil
+	out := map[string]string{}
+	for name, i := range at {
+		out[name] = results[i].UUID.GoUUID
+	}
+	return out, nil
 }
 
 // applyVPCs brings the northbound database to want, with one transaction for each VPC that differs. Those
 // that cannot be written are in broken, and are cut.
-func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, broken map[types.UID]error, left *[]v1alpha1.LeftOut) error {
-	limit, err := l.limitLearning(ctx)
+func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, broken map[types.UID]error, mistakes *Mistakes) error {
+	limit, err := l.limitMessages(ctx)
 	if err != nil {
 		return err
 	}
-	all, tooMuch, err := l.vpcChanges(ctx, want, limits, moved, limit, broken)
-	*left = tooMuch
+	again, err := l.applyVPCsOnce(ctx, want, limits, moved, limit, broken, mistakes)
+	if err != nil || len(again) == 0 {
+		return err
+	}
+	if err := l.forgotten(ctx, again); err != nil {
+		return err
+	}
+	_, err = l.applyVPCsOnce(ctx, want, limits, moved, limit, broken, mistakes)
+	return err
+}
+
+// applyVPCsOnce returns the VMs whose health checks it ended, to begin anew.
+func (l *Local) applyVPCsOnce(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, limit map[string]string, broken map[types.UID]error, mistakes *Mistakes) ([]string, error) {
+	var again []string
+	all, err := l.vpcChanges(ctx, want, limits, moved, limit, broken, mistakes)
 	errs := []error{err}
 	// Those that have to wait for ovn-controller come last.
 	slices.SortStableFunc(all, func(a, b vpcChange) int { return cmp.Compare(len(a.left), len(b.left)) })
@@ -292,7 +363,7 @@ func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits ma
 		if v, wanted := want[c.vpc]; wanted && broken[c.vpc] == nil && errors.As(err, new(refused)) {
 			broken[c.vpc] = err
 			t := changes{c: l.nb}
-			t.cut(l.Host, c.have, v, c.groups)
+			t.cut(l.Host, c.have, v, c.groups, c.balancers)
 			if err = t.err; err == nil {
 				_, err = transact(ctx, l.nb, t.ops)
 			}
@@ -300,8 +371,9 @@ func (l *Local) applyVPCs(ctx context.Context, want map[types.UID]VPC, limits ma
 		if err != nil {
 			errs = append(errs, fmt.Errorf("VPC %s: %w", c.vpc, err))
 		}
+		again = append(again, c.again...)
 	}
-	return errors.Join(errs...)
+	return again, errors.Join(errs...)
 }
 
 // released waits until ovn-controller let go of ports that were here, before they get a place on another
@@ -333,46 +405,53 @@ func (l *Local) released(ctx context.Context, ports []string) error {
 }
 
 type vpcChange struct {
-	vpc    types.UID
-	have   *vpcRows
-	ops    []ovsdb.Operation
-	left   []string // the ports that were here, and are on another host now
-	groups groupRows
+	vpc       types.UID
+	have      *vpcRows
+	ops       []ovsdb.Operation
+	left      []string // the ports that were here, and are on another host now
+	groups    groupRows
+	balancers balancerRows
+	again     []string // the VMs whose health checks end, to begin anew
 }
 
 // vpcChanges returns what is to do for each VPC that differs. Those that go come first, as another may
 // have got their number. A VPC that is in broken, or gets there as there are no rows for it, is only cut.
-func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, limit string, broken map[types.UID]error) ([]vpcChange, []v1alpha1.LeftOut, error) {
+func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits map[string]Limit, moved map[string]Help, limit map[string]string, broken map[types.UID]error, mistakes *Mistakes) ([]vpcChange, error) {
 	have, err := l.readVPCs(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var left []v1alpha1.LeftOut
+	mistakes.LeftOut, mistakes.Refused = nil, nil
 	var out []vpcChange
 	var errs []error
-	done := func(uid types.UID, t changes, groups groupRows) {
+	done := func(uid types.UID, t changes, groups groupRows, balancers balancerRows) {
 		if t.err != nil {
 			errs = append(errs, fmt.Errorf("VPC %s: %w", uid, t.err))
 		} else if len(t.ops) > 0 {
-			out = append(out, vpcChange{uid, have[uid], t.ops, t.left, groups})
+			out = append(out, vpcChange{uid, have[uid], t.ops, t.left, groups, balancers, t.again})
 		}
 	}
 	for _, uid := range slices.Sorted(maps.Keys(have)) {
 		if _, wanted := want[uid]; !wanted {
 			t := changes{c: l.nb}
 			t.vpc(have[uid], &vpcRows{})
-			done(uid, t, groupRows{})
+			done(uid, t, groupRows{}, balancerRows{})
 		}
 	}
 	for _, uid := range slices.Sorted(maps.Keys(want)) {
 		have[uid] = cmp.Or(have[uid], &vpcRows{})
 		rows, err := rowsOf(l.Host, uid, want[uid], limits)
-		groups, tooMuch := groupsOf(l.Host, uid, want[uid], l.GroupFlows)
-		left = append(left, tooMuch...)
+		groups, left, refused := groupsOf(l.Host, uid, want[uid], l.GroupFlows)
+		mistakes.LeftOut, mistakes.Refused = append(mistakes.LeftOut, left...), append(mistakes.Refused, refused...)
+		balancers := balancersOf(l.Host, uid, want[uid], refused, have[uid].balancers)
 		groups.help(l.Host, uid, want[uid], moved, have[uid])
 		t := changes{c: l.nb}
 		if err == nil && broken[uid] == nil {
-			rows.router.Copp, rows.groups = &limit, groups
+			forRouter, forSwitches := limit[routerLimit], limit[switchLimit]
+			rows.router.Copp, rows.groups, rows.balancers = &forRouter, groups, balancers
+			for _, s := range rows.switches {
+				s.row.Copp = &forSwitches
+			}
 			t.vpc(have[uid], rows)
 			err = t.err
 		}
@@ -381,11 +460,11 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits m
 		}
 		if broken[uid] != nil {
 			t = changes{c: l.nb}
-			t.cut(l.Host, have[uid], want[uid], groups)
+			t.cut(l.Host, have[uid], want[uid], groups, balancers)
 		}
-		done(uid, t, groups)
+		done(uid, t, groups, balancers)
 	}
-	return out, left, errors.Join(errs...)
+	return out, errors.Join(errs...)
 }
 
 // cut takes away what the provider no longer says of a VPC that cannot be written: each port that is not
@@ -393,13 +472,14 @@ func (l *Local) vpcChanges(ctx context.Context, want map[types.UID]VPC, limits m
 // its VMs go on. An address or a number that got another owner has no rights from before here. So the
 // host may say that it applied all, though this VPC lacks what is new. The groups are written, for the ports
 // that stay: a right that was taken away ends here too. Without such a port there are none, or a VPC that was
-// just taken away as a whole would get them again.
-func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
+// just taken away as a whole would get them again. The same goes for the load balancers, whose addresses and
+// targets may be another one's now.
+func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows, balancers balancerRows) {
 	if r := have.router; r != nil && r.Options["requested-tnl-key"] != strconv.Itoa(int(v.Number)) {
 		t.vpc(have, &vpcRows{})
 		return
 	}
-	stay := map[string]string{}
+	stay, switches := map[string]string{}, map[*logicalSwitch][]string{}
 	for _, id := range slices.Sorted(maps.Keys(have.switches)) {
 		s := have.switches[id]
 		i := slices.IndexFunc(v.Subnets, func(n subnet) bool {
@@ -409,11 +489,18 @@ func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
 			t.remove(s.row)
 			continue
 		}
+		switches[s.row] = s.row.LoadBalancerGroup
 		var gone []string
 		for _, name := range slices.Sorted(maps.Keys(s.ports)) {
 			was := *s.ports[name]
 			was.Options = maps.Clone(was.Options)
 			if was.Type == "router" {
+				if own := proxied(v, v.Subnets[i].UID); own != was.Options[proxyOption] {
+					if was.Options[proxyOption] = own; own == "" {
+						delete(was.Options, proxyOption)
+					}
+					t.update(&was, &was.Options)
+				}
 				continue
 			}
 			if e, there := v.Endpoints[name]; there && string(e.Subnet) == id && e.Place != nil {
@@ -432,8 +519,9 @@ func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows) {
 		t.refer(s.row, &s.row.Ports, ovsdb.MutateOperationDelete, gone)
 	}
 	if len(stay) == 0 {
-		groups = groupRows{}
+		groups, balancers = groupRows{}, balancerRows{}
 	}
+	t.balancers(have.balancers, balancers, switches)
 	t.groups(have.groups, groups, stay)
 }
 
@@ -472,7 +560,7 @@ func (t *changes) vpc(have, want *vpcRows) {
 			t.remove(have.switches[name].row)
 		}
 	}
-	ports := map[string]string{}
+	ports, balanced := map[string]string{}, map[*logicalSwitch][]string{}
 	for _, name := range slices.Sorted(maps.Keys(want.switches)) {
 		s, old := want.switches[name], have.switches[name]
 		if old == nil {
@@ -481,6 +569,10 @@ func (t *changes) vpc(have, want *vpcRows) {
 			t.create(s.row)
 		} else if s.row.UUID = old.row.UUID; s.row.key() != old.row.key() {
 			t.update(s.row, s.row.columns()...)
+		}
+		balanced[s.row] = nil
+		if old.row != nil {
+			balanced[s.row] = old.row.LoadBalancerGroup
 		}
 		for name, p := range s.ports {
 			if was := old.ports[name]; was != nil && was.Type == "" && p.Type == "remote" {
@@ -504,6 +596,7 @@ func (t *changes) vpc(have, want *vpcRows) {
 	}
 
 	t.groups(have.groups, want.groups, ports)
+	t.balancers(have.balancers, want.balancers, balanced)
 
 	for _, k := range slices.Sorted(maps.Keys(have.dhcp)) {
 		if want.dhcp[k] == nil {
@@ -559,7 +652,9 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 	dhcp, err7 := list[dhcpOptions](ctx, l.nb)
 	groups, err8 := list[portGroup](ctx, l.nb)
 	sets, err9 := list[addressSet](ctx, l.nb)
-	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9); err != nil {
+	balancers, err10 := list[loadBalancer](ctx, l.nb)
+	balancerGroups, err11 := list[loadBalancerGroup](ctx, l.nb)
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11); err != nil {
 		return nil, err
 	}
 	out := map[types.UID]*vpcRows{}
@@ -570,7 +665,8 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 		}
 		if out[uid] == nil {
 			out[uid] = &vpcRows{routerPorts: map[string]*logicalRouterPort{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
-				groups: groupRows{ports: map[string]*portGroupRows{}, sets: map[string]*addressSet{}}}
+				groups:    groupRows{ports: map[string]*portGroupRows{}, sets: map[string]*addressSet{}},
+				balancers: balancerRows{all: map[string]*loadBalancer{}, checks: map[string]*loadBalancer{}}}
 		}
 		return out[uid]
 	}
@@ -614,6 +710,20 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 	for _, s := range sets {
 		if v := of(s.ExternalIDs); v != nil {
 			v.groups.sets[s.Name] = &s
+		}
+	}
+	for _, b := range balancers {
+		if v := of(b.ExternalIDs); v == nil {
+			continue
+		} else if b.ExternalIDs[checksID] != "" {
+			v.balancers.checks[b.Name] = &b
+		} else {
+			v.balancers.all[b.Name] = &b
+		}
+	}
+	for _, g := range balancerGroups {
+		if uid, ours := strings.CutPrefix(g.Name, balancerGroup); ours {
+			of(map[string]string{vpcID: uid}).balancers.group = &g
 		}
 	}
 	for _, d := range dhcp {

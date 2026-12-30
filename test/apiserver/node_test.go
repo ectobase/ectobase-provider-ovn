@@ -43,19 +43,20 @@ import (
 
 // fakeOVN is a host without a kernel: its OVN, and its taps. It outlives the agent.
 type fakeOVN struct {
-	mu     sync.Mutex
-	last   *ovnlocal.State // that is in effect
-	opened map[string]bool // attachments whose port was open, ever
-	closed []string
-	helps  map[string][]ovnlocal.Help // each once, one after the other
-	over   map[string]bool            // attachments that no later state may name
-	named  []string                   // those of them that one did
-	taps   map[string]bool            // whether a VM has it open
-	wrong  ovnlocal.Mistakes
-	free   string // the limits that are missing
-	table  error  // of connections
-	fails  error
-	hangs  chan struct{} // Apply waits for it
+	mu      sync.Mutex
+	last    *ovnlocal.State // that is in effect
+	opened  map[string]bool // attachments whose port was open, ever
+	closed  []string
+	helps   map[string][]ovnlocal.Help // each once, one after the other
+	over    map[string]bool            // attachments that no later state may name
+	named   []string                   // those of them that one did
+	taps    map[string]bool            // whether a VM has it open
+	wrong   ovnlocal.Mistakes
+	free    string // the limits that are missing
+	table   error  // of connections
+	checked []dataplanev1alpha1.Checked
+	fails   error
+	hangs   chan struct{} // Apply waits for it
 }
 
 func newFakeOVN() *fakeOVN {
@@ -123,6 +124,12 @@ func (f *fakeOVN) Close(_ context.Context, attachment, _ string) error {
 	defer f.mu.Unlock()
 	f.closed = append(f.closed, attachment)
 	return nil
+}
+
+func (f *fakeOVN) Health(context.Context) ([]dataplanev1alpha1.Checked, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checked, f.fails
 }
 
 func (f *fakeOVN) Ensure(name string, _ int32) error {
@@ -484,6 +491,65 @@ func TestNodeGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	has("the group is gone", func(g map[string]dataplanev1alpha1.GroupStateSpec) bool { return len(g) == 0 })
+}
+
+// A host gets the load balancers of its VPCs, and says which targets are healthy, and which load balancers
+// refuse its VMs.
+func TestNodeBalancers(t *testing.T) {
+	spec := dataplanev1alpha1.BalancerStateSpec{VPC: "nl", Subnet: "nl-s", Addresses: []string{"10.0.1.50"},
+		Ports:   []dataplanev1alpha1.BalancerPort{{Protocol: "TCP", Port: 80, TargetPort: 8080}},
+		Sources: []dataplanev1alpha1.CheckSource{{Subnet: "nl-s", Addresses: []string{"10.0.1.99"}}}}
+	b := &dataplanev1alpha1.BalancerState{ObjectMeta: metav1.ObjectMeta{Name: "nl-lb"}, Spec: spec}
+	other := &dataplanev1alpha1.BalancerState{ObjectMeta: metav1.ObjectMeta{Name: "nl-other"}, Spec: *spec.DeepCopy()}
+	other.Spec.VPC = "nl-elsewhere"
+	create(t, vpcState("nl", 1000120), placed("nl-one", "nl", "10.0.1.5", "a.nl", "nl-1"), b, other)
+	a := newAgent(t, "a.nl", "nl")
+	a.says("that it is ready", ready)
+	if got := a.ovn.state().VPCs["nl"].Balancers; len(got) != 1 || !equality.Semantic.DeepEqual(got["nl-lb"], spec) {
+		t.Fatalf("OVN has %+v", got)
+	}
+	change(t, b, func(b *dataplanev1alpha1.BalancerState) {
+		b.Spec.Targets = []dataplanev1alpha1.BalancerTarget{{}, {Endpoint: "nl-one"}}
+	})
+	poll(t, "OVN has the target", func() error {
+		if got := a.ovn.state().VPCs["nl"].Balancers["nl-lb"].Targets; len(got) != 2 || got[1].Endpoint != "nl-one" {
+			return fmt.Errorf("it has %+v", got)
+		}
+		return nil
+	})
+
+	healthy := []dataplanev1alpha1.Checked{{Endpoint: "nl-one", Attachment: "nl-1", Healthy: []dataplanev1alpha1.Check{{Family: "IPv4", Protocol: "TCP", Port: 8080}}}}
+	set := func(checked []dataplanev1alpha1.Checked, refused ...types.UID) {
+		t.Helper()
+		a.ovn.mu.Lock()
+		a.ovn.checked, a.ovn.wrong = checked, ovnlocal.Mistakes{Refused: refused}
+		a.ovn.mu.Unlock()
+		a.says("that", func(hs dataplanev1alpha1.HostState) bool {
+			return hs.Status.Ready && equality.Semantic.DeepEqual(hs.Status.Checked, checked) && equality.Semantic.DeepEqual(hs.Status.Refused, refused)
+		})
+	}
+	set(healthy)
+	set([]dataplanev1alpha1.Checked{{Endpoint: "nl-one", Attachment: "nl-1"}}, "nl-lb")
+	set(healthy)
+	// Without its OVN it says what it knew.
+	a.ovn.set(errors.New("OVN is away"), nil)
+	a.says("that it is not ready", func(hs dataplanev1alpha1.HostState) bool { return !hs.Status.Ready })
+	time.Sleep(time.Second)
+	a.says("the same of the target", func(hs dataplanev1alpha1.HostState) bool {
+		return equality.Semantic.DeepEqual(hs.Status.Checked, healthy)
+	})
+	a.ovn.set(nil, nil)
+	set(nil)
+
+	if err := env.controller(t).Delete(t.Context(), b); err != nil {
+		t.Fatal(err)
+	}
+	poll(t, "OVN has no load balancer", func() error {
+		if got := a.ovn.state().VPCs["nl"].Balancers; len(got) != 0 {
+			return fmt.Errorf("it has %+v", got)
+		}
+		return nil
+	})
 }
 
 // A VM that comes with a live move gets help for its open connections: from when its port opens, once, and for

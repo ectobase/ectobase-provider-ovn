@@ -7,7 +7,7 @@ description: "An OVN on every host, one control plane above them, and how a VM i
 
 !!! note "Not all of it is built"
 
-    VPCs, subnets, security groups, moves and the cut-off are. Load balancers and gateways are planned. "Tried" means an experiment with OVN alone,
+    VPCs, subnets, security groups, load balancers inside a VPC, moves and the cut-off are. Gateways are planned. "Tried" means an experiment with OVN alone,
     in VMs on one laptop. [Status and order](../status.md) says what comes when.
 
 **Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of
@@ -35,8 +35,8 @@ flowchart TB
 
 | Part | What it does |
 |---|---|
-| API server | serves the VPCs, subnets and security groups to users through central's API, and the state of the network to the hosts directly |
-| controller | gives out addresses, and records where each VM is |
+| API server | serves the VPCs, subnets, security groups and load balancers to users through central's API, and the state of the network to the hosts directly |
+| controller | gives out addresses, records where each VM is, and which targets a load balancer has |
 | agent | watches the state of the VPCs of its host, and writes it into the local OVN |
 
 A host reads only what concerns it: the VPCs that it has a VM in, their peers, and the list of all hosts. It knows every VM of these
@@ -53,12 +53,41 @@ names it. What no rule allows is dropped by a rule of its own.
 
 A port and its rules come in one step, and closed. So a VM never runs without its groups, also not after a move.
 
+## Load balancers inside a VPC { #balancers }
+
+There is no machine in the middle: **the host of the client chooses the target**, in its own OVN, and sends each packet straight there.
+
+```mermaid
+flowchart LR
+  ctl["controller"]:::central -- "targets, their places,<br/>who is healthy" --> h1
+  ctl -- "the same" --> h2
+  h2 -- "changes of health" --> ctl
+  subgraph h1["host of the client"]
+    c["client"]:::host --> o["OVN chooses"]:::cell
+  end
+  subgraph h2["host of the target"]
+    k["OVN checks"]:::cell --> t["target"]:::host
+  end
+  o --> t
+  classDef central fill:#FFE4D0,stroke:#D95F0E,color:#042D31
+  classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
+  classDef host fill:#DCE9F5,stroke:#3F6E9A,color:#042D31
+```
+
+- **All hosts choose alike.** The controller gives each target a place in a list, and all hosts have the same list. A host computes the place from the
+  addresses and ports of a connection. So a client that moves with an open connection gets the same target on its new host.
+- **A place is kept**, in the record of the provider, over restarts and a restore. If a target goes or gets ill, others fill its place until it is back or a new one takes it.
+  Only the connections of that place are chosen anew. If more than half of the places are free, the last target takes one of them, so that the list does not stay long for ever.
+- **Only the host of a target checks it**, however many clients there are, and reports only changes. What it says counts only for the run of the VM that it checked. If the host is
+  recorded as dropped, its targets count as ill. If the provider is away, the last state stays.
+- **The checks come from an address of their own**, one for each subnet with targets. It is there as the `IPAddress` `<subnet>.health.ipv4` or `.ipv6`, and goes with the subnet.
+
 ## When something is away { #away }
 
 | Away | Goes on | Waits |
 |---|---|---|
 | central's API | all traffic, and the starts and moves that a cell does alone | changes by users |
-| the whole provider | running traffic | new VMs, moves, cutting off, changed rules, the failover of a gateway |
+| the whole provider | running traffic | new VMs, moves, cutting off, changed rules, a target that gets ill or well, the failover of a gateway |
 | the agent on a host | the traffic of the host | changes on this host |
 | a host | – | its VMs, until they have been cut off and start elsewhere |
 
@@ -102,8 +131,7 @@ waits until Open vSwitch has gone through these.
 ## In and out { #gateways }
 
 Everything that leaves or enters a VPC will go through a few **gateway hosts**: NAT, public addresses, and load balancers for the
-outside. The other hosts need no connection to the outside network. Load balancers inside a VPC need no gateway: each host spreads the
-traffic of its own VMs.
+outside. The other hosts need no connection to the outside network. [Load balancers inside a VPC](#balancers) need no gateway.
 
 ## Read on
 
