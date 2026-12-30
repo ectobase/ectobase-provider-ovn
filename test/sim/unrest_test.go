@@ -22,11 +22,19 @@ func TestUnrest(t *testing.T) {
 	// One that does not wait for the Lease of the one that died, or nothing would happen most of the time. How
 	// another one takes over is in TestRestore.
 	w := start(t, sim.Options{}, 1, "--leader-elect=false")
+	calm := w.unrest()
+	w.run(t, names)
+	t.Logf("something died %d times", calm())
+}
+
+// unrest kills a program of the provider every few seconds, and starts it again, until calm is called, which says how often
+// that was. The world needs a controller with --leader-elect=false.
+func (w *world) unrest() (calm func() int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
 	kills := 0
-	calm := func() { cancel(); all.Wait() }
-	t.Cleanup(calm)
+	calm = func() int { cancel(); all.Wait(); return kills }
+	w.t.Cleanup(func() { calm() })
 	all.Go(func() {
 		for {
 			select {
@@ -51,12 +59,10 @@ func TestUnrest(t *testing.T) {
 			}
 			kills++
 			if err != nil {
-				t.Errorf("starting it again: %v", err)
+				w.t.Errorf("starting it again: %v", err)
 				return
 			}
 		}
 	})
-	w.run(t, names)
-	calm()
-	t.Logf("something died %d times", kills)
+	return calm
 }

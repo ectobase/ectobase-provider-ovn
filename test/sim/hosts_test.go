@@ -51,13 +51,14 @@ type wire struct {
 	mu       sync.Mutex
 	hosts    map[string]*host
 	targets  map[string]bool // the attachments that were made for a live move
+	ill      map[string]bool // the interfaces that do not answer health checks
 	mistakes []string
 	asking   sync.WaitGroup
 	cells    atomic.Bool // whether a cell that is cut off has no way to us either
 }
 
 func newWire(w *world) *wire {
-	x := &wire{w: w, hosts: map[string]*host{}, targets: map[string]bool{}}
+	x := &wire{w: w, hosts: map[string]*host{}, targets: map[string]bool{}, ill: map[string]bool{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
 	all.Go(func() { x.power(ctx) })
@@ -211,7 +212,35 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 			return fmt.Errorf("%s does not talk to %s", h.name, open)
 		}
 	}
-	return nil
+	_, err := x.placeLocked(string(nic.Status.ID), !x.ill[string(nic.Status.ID)])
+	return err
+}
+
+// placeLocked is the place of an interface in the load balancer of its network, which is the same on all hosts, or -1. It
+// is an error if a host does not say of its health what it should.
+func (x *wire) placeLocked(name string, healthy bool) (int, error) {
+	place := -2
+	for _, h := range x.hosts {
+		for _, vpc := range h.sees.VPCs {
+			e, there := vpc.Endpoints[name]
+			if !there {
+				continue
+			}
+			for _, b := range vpc.Balancers {
+				at := slices.IndexFunc(b.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return string(t.Endpoint) == name })
+				if place != -2 && at != place {
+					return at, fmt.Errorf("a host has %s at the place %d, and %s at %d", name, place, h.name, at)
+				}
+				if place = at; at >= 0 && (len(b.Targets[at].Healthy) == len(b.ChecksOf(e.Addresses))) != healthy {
+					return at, fmt.Errorf("%s takes %s to be %+v, and healthy is %v", h.name, name, b.Targets[at], healthy)
+				}
+			}
+		}
+	}
+	if place == -2 {
+		return place, fmt.Errorf("no host has a load balancer for %s", name)
+	}
+	return place, nil
 }
 
 // link is a host's way to our API server.
@@ -396,6 +425,41 @@ func (h *host) Apply(_ context.Context, want ovnlocal.State) (ovnlocal.Mistakes,
 	return ovnlocal.Mistakes{}, nil
 }
 
+// Health is what the checks of OVN find: a VM whose port is open passes them all, but for one that is ill.
+func (h *host) Health(context.Context) ([]dataplanev1alpha1.Checked, error) {
+	x := h.wire
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	all := map[string]*dataplanev1alpha1.Checked{}
+	for _, vpc := range h.sees.VPCs {
+		for _, b := range vpc.Balancers {
+			for _, t := range b.Targets {
+				name := string(t.Endpoint)
+				e := vpc.Endpoints[name]
+				if e.Place == nil || h.open[name] != e.Place.Attachment {
+					continue
+				}
+				c := all[name]
+				if c == nil {
+					c = &dataplanev1alpha1.Checked{Endpoint: t.Endpoint, Attachment: e.Place.Attachment}
+					all[name] = c
+				}
+				for _, k := range b.ChecksOf(e.Addresses) {
+					if !x.ill[name] && !slices.Contains(c.Healthy, k) {
+						c.Healthy = append(c.Healthy, k)
+					}
+				}
+			}
+		}
+	}
+	var out []dataplanev1alpha1.Checked
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		slices.SortFunc(all[name].Healthy, func(a, b dataplanev1alpha1.Check) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+		out = append(out, *all[name])
+	}
+	return out, nil
+}
+
 // contested looks into an interface that is open on two hosts: one of them has to be dropped. It is on
 // record before the other one opens, and it stays until the host closed everything.
 //
@@ -549,8 +613,9 @@ func isNew(hosts []dataplanev1alpha1.HostState, id string) bool {
 // nothing says what is left of the VMs once all of them are gone. Core does not see it.
 func (x *wire) nothing(ctx context.Context) error {
 	var left []string
+	balancers := &dataplanev1alpha1.BalancerStateList{}
 	hosts, records, endpoints, vpcs, claims := &dataplanev1alpha1.HostStateList{}, &recordv1alpha1.InterfaceRecordList{}, &dataplanev1alpha1.EndpointList{}, &dataplanev1alpha1.VPCStateList{}, &recordv1alpha1.ClaimList{}
-	for _, l := range []client.ObjectList{records, endpoints, vpcs, claims} {
+	for _, l := range []client.ObjectList{records, endpoints, vpcs, claims, balancers} {
 		if err := x.w.ours.List(ctx, l); err != nil {
 			return err
 		}

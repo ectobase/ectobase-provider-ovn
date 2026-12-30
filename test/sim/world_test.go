@@ -338,12 +338,18 @@ func (w *world) controller(i int, flags ...string) *program {
 		"--close-timeout=10s", "--contact-timeout=5s", "--resync-interval=2s"}, flags...)...)
 }
 
-// network makes a VPC with a subnet, and says how an interface attaches to it.
+// notATarget is the label of an interface that the load balancer of its network leaves out.
+const notATarget = "not-a-target"
+
+// network makes a VPC with a subnet and a load balancer for all its VMs, and says how an interface attaches to it.
 func (w *world) network(ctx context.Context, _ *sim.Env, namespace string) (computev1alpha1.NetworkAttachmentSource, error) {
 	source := computev1alpha1.NetworkAttachmentSource{ClassName: class, Ref: &computev1alpha1.TypedObjectReference{APIGroup: ovnv1alpha1.GroupName, Kind: ovnv1alpha1.KindSubnet, Name: "subnet"}}
 	n := &ovnv1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "subnet"},
 		Spec: ovnv1alpha1.SubnetSpec{VPCRef: ovnv1alpha1.LocalReference{Name: "vpc"}, IPv4: "10.0.0.0/20", IPv6: "fd00:0:0:1::/64"}}
-	for _, o := range []client.Object{&ovnv1alpha1.VPC{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "vpc"}}, n} {
+	balancer := &ovnv1alpha1.LoadBalancer{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "balancer"}, Spec: ovnv1alpha1.LoadBalancerSpec{
+		VPCRef: ovnv1alpha1.LocalReference{Name: "vpc"}, SubnetRef: ovnv1alpha1.LocalReference{Name: "subnet"}, Ports: []ovnv1alpha1.LoadBalancerPort{{Protocol: "TCP", Port: 80}},
+		Targets: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: notATarget, Operator: metav1.LabelSelectorOpDoesNotExist}}}}}
+	for _, o := range []client.Object{&ovnv1alpha1.VPC{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "vpc"}}, n, balancer} {
 		if err := within(ctx, time.Minute, "making the network", func(ctx context.Context) error { return client.IgnoreAlreadyExists(w.central.Create(ctx, o)) }); err != nil {
 			return source, err
 		}
