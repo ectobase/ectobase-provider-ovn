@@ -395,12 +395,16 @@ func TestBalancerRefused(t *testing.T) {
 func TestBalancerRestored(t *testing.T) {
 	w, _, s := tenant(t)
 	x, y, b := labelled("x", "api"), labelled("y", "api"), balancer("api", "api")
-	w.create(y, b)
+	fixed := balancer("fixed", "api")
+	fixed.Spec.Addresses = []string{"kept"}
+	kept := &ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "kept"), Spec: ovnv1alpha1.IPAddressSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: s.Name}, Address: "10.0.0.99"}}
+	w.create(y, b, kept, fixed)
 	w.hears(b, "y!")
+	time.Sleep(time.Second) // a new load balancer goes by the age, which is in seconds
 	w.create(x)
 	m := []*vm{w.up("tenant", "x", kindInterface, "x", "a", "h1"), w.up("tenant", "y", kindInterface, "y", "b", "h1")}
 	before := w.hears(b, "y", "x")
-	w.ready(reasonAvailable, b)
+	w.ready(reasonAvailable, b, fixed)
 	old := w.backup()
 
 	w.restore(old)
@@ -423,7 +427,8 @@ func TestBalancerRestored(t *testing.T) {
 	w.served()
 	w.ready(reasonAvailable, b)
 	must(t, w.own.Delete(t.Context(), b))
-	w.gone(&ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "api.loadbalancer.ipv4")})
+	must(t, w.own.Delete(t.Context(), fixed))
+	w.gone(fixed, &ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "api.loadbalancer.ipv4")})
 	source := &ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "web.health.ipv4")}
 	w.ready(reasonAvailable, source)
 	wipe(t, w.own, source) // nobody can do that
@@ -435,6 +440,8 @@ func TestBalancerRestored(t *testing.T) {
 		w.ready(reasonAvailable, a)
 		takers = append(takers, w.up("tenant", name, kindInterface, name, "a", "h2"))
 	}
+	w.create(nic("tenant", "taker-2", "web", "kept"))
+	takers = append(takers, w.up("tenant", "taker-2", kindInterface, "taker-2", "a", "h2"))
 	w.restore(old)
 	w.lead()
 	w.served()
@@ -443,6 +450,7 @@ func TestBalancerRestored(t *testing.T) {
 	}
 	w.ready(reasonNotReady, b)
 	w.says(b, "api.loadbalancer.ipv4")
+	w.ready(reasonTaken, fixed)
 	next := balancer("next", "api")
 	w.create(next)
 	w.hears(next, "y", "x")
@@ -450,7 +458,7 @@ func TestBalancerRestored(t *testing.T) {
 	if source.Status.Address == before.Sources[0].Addresses[0] {
 		t.Errorf("the health checks come from %s, which a VM has", source.Status.Address)
 	}
-	w.gone(&dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(b.UID))})
+	w.gone(&dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(b.UID))}, &dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(fixed.UID))})
 	for _, v := range append(m, takers...) {
 		v.down()
 	}

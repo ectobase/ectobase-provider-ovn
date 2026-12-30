@@ -300,6 +300,14 @@ func (n *network) addressesOf(ctx context.Context, i addressee, s *ovnv1alpha1.S
 		if u != nil && u.UID != i.GetUID() {
 			return nil, because(reasonTaken, "the %s %s has the IPAddress %s", u.Kind, u.Name, a.Name)
 		}
+		if i.kind == kindBalancer {
+			// After a restore a VM may have it, and its interface does not say so yet.
+			if vm, err := n.addressOfVM(a); err != nil {
+				return nil, err
+			} else if vm != "" {
+				return nil, because(reasonTaken, "%s has the IPAddress %s", vm, a.Name)
+			}
+		}
 		if why, ok := isReady(a.Status.Conditions, u != nil); !ok {
 			return nil, because(reasonNotReady, "the IPAddress %s: %s", a.Name, why)
 		}

@@ -281,10 +281,8 @@ func (r *restore) rebuild(ctx context.Context, s *said) error {
 // hosts would send what is for the VM to the load balancer. A LoadBalancer whose own address it is says so in
 // Ready (Taken). One that only checked its targets from there gets another address for that.
 func (r *restore) balancers(ctx context.Context, owners map[string]string) error {
-	taken := func(subnet types.UID, address string) bool {
-		_, taken := owners[record.AddressScope(subnet)+"/"+address]
-		return taken
-	}
+	owner := func(subnet types.UID, address string) string { return owners[record.AddressScope(subnet)+"/"+address] }
+	taken := func(subnet types.UID, address string) bool { return owner(subnet, address) != "" }
 	states := &dataplanev1alpha1.BalancerStateList{}
 	if err := r.live.List(ctx, states); err != nil {
 		return err
@@ -309,7 +307,22 @@ func (r *restore) balancers(ctx context.Context, owners map[string]string) error
 	}
 	for i := range addresses.Items {
 		a := &addresses.Items[i]
-		if !forChecks(a) || !taken(ids[client.ObjectKey{Namespace: a.Namespace, Name: a.Spec.SubnetRef.Name}], a.Status.Address) {
+		vm := owner(ids[client.ObjectKey{Namespace: a.Namespace, Name: a.Spec.SubnetRef.Name}], a.Status.Address)
+		if vm == "" {
+			continue
+		}
+		if u := a.Status.UsedBy; u != nil && u.Kind == kindBalancer {
+			// Not left to the controllers: until they come to it, the load balancer would take it once more.
+			if vm == string(a.UID) {
+				a.Status.UsedBy = nil // the VM has this very IPAddress
+			} else if err := ready(&a.Status.Conditions, a.Generation, because(reasonTaken, "%s: a VM has it", a.Status.Address)); err != nil {
+				return err
+			}
+			if err := r.c.Status().Update(ctx, a); err != nil {
+				return err
+			}
+		}
+		if !forChecks(a) {
 			continue
 		}
 		a.Finalizers = nil // its Subnet is there, and would keep it
