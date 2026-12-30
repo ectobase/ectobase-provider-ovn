@@ -90,12 +90,13 @@ func ValidateHostName(name string, path *field.Path) field.ErrorList {
 }
 
 // validateSet checks that nothing is empty or there twice.
-func validateSet[T ~string](set []T, path *field.Path) field.ErrorList {
+func validateSet[T comparable](set []T, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
+	var empty T
 	seen := make(map[T]bool, len(set))
 	for i, s := range set {
 		switch {
-		case s == "":
+		case s == empty:
 			errs = append(errs, field.Required(path.Index(i), ""))
 		case seen[s]:
 			errs = append(errs, field.Duplicate(path.Index(i), s))
@@ -227,6 +228,52 @@ func (o *GroupState) ValidateUpdate(ctx context.Context, old runtime.Object) fie
 	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec.VPC, old.(*GroupState).Spec.VPC, specPath.Child("vpc"))...)
 }
 
+// SelectableFields lets a host follow the BalancerStates of a VPC.
+func (o *BalancerState) SelectableFields() fields.Set {
+	return fields.Set{"spec.vpc": string(o.Spec.VPC)}
+}
+
+// Validate checks a BalancerState.
+func (o *BalancerState) Validate(context.Context) field.ErrorList {
+	errs := required(o.Spec.VPC, specPath.Child("vpc"))
+	errs = append(errs, required(o.Spec.Subnet, specPath.Child("subnet"))...)
+	errs = append(errs, ValidateAddresses(o.Spec.Addresses, specPath.Child("addresses"))...)
+	ports := make([]ovn.LoadBalancerPort, 0, len(o.Spec.Ports))
+	for _, p := range o.Spec.Ports {
+		ports = append(ports, ovn.LoadBalancerPort{Protocol: ovn.Protocol(p.Protocol), Port: p.Port, TargetPort: p.TargetPort})
+	}
+	errs = append(errs, ovn.ValidateBalancerPorts(ports, specPath.Child("ports"))...)
+	if o.Spec.CheckPort != 0 {
+		errs = append(errs, between(o.Spec.CheckPort, 1, 65535, specPath.Child("checkPort"))...)
+	}
+	for i, s := range o.Spec.Sources {
+		p := specPath.Child("sources").Index(i)
+		errs = append(errs, required(s.Subnet, p.Child("subnet"))...)
+		errs = append(errs, ValidateAddresses(s.Addresses, p.Child("addresses"))...)
+	}
+	targets := specPath.Child("targets")
+	if n := len(o.Spec.Targets); n > MaxPlaces {
+		errs = append(errs, field.TooMany(targets, n, MaxPlaces))
+	}
+	seen := map[types.UID]bool{}
+	for i, t := range o.Spec.Targets {
+		if t.Endpoint != "" && seen[t.Endpoint] {
+			errs = append(errs, field.Duplicate(targets.Index(i).Child("endpoint"), t.Endpoint))
+		}
+		seen[t.Endpoint] = true
+		errs = append(errs, validateSet(t.Healthy, targets.Index(i).Child("healthy"))...)
+	}
+	return errs
+}
+
+// ValidateUpdate lets the ports and the targets change.
+func (o *BalancerState) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs, was := o.Validate(ctx), old.(*BalancerState).Spec
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPC, was.VPC, specPath.Child("vpc"))...)
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Subnet, was.Subnet, specPath.Child("subnet"))...)
+	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Addresses, was.Addresses, specPath.Child("addresses"))...)
+}
+
 // Validate checks a TunnelHost.
 func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 	errs := ValidateHostName(o.Name, field.NewPath("metadata", "name"))
@@ -264,6 +311,20 @@ func (o *HostState) Validate(context.Context) field.ErrorList {
 	}
 	errs = append(errs, validateSet(o.Status.Closed, statusPath.Child("closed"))...)
 	errs = append(errs, validateLeftOut(o.Status.LeftOut, statusPath.Child("leftOut"))...)
+	errs = append(errs, validateSet(o.Status.Refused, statusPath.Child("refused"))...)
+	checked, seen := statusPath.Child("checked"), map[types.UID]bool{}
+	for i, c := range o.Status.Checked {
+		p := checked.Index(i)
+		errs = append(errs, required(c.Endpoint, p.Child("endpoint"))...)
+		if c.Attachment == "" {
+			errs = append(errs, field.Required(p.Child("attachment"), ""))
+		}
+		if seen[c.Endpoint] {
+			errs = append(errs, field.Duplicate(p.Child("endpoint"), c.Endpoint))
+		}
+		seen[c.Endpoint] = true
+		errs = append(errs, validateSet(c.Healthy, p.Child("healthy"))...)
+	}
 	if a := o.Status.TunnelAddress; a != "" {
 		if _, _, err := ovn.ParseAddress(a); err != nil {
 			errs = append(errs, field.Invalid(statusPath.Child("tunnelAddress"), a, err.Error()))

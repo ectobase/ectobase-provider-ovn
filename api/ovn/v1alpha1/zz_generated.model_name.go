@@ -19,6 +19,11 @@ func (in EgressRule) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HealthCheck) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.HealthCheck"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in IPAddress) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.IPAddress"
 }
@@ -46,6 +51,31 @@ func (in IngressRule) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in InterfaceUser) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.InterfaceUser"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LoadBalancer) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.LoadBalancer"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LoadBalancerList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.LoadBalancerList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LoadBalancerPort) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.LoadBalancerPort"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LoadBalancerSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.LoadBalancerSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in LoadBalancerStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.LoadBalancerStatus"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

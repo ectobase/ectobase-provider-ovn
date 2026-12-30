@@ -26,6 +26,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&VPCState{}, &VPCStateList{},
 		&Endpoint{}, &EndpointList{},
 		&GroupState{}, &GroupStateList{},
+		&BalancerState{}, &BalancerStateList{},
 		&TunnelHost{}, &TunnelHostList{},
 		&HostState{}, &HostStateList{},
 	)

@@ -184,3 +184,38 @@ func (o *SecurityGroup) SpecChanged(old runtime.Object) bool {
 	was, ok := old.(*SecurityGroup)
 	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
+
+var (
+	_ resource.Object      = &LoadBalancer{}
+	_ rest.Validater       = &LoadBalancer{}
+	_ rest.ValidateUpdater = &LoadBalancer{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *LoadBalancer) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *LoadBalancer) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *LoadBalancer) New() runtime.Object { return &LoadBalancer{} }
+
+// NewList returns an empty list.
+func (o *LoadBalancer) NewList() runtime.Object { return &LoadBalancerList{} }
+
+// GetSingularName is the name of one.
+func (o *LoadBalancer) GetSingularName() string { return "loadbalancer" }
+
+// GetGroupResource is its resource.
+func (o *LoadBalancer) GetGroupResource() schema.GroupResource {
+	return groupResource("loadbalancers")
+}
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *LoadBalancer) CopyStatusTo(obj runtime.Object) { obj.(*LoadBalancer).Status = o.Status }
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *LoadBalancer) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*LoadBalancer)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

@@ -88,7 +88,7 @@ func hostMay(ctx context.Context, host string, vpcs VPCs, a authorizer.Attribute
 		return a.GetSubresource() == "" && reads(a) && (name == host || follows && selected(a, "metadata.name") == host), "a host reads only its own HostState", nil
 	case dataplane.GroupName + "/tunnelhosts", record.GroupName + "/histories":
 		return a.GetSubresource() == "" && reads(a), "a host only reads it", nil
-	case dataplane.GroupName + "/vpcstates", dataplane.GroupName + "/endpoints", dataplane.GroupName + "/groupstates":
+	case dataplane.GroupName + "/vpcstates", dataplane.GroupName + "/endpoints", dataplane.GroupName + "/groupstates", dataplane.GroupName + "/balancerstates":
 		vpc, byVPC := name, a.GetResource() != "vpcstates"
 		if follows {
 			key := "metadata.name"

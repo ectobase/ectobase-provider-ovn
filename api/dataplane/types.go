@@ -164,6 +164,87 @@ type GroupStateList struct {
 	Items []GroupState
 }
 
+// Check is what is checked of a target: whether it takes connections at a port.
+type Check struct {
+	// Family is IPv4 or IPv6.
+	Family string
+	// Protocol is TCP or UDP.
+	Protocol string
+	// Port is the port of the target that is checked.
+	Port int32
+}
+
+// BalancerPort is a port of a load balancer.
+type BalancerPort struct {
+	// Protocol is TCP or UDP.
+	Protocol string
+	// Port is the one that clients connect to.
+	Port int32
+	// TargetPort is the port of the targets.
+	TargetPort int32
+}
+
+// CheckSource is where the health checks in a subnet come from.
+type CheckSource struct {
+	// Subnet is the UID of the Subnet.
+	Subnet types.UID
+	// Addresses are reserved for it, at most one of each family.
+	Addresses []string
+}
+
+// BalancerTarget is a place in the list of targets.
+type BalancerTarget struct {
+	// Endpoint is the name of the Endpoint that has the place. Empty: nobody has it, and others fill it.
+	Endpoint types.UID
+	// Attachment is the one that healthy is about. The hosts need not know it.
+	Attachment string
+	// Healthy are the checks that it passed. Without the one of a port, others fill its place there.
+	Healthy []Check
+}
+
+// BalancerStateSpec is what a host needs to know of a LoadBalancer.
+type BalancerStateSpec struct {
+	// VPC is the UID of its VPC. A host lists and watches by it (the field selector
+	// spec.vpc).
+	VPC types.UID
+	// Subnet is the UID of the Subnet that its addresses are from.
+	Subnet types.UID
+	// Addresses are its addresses, at most one of each family.
+	Addresses []string
+	// Ports are the ports that it takes connections at.
+	Ports []BalancerPort
+	// CheckPort is the TCP port that is checked for all of them. 0: each targetPort.
+	CheckPort int32
+	// ClientIP: all connections of one address get the same target.
+	ClientIP bool
+	// Sources are where the health checks come from, for each subnet with a target.
+	Sources []CheckSource
+	// Targets are the places. Each host chooses one by the addresses and ports of a connection, so all
+	// choose the same. A target keeps its place, also while it is not healthy.
+	Targets []BalancerTarget
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// BalancerState is a LoadBalancer for the hosts that have a VM in its VPC. Its name is the UID of the
+// LoadBalancer.
+type BalancerState struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec BalancerStateSpec
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// BalancerStateList is a list of BalancerStates.
+type BalancerStateList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []BalancerState
+}
+
 // TunnelHostSpec is what the other hosts need to know of a host.
 type TunnelHostSpec struct {
 	// Address is the one that the host sends from, and gets tunnels at. It does not change
@@ -228,6 +309,16 @@ type LeftOut struct {
 	Peers []string
 }
 
+// Checked is what a host found out about a target of load balancers that runs on it.
+type Checked struct {
+	// Endpoint is the name of the Endpoint.
+	Endpoint types.UID
+	// Attachment is the one that was checked. What is said of another one counts for nothing.
+	Attachment string
+	// Healthy are the checks that it passed. The others failed.
+	Healthy []Check
+}
+
 // HostStateStatus is what the host says of itself. It writes it every few seconds as a sign
 // of life, and at once when it closed a port.
 type HostStateStatus struct {
@@ -247,6 +338,12 @@ type HostStateStatus struct {
 	Message string
 	// LeftOut are the groups that are not all in effect on the host.
 	LeftOut []LeftOut
+	// Refused are the names of the BalancerStates whose connections the host refuses, as they need more
+	// flows than there may be.
+	Refused []types.UID
+	// Checked are the targets of load balancers on the host whose checks are done. It changes only when
+	// one of them does.
+	Checked []Checked
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

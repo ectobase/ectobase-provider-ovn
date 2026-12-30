@@ -12,6 +12,7 @@ import (
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -40,6 +41,9 @@ const (
 	MaxGroups = 16  // of an interface
 	MaxRules  = 200 // of a group, in each direction
 	MaxPorts  = 50  // of a rule
+
+	MaxBalancerPorts = 16  // of a load balancer
+	MaxTargets       = 250 // of a load balancer. The rest of those that it selects get nothing
 )
 
 // Gateway is the gateway's address in a range: the first one.
@@ -262,15 +266,21 @@ func (o *NetworkInterface) SelectableFields() fields.Set {
 func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
 	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
 	errs = append(errs, validateGroups(o.Spec.SecurityGroups)...)
+	return append(errs, validateAddressNames(o.Spec.Addresses)...)
+}
+
+// validateAddressNames checks the names of IPAddresses: one of each family at most.
+func validateAddressNames(names []string) field.ErrorList {
+	var errs field.ErrorList
 	p := specPath.Child("addresses")
-	if n := len(o.Spec.Addresses); n > 2 {
+	if n := len(names); n > 2 {
 		errs = append(errs, field.TooMany(p, n, 2))
 	}
-	for i, name := range o.Spec.Addresses {
+	for i, name := range names {
 		for _, msg := range validation.IsDNS1123Subdomain(name) {
 			errs = append(errs, field.Invalid(p.Index(i), name, "not the name of an IPAddress: "+msg))
 		}
-		if slices.Contains(o.Spec.Addresses[:i], name) {
+		if slices.Contains(names[:i], name) {
 			errs = append(errs, field.Duplicate(p.Index(i), name))
 		}
 	}
@@ -444,4 +454,78 @@ func (o *SecurityGroup) Validate(context.Context) field.ErrorList {
 // ValidateUpdate lets the rules change, and not the VPC.
 func (o *SecurityGroup) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec.VPCRef, old.(*SecurityGroup).Spec.VPCRef, specPath.Child("vpcRef"))...)
+}
+
+// PrepareForCreate drops a status: only the provider writes one. A load balancer has no finalizer: its
+// addresses wait until no host has it any more.
+func (o *LoadBalancer) PrepareForCreate(context.Context) { o.Status = LoadBalancerStatus{} }
+
+// SelectableFields lets the load balancers of a VPC be listed.
+func (o *LoadBalancer) SelectableFields() fields.Set {
+	return fields.Set{"spec.vpcRef.name": o.Spec.VPCRef.Name}
+}
+
+// Validate checks a LoadBalancer alone, and not whether its Subnet and its addresses are there and of its
+// VPC.
+func (o *LoadBalancer) Validate(context.Context) field.ErrorList {
+	errs := validateRef(o.Spec.VPCRef, specPath.Child("vpcRef"))
+	errs = append(errs, validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))...)
+	for _, msg := range validation.IsDNS1123Label(o.Name) { // its IPAddresses have it in their names
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
+	}
+	errs = append(errs, validateAddressNames(o.Spec.Addresses)...)
+	errs = append(errs, ValidateBalancerPorts(o.Spec.Ports, specPath.Child("ports"))...)
+	targets := specPath.Child("targets")
+	if s := o.Spec.Targets; len(s.MatchLabels) == 0 && len(s.MatchExpressions) == 0 {
+		errs = append(errs, field.Required(targets, "the labels of the NetworkInterfaces"))
+	}
+	errs = append(errs, metav1validation.ValidateLabelSelector(&o.Spec.Targets, metav1validation.LabelSelectorValidationOptions{}, targets)...)
+	if c := o.Spec.HealthCheck; c != nil {
+		errs = append(errs, validatePort(c.Port, specPath.Child("healthCheck", "port"))...)
+	}
+	if a := o.Spec.SessionAffinity; a != "" && a != SessionAffinityClientIP {
+		errs = append(errs, field.NotSupported(specPath.Child("sessionAffinity"), a, []SessionAffinity{SessionAffinityClientIP}))
+	}
+	return errs
+}
+
+// ValidateBalancerPorts checks the ports of a load balancer: each only once.
+func ValidateBalancerPorts(ports []LoadBalancerPort, path *field.Path) field.ErrorList {
+	switch n := len(ports); {
+	case n == 0:
+		return field.ErrorList{field.Required(path, "")}
+	case n > MaxBalancerPorts:
+		return field.ErrorList{field.TooMany(path, n, MaxBalancerPorts)}
+	}
+	var errs field.ErrorList
+	for i, x := range ports {
+		p := path.Index(i)
+		if x.Protocol != ProtocolTCP && x.Protocol != ProtocolUDP {
+			errs = append(errs, field.NotSupported(p.Child("protocol"), x.Protocol, []Protocol{ProtocolTCP, ProtocolUDP}))
+		}
+		errs = append(errs, validatePort(x.Port, p.Child("port"))...)
+		if x.TargetPort != 0 {
+			errs = append(errs, validatePort(x.TargetPort, p.Child("targetPort"))...)
+		}
+		if slices.ContainsFunc(ports[:i], func(o LoadBalancerPort) bool { return o.Protocol == x.Protocol && o.Port == x.Port }) {
+			errs = append(errs, field.Duplicate(p, fmt.Sprintf("%s %d", x.Protocol, x.Port)))
+		}
+	}
+	return errs
+}
+
+func validatePort(port int32, path *field.Path) field.ErrorList {
+	if port < 1 || port > 65535 {
+		return field.ErrorList{field.Invalid(path, port, "must be from 1 to 65535")}
+	}
+	return nil
+}
+
+// ValidateUpdate lets the ports, the targets and how they are checked and chosen change. Its addresses, and
+// where they are from, stay.
+func (o *LoadBalancer) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs, was := o.Validate(ctx), old.(*LoadBalancer).Spec
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPCRef, was.VPCRef, specPath.Child("vpcRef"))...)
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.SubnetRef, was.SubnetRef, specPath.Child("subnetRef"))...)
+	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Addresses, was.Addresses, specPath.Child("addresses"))...)
 }

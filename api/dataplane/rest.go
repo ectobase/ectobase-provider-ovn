@@ -146,3 +146,29 @@ func (o *GroupState) GetSingularName() string { return "groupstate" }
 
 // GetGroupResource is its resource.
 func (o *GroupState) GetGroupResource() schema.GroupResource { return groupResource("groupstates") }
+
+var (
+	_ resource.Object      = &BalancerState{}
+	_ rest.Validater       = &BalancerState{}
+	_ rest.ValidateUpdater = &BalancerState{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *BalancerState) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *BalancerState) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *BalancerState) New() runtime.Object { return &BalancerState{} }
+
+// NewList returns an empty list.
+func (o *BalancerState) NewList() runtime.Object { return &BalancerStateList{} }
+
+// GetSingularName is the name of one.
+func (o *BalancerState) GetSingularName() string { return "balancerstate" }
+
+// GetGroupResource is its resource.
+func (o *BalancerState) GetGroupResource() schema.GroupResource {
+	return groupResource("balancerstates")
+}

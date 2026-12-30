@@ -20,10 +20,10 @@ import (
 // ends by itself.
 func kinds(*rest.Config, *http.Client) (meta.RESTMapper, error) {
 	m := meta.NewDefaultRESTMapper(nil)
-	for _, kind := range []string{"VPC", "Subnet", "IPAddress", "NetworkInterface", "SecurityGroup"} {
+	for _, kind := range []string{"VPC", "Subnet", "IPAddress", "NetworkInterface", "SecurityGroup", "LoadBalancer"} {
 		m.Add(ovnv1alpha1.SchemeGroupVersion.WithKind(kind), meta.RESTScopeNamespace)
 	}
-	for _, kind := range []string{"VPCState", "Endpoint", "GroupState", "TunnelHost", "HostState"} {
+	for _, kind := range []string{"VPCState", "Endpoint", "GroupState", "BalancerState", "TunnelHost", "HostState"} {
 		m.Add(dataplanev1alpha1.SchemeGroupVersion.WithKind(kind), meta.RESTScopeRoot)
 	}
 	for _, kind := range []string{"InterfaceRecord", "Claim", "History", "ClientCA"} {

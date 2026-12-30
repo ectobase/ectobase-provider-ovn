@@ -28,6 +28,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&IPAddress{}, &IPAddressList{},
 		&NetworkInterface{}, &NetworkInterfaceList{},
 		&SecurityGroup{}, &SecurityGroupList{},
+		&LoadBalancer{}, &LoadBalancerList{},
 	)
 	return nil
 }

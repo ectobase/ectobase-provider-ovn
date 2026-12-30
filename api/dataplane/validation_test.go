@@ -274,3 +274,61 @@ func TestLeftOut(t *testing.T) {
 	wants(t, h.ValidateUpdate(ctx, h), "status.leftOut[0].group: Required")
 	wants(t, h.ValidateUpdate(ctx, h), "status.leftOut[0].peers[0]: Required")
 }
+
+func TestBalancerState(t *testing.T) {
+	ctx := context.Background()
+	check := Check{Family: "IPv4", Protocol: "TCP", Port: 8443}
+	good := &BalancerState{Spec: BalancerStateSpec{VPC: "v", Subnet: "s", Addresses: []string{"10.0.0.5", "fd00::5"},
+		Ports: []BalancerPort{{Protocol: "TCP", Port: 443, TargetPort: 8443}}, CheckPort: 10256,
+		Sources: []CheckSource{{Subnet: "s", Addresses: []string{"10.0.0.6"}}},
+		Targets: []BalancerTarget{{Endpoint: "a", Attachment: "x", Healthy: []Check{check}}, {}, {}, {Endpoint: "b"}}}}
+	for name, c := range map[string]struct {
+		change func(*BalancerStateSpec)
+		want   string
+	}{
+		"good":                     {func(*BalancerStateSpec) {}, ""},
+		"no targets":               {func(s *BalancerStateSpec) { s.Targets, s.Sources = nil, nil }, ""},
+		"no VPC":                   {func(s *BalancerStateSpec) { s.VPC = "" }, "spec.vpc: Required"},
+		"no subnet":                {func(s *BalancerStateSpec) { s.Subnet = "" }, "spec.subnet: Required"},
+		"no address":               {func(s *BalancerStateSpec) { s.Addresses = nil }, "spec.addresses: Required"},
+		"no port":                  {func(s *BalancerStateSpec) { s.Ports = nil }, "spec.ports: Required"},
+		"a bad port to check":      {func(s *BalancerStateSpec) { s.CheckPort = 70000 }, "spec.checkPort"},
+		"checks from nowhere":      {func(s *BalancerStateSpec) { s.Sources[0].Addresses = nil }, "spec.sources[0].addresses: Required"},
+		"a target at two places":   {func(s *BalancerStateSpec) { s.Targets[1].Endpoint = "a" }, "spec.targets[1].endpoint: Duplicate"},
+		"a check twice":            {func(s *BalancerStateSpec) { s.Targets[0].Healthy = []Check{check, check} }, "spec.targets[0].healthy[1]: Duplicate"},
+		"as many places as it may": {func(s *BalancerStateSpec) { s.Targets = make([]BalancerTarget, MaxPlaces) }, ""},
+		"too many places":          {func(s *BalancerStateSpec) { s.Targets = make([]BalancerTarget, MaxPlaces+1) }, "spec.targets: Too many"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := good.DeepCopy()
+			c.change(&b.Spec)
+			wants(t, b.Validate(ctx), c.want)
+			wants(t, b.ValidateUpdate(ctx, b), c.want)
+		})
+	}
+	for name, change := range map[string]func(*BalancerStateSpec){
+		"spec.vpc":       func(s *BalancerStateSpec) { s.VPC = "w" },
+		"spec.subnet":    func(s *BalancerStateSpec) { s.Subnet = "w" },
+		"spec.addresses": func(s *BalancerStateSpec) { s.Addresses = s.Addresses[:1] },
+	} {
+		b := good.DeepCopy()
+		change(&b.Spec)
+		wants(t, b.ValidateUpdate(ctx, good), name)
+	}
+	if got := good.SelectableFields().Get("spec.vpc"); got != "v" {
+		t.Errorf("spec.vpc = %q", got)
+	}
+}
+
+func TestChecked(t *testing.T) {
+	ctx := context.Background()
+	h := &HostState{Status: HostStateStatus{Refused: []types.UID{"b"}, Checked: []Checked{
+		{Endpoint: "a", Attachment: "x", Healthy: []Check{{Family: "IPv4", Protocol: "TCP", Port: 80}}}, {Endpoint: "b", Attachment: "y"}}}}
+	h.Name = "c.h"
+	wants(t, h.ValidateUpdate(ctx, h), "")
+	h.Status.Checked[1] = Checked{Endpoint: "a"}
+	wants(t, h.ValidateUpdate(ctx, h), "status.checked[1].endpoint: Duplicate")
+	wants(t, h.ValidateUpdate(ctx, h), "status.checked[1].attachment: Required")
+	h.Status.Refused = []types.UID{"b", "b"}
+	wants(t, h.ValidateUpdate(ctx, h), "status.refused[1]: Duplicate")
+}

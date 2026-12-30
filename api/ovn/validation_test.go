@@ -401,3 +401,93 @@ func TestGroupsOfAnInterface(t *testing.T) {
 		})
 	}
 }
+
+func aBalancer() *LoadBalancer {
+	return &LoadBalancer{ObjectMeta: metav1.ObjectMeta{Name: "api"}, Spec: LoadBalancerSpec{VPCRef: LocalReference{Name: "main"}, SubnetRef: LocalReference{Name: "front"},
+		Addresses: []string{"api-v4", "api-v6"}, Ports: []LoadBalancerPort{{Protocol: ProtocolTCP, Port: 443, TargetPort: 8443}},
+		Targets: metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}}, HealthCheck: &HealthCheck{Port: 10256}, SessionAffinity: SessionAffinityClientIP}}
+}
+
+func TestLoadBalancer(t *testing.T) {
+	ctx := context.Background()
+	many := make([]LoadBalancerPort, MaxBalancerPorts+1)
+	for i := range many {
+		many[i] = LoadBalancerPort{Protocol: ProtocolUDP, Port: int32(i + 1)}
+	}
+	for name, c := range map[string]struct {
+		change func(*LoadBalancer)
+		want   string
+	}{
+		"all of it": {func(*LoadBalancer) {}, ""},
+		"as little as there can be": {func(b *LoadBalancer) {
+			b.Spec.Addresses, b.Spec.HealthCheck, b.Spec.SessionAffinity, b.Spec.Ports[0].TargetPort = nil, nil, "", 0
+		}, ""},
+		"no VPC":                  {func(b *LoadBalancer) { b.Spec.VPCRef.Name = "" }, "spec.vpcRef.name: Required"},
+		"no Subnet":               {func(b *LoadBalancer) { b.Spec.SubnetRef.Name = "" }, "spec.subnetRef.name: Required"},
+		"a name that is too long": {func(b *LoadBalancer) { b.Name = "api.prod" }, "metadata.name"},
+		"three addresses":         {func(b *LoadBalancer) { b.Spec.Addresses = []string{"a", "b", "c"} }, "spec.addresses: Too many"},
+		"an address twice":        {func(b *LoadBalancer) { b.Spec.Addresses = []string{"a", "a"} }, "spec.addresses[1]: Duplicate"},
+		"no port":                 {func(b *LoadBalancer) { b.Spec.Ports = nil }, "spec.ports: Required"},
+		"many ports":              {func(b *LoadBalancer) { b.Spec.Ports = many[1:] }, ""},
+		"too many ports":          {func(b *LoadBalancer) { b.Spec.Ports = many }, "spec.ports: Too many"},
+		"port 0":                  {func(b *LoadBalancer) { b.Spec.Ports[0].Port = 0 }, "spec.ports[0].port"},
+		"too high a targetPort":   {func(b *LoadBalancer) { b.Spec.Ports[0].TargetPort = 65536 }, "spec.ports[0].targetPort"},
+		"ICMP":                    {func(b *LoadBalancer) { b.Spec.Ports[0].Protocol = ProtocolICMP }, "spec.ports[0].protocol: Unsupported"},
+		"no protocol":             {func(b *LoadBalancer) { b.Spec.Ports[0].Protocol = "" }, "spec.ports[0].protocol"},
+		"a port twice": {func(b *LoadBalancer) {
+			b.Spec.Ports = append(b.Spec.Ports, LoadBalancerPort{Protocol: ProtocolTCP, Port: 443})
+		}, "spec.ports[1]: Duplicate"},
+		"a port of both protocols": {func(b *LoadBalancer) {
+			b.Spec.Ports = append(b.Spec.Ports, LoadBalancerPort{Protocol: ProtocolUDP, Port: 443})
+		}, ""},
+		"all interfaces of the VPC": {func(b *LoadBalancer) { b.Spec.Targets = metav1.LabelSelector{} }, "spec.targets: Required"},
+		"a label that is none":      {func(b *LoadBalancer) { b.Spec.Targets.MatchLabels["app"] = "a b" }, "spec.targets.matchLabels"},
+		"an expression": {func(b *LoadBalancer) {
+			b.Spec.Targets = metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Exists"}}}
+		}, ""},
+		"an expression that is none": {func(b *LoadBalancer) {
+			b.Spec.Targets.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "app", Operator: "In"}}
+		}, "spec.targets.matchExpressions[0].values: Required"},
+		"a check of no port":           {func(b *LoadBalancer) { b.Spec.HealthCheck.Port = 0 }, "spec.healthCheck.port"},
+		"an affinity that we have not": {func(b *LoadBalancer) { b.Spec.SessionAffinity = "Cookie" }, "spec.sessionAffinity: Unsupported"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := aBalancer()
+			c.change(b)
+			wants(t, b.Validate(ctx), c.want)
+			wants(t, b.ValidateUpdate(ctx, b), c.want)
+		})
+	}
+}
+
+func TestLoadBalancerUpdate(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		change func(*LoadBalancer)
+		want   string
+	}{
+		"other ports, targets and checks": {func(b *LoadBalancer) {
+			b.Spec.Ports, b.Spec.Targets.MatchLabels = []LoadBalancerPort{{Protocol: ProtocolUDP, Port: 53}}, map[string]string{"app": "dns"}
+			b.Spec.HealthCheck, b.Spec.SessionAffinity = nil, ""
+		}, ""},
+		"another VPC":        {func(b *LoadBalancer) { b.Spec.VPCRef.Name = "other" }, "spec.vpcRef"},
+		"another Subnet":     {func(b *LoadBalancer) { b.Spec.SubnetRef.Name = "other" }, "spec.subnetRef"},
+		"another address":    {func(b *LoadBalancer) { b.Spec.Addresses[0] = "other" }, "spec.addresses"},
+		"one address less":   {func(b *LoadBalancer) { b.Spec.Addresses = b.Spec.Addresses[:1] }, "spec.addresses"},
+		"no address by name": {func(b *LoadBalancer) { b.Spec.Addresses = nil }, "spec.addresses"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := aBalancer()
+			c.change(b)
+			wants(t, b.ValidateUpdate(ctx, aBalancer()), c.want)
+		})
+	}
+	b := aBalancer()
+	b.Status.Addresses = []string{"10.0.0.5"}
+	if b.PrepareForCreate(ctx); b.Status.Addresses != nil || len(b.Finalizers) > 0 {
+		t.Errorf("a new one has the status %v and the finalizers %v", b.Status, b.Finalizers)
+	}
+	if got := b.SelectableFields().Get("spec.vpcRef.name"); got != "main" {
+		t.Errorf("spec.vpcRef.name = %q", got)
+	}
+}

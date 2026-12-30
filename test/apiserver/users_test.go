@@ -197,7 +197,7 @@ func TestDiscoveryAndApply(t *testing.T) {
 	for _, r := range l.APIResources {
 		names = append(names, r.Name+":"+r.SingularName)
 	}
-	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:", "securitygroups:securitygroup"} {
+	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:", "securitygroups:securitygroup", "loadbalancers:loadbalancer", "loadbalancers/status:"} {
 		if !strings.Contains(strings.Join(names, " ")+" ", want+" ") {
 			t.Errorf("%s is missing in %v", want, names)
 		}
