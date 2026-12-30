@@ -45,13 +45,15 @@ type (
 		Ipv6RaConfigs map[string]string `ovsdb:"ipv6_ra_configs"`
 	}
 	logicalSwitch struct {
-		UUID        string            `ovsdb:"_uuid"`
-		Name        string            `ovsdb:"name"`
-		Ports       []string          `ovsdb:"ports"`
-		ACLs        []string          `ovsdb:"acls"`
-		QosRules    []string          `ovsdb:"qos_rules"`
-		OtherConfig map[string]string `ovsdb:"other_config"`
-		ExternalIDs map[string]string `ovsdb:"external_ids"`
+		UUID              string            `ovsdb:"_uuid"`
+		Name              string            `ovsdb:"name"`
+		Ports             []string          `ovsdb:"ports"`
+		ACLs              []string          `ovsdb:"acls"`
+		QosRules          []string          `ovsdb:"qos_rules"`
+		LoadBalancerGroup []string          `ovsdb:"load_balancer_group"`
+		Copp              *string           `ovsdb:"copp"`
+		OtherConfig       map[string]string `ovsdb:"other_config"`
+		ExternalIDs       map[string]string `ovsdb:"external_ids"`
 	}
 	logicalSwitchPort struct {
 		UUID          string            `ovsdb:"_uuid"`
@@ -70,12 +72,13 @@ type (
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	acl struct {
-		UUID      string `ovsdb:"_uuid"`
-		Direction string `ovsdb:"direction"`
-		Priority  int    `ovsdb:"priority"`
-		Match     string `ovsdb:"match"`
-		Action    string `ovsdb:"action"`
-		Label     int    `ovsdb:"label"` // the mark of the connections that it lets through, 0: none
+		UUID      string            `ovsdb:"_uuid"`
+		Direction string            `ovsdb:"direction"`
+		Priority  int               `ovsdb:"priority"`
+		Match     string            `ovsdb:"match"`
+		Action    string            `ovsdb:"action"`
+		Label     int               `ovsdb:"label"` // the mark of the connections that it lets through, 0: none
+		Options   map[string]string `ovsdb:"options"`
 	}
 	portGroup struct {
 		UUID        string            `ovsdb:"_uuid"`
@@ -89,6 +92,27 @@ type (
 		Name        string            `ovsdb:"name"`
 		Addresses   []string          `ovsdb:"addresses"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
+	}
+	loadBalancer struct {
+		UUID            string            `ovsdb:"_uuid"`
+		Name            string            `ovsdb:"name"`
+		Vips            map[string]string `ovsdb:"vips"` // the targets of each address with a port
+		Protocol        *string           `ovsdb:"protocol"`
+		HealthCheck     []string          `ovsdb:"health_check"`
+		IPPortMappings  map[string]string `ovsdb:"ip_port_mappings"` // the port of a target, and where its checks come from
+		SelectionFields []string          `ovsdb:"selection_fields"`
+		Options         map[string]string `ovsdb:"options"`
+		ExternalIDs     map[string]string `ovsdb:"external_ids"`
+	}
+	loadBalancerGroup struct {
+		UUID         string   `ovsdb:"_uuid"`
+		Name         string   `ovsdb:"name"`
+		LoadBalancer []string `ovsdb:"load_balancer"`
+	}
+	loadBalancerHealthCheck struct {
+		UUID    string            `ovsdb:"_uuid"`
+		Vip     string            `ovsdb:"vip"`
+		Options map[string]string `ovsdb:"options"`
 	}
 	// qos limits the bandwidth of what it matches: "rate" in kbit/s, and "burst" in kbit.
 	qos struct {
@@ -117,6 +141,15 @@ type (
 		Rate   int    `ovsdb:"rate"`
 	}
 
+	// serviceMonitor is one health check, and what came out of it.
+	serviceMonitor struct {
+		UUID        string  `ovsdb:"_uuid"`
+		LogicalPort string  `ovsdb:"logical_port"`
+		IP          string  `ovsdb:"ip"`
+		Port        int     `ovsdb:"port"`
+		Protocol    *string `ovsdb:"protocol"`
+		Status      *string `ovsdb:"status"`
+	}
 	chassis struct {
 		UUID        string            `ovsdb:"_uuid"`
 		Name        string            `ovsdb:"name"`
@@ -163,8 +196,9 @@ var (
 		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{},
 		"Logical_Switch": &logicalSwitch{}, "Logical_Switch_Port": &logicalSwitchPort{},
 		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "Port_Group": &portGroup{}, "Address_Set": &addressSet{}, "QoS": &qos{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
+		"Load_Balancer": &loadBalancer{}, "Load_Balancer_Group": &loadBalancerGroup{}, "Load_Balancer_Health_Check": &loadBalancerHealthCheck{},
 	}
-	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}}
+	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}, "Service_Monitor": &serviceMonitor{}}
 	openVSwitch = map[string]model.Model{
 		"Open_vSwitch": &ovsRoot{}, "Bridge": &ovsBridge{}, "Port": &ovsPort{}, "Interface": &ovsInterface{},
 	}
@@ -255,11 +289,12 @@ func (r refused) Unwrap() error { return r.error }
 
 // changes collects the operations of a transaction. The first mistake stays in err.
 type changes struct {
-	c    client.Client
-	ops  []ovsdb.Operation
-	left []string // see vpcChange
-	n    int
-	err  error
+	c     client.Client
+	ops   []ovsdb.Operation
+	left  []string // see vpcChange
+	again []string // the same
+	n     int
+	err   error
 }
 
 func (t *changes) add(ops []ovsdb.Operation, err error) {

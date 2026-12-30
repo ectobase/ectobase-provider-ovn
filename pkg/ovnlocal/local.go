@@ -54,8 +54,10 @@ type Mistakes struct {
 	VPCs map[types.UID]error
 	// Ports are those that stay closed, as their Endpoint is wrong.
 	Ports error
-	// LeftOut are the rules of groups that stay closed, as they need more than Config.GroupFlows.
+	// LeftOut are the rules of groups that stay closed, as they need more than Config.GroupFlows, and Refused the load
+	// balancers whose clients are refused here for the same reason.
 	LeftOut []v1alpha1.LeftOut
+	Refused []types.UID
 }
 
 // VPC is a VPC with its interfaces.
@@ -66,6 +68,8 @@ type VPC struct {
 	// Groups are its security groups, by their own name. One that an Endpoint names and that is not here
 	// allows nothing.
 	Groups map[string]v1alpha1.GroupStateSpec
+	// Balancers are its load balancers.
+	Balancers map[types.UID]v1alpha1.BalancerStateSpec
 }
 
 // Config says where the OVN of the host is.
@@ -77,7 +81,7 @@ type Config struct {
 	Northbound, Southbound, OpenVSwitch string
 	// RunDir is where ovs-vswitchd has its pid file and its control socket.
 	RunDir string
-	// GroupFlows is how many flows the groups of one VPC may take. 0: as many as they need.
+	// GroupFlows is how many flows the groups and load balancers of one VPC may take. 0: as many as they need.
 	GroupFlows int
 	// Links is for the network namespace of the taps. Nil: that of the process.
 	Links *netlink.Handle
@@ -101,6 +105,9 @@ type Local struct {
 	// closed are the attachments that Close was called for: an Apply that has an older State must
 	// not open them again. State.Over takes them away.
 	closed map[string]bool
+
+	health sync.Mutex           // for since
+	since  map[string]time.Time // when Health saw each check for the first time
 }
 
 // New connects to the databases. It fails if they are not there, or are not set up for this host.
@@ -159,17 +166,18 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	}
 	l.taps.Unlock()
 	open, wrong := openPorts(l.Host, want)
-	var left []v1alpha1.LeftOut
+	mistakes := Mistakes{Ports: wrong}
 	err := errors.Join(
 		l.closeOthers(ctx, open),
 		l.applyHosts(ctx, want.Hosts),
-		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &left),
+		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &mistakes),
 		l.open(ctx, open),
 	)
 	if err == nil {
 		l.want = &want
 	}
-	return Mistakes{VPCs: maps.Clone(l.broken), Ports: wrong, LeftOut: left}, err
+	mistakes.VPCs = maps.Clone(l.broken)
+	return mistakes, err
 }
 
 // Filled returns once ovn-northd has worked out what ovn-controller needs for the last Apply. If the
@@ -244,11 +252,11 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	limit, err := l.learning(ctx)
+	limit, err := l.limited(ctx)
 	if err != nil {
 		return err
 	}
-	vpcs, _, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, l.want.Moved, limit, l.broken)
+	vpcs, err := l.vpcChanges(ctx, l.want.VPCs, l.want.Limits, l.want.Moved, limit, l.broken, &Mistakes{})
 	if err != nil {
 		return err
 	}
@@ -269,7 +277,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || limit == "" {
+	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || limit == nil {
 		return errors.New("the databases were changed since")
 	}
 	return nil

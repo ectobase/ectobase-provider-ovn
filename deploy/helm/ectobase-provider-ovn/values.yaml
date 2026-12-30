@@ -149,8 +149,8 @@ node:
     vm-connections-per-vcpu: 8000
     vm-packets-max: 0
     vm-packets-per-vcpu: 0
-    # How many flows the security groups of one VPC may take on a host. What does not fit stays closed, and
-    # the SecurityGroup says so. 0: no limit.
+    # How many flows the security groups and load balancers of one VPC may take on a host. What does not fit stays closed, and
+    # the SecurityGroup or LoadBalancer says so. 0: no limit.
     vpc-group-flows: 200000
   extraArgs: []
   resources:

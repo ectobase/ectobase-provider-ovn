@@ -32,14 +32,15 @@ type noOVN struct{ taps map[string]bool }
 func (noOVN) Apply(context.Context, ovnlocal.State) (ovnlocal.Mistakes, error) {
 	return ovnlocal.Mistakes{}, nil
 }
-func (noOVN) Filled(context.Context) error                { return nil }
-func (noOVN) Settled(context.Context) error               { return nil }
-func (noOVN) Unlimited(context.Context) (string, error)   { return "", nil }
-func (noOVN) Close(context.Context, string, string) error { return nil }
-func (o noOVN) Ensure(name string, _ int32) error         { o.taps[name] = true; return nil }
-func (o noOVN) Delete(name string) error                  { delete(o.taps, name); return nil }
-func (o noOVN) List() ([]string, error)                   { return slices.Collect(maps.Keys(o.taps)), nil }
-func (noOVN) InUse(string) (bool, error)                  { return false, nil }
+func (noOVN) Filled(context.Context) error                       { return nil }
+func (noOVN) Settled(context.Context) error                      { return nil }
+func (noOVN) Unlimited(context.Context) (string, error)          { return "", nil }
+func (noOVN) Close(context.Context, string, string) error        { return nil }
+func (noOVN) Health(context.Context) ([]v1alpha1.Checked, error) { return nil, nil }
+func (o noOVN) Ensure(name string, _ int32) error                { o.taps[name] = true; return nil }
+func (o noOVN) Delete(name string) error                         { delete(o.taps, name); return nil }
+func (o noOVN) List() ([]string, error)                          { return slices.Collect(maps.Keys(o.taps)), nil }
+func (noOVN) InUse(string) (bool, error)                         { return false, nil }
 
 // machine is a Node without its loops, whose VPC is in effect. Before the first order it does not know its
 // HostState, and tidies nothing.

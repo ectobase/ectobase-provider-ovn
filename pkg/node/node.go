@@ -42,6 +42,7 @@ type Local interface {
 	Settled(ctx context.Context) error
 	Unlimited(ctx context.Context) (string, error)
 	Close(ctx context.Context, attachment, tap string) error
+	Health(ctx context.Context) ([]v1alpha1.Checked, error)
 }
 
 // Taps are the agent's taps. Their names begin with TapPrefix.
@@ -172,8 +173,11 @@ type Node struct {
 	trouble string
 	// flaw is what is wrong with single VPCs or VMs. The host is ready all the same.
 	flaw string
-	// leftOut are the rules of groups that are not in effect here.
+	// leftOut are the rules of groups that are not in effect here, and refused the load balancers.
 	leftOut []v1alpha1.LeftOut
+	refused []types.UID
+	// checked is which health checks the VMs of this host pass.
+	checked []v1alpha1.Checked
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
@@ -234,7 +238,7 @@ func New(cfg Config) (*Node, error) {
 func (n *Node) Run(ctx context.Context) {
 	n.follow.run(ctx)
 	var wg sync.WaitGroup
-	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.reportAlways} {
+	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.checkAlways, n.reportAlways} {
 		wg.Go(func() { loop(ctx) })
 	}
 	wg.Wait()
@@ -479,6 +483,10 @@ func (n *Node) apply(ctx context.Context) error {
 		n.leftOut = wrong.LeftOut
 		n.cfg.Log.Info("what of the groups stays closed, as it needs too many flows", "now", n.leftOut)
 	}
+	if !slices.Equal(n.refused, wrong.Refused) {
+		n.refused = wrong.Refused
+		n.cfg.Log.Info("the load balancers that refuse the VMs of this host, as they need too many flows", "now", n.refused)
+	}
 	if slices.Contains(s.close, string(s.uid)) && s.dropped(n.cfg.Host, string(s.uid)) {
 		n.begun = s.uid
 	}
@@ -647,6 +655,29 @@ func (n *Node) advance(s *seen) {
 	n.applied = &s.version
 }
 
+// checkEvery is how often the agent looks at the health of the targets. OVN checks them once a second.
+const checkEvery = 500 * time.Millisecond
+
+// checkAlways reads which targets of load balancers are healthy, and rings when that changes.
+func (n *Node) checkAlways(ctx context.Context) {
+	for wait(ctx, checkEvery) {
+		local, err := n.ovn()
+		if err != nil {
+			continue
+		}
+		now, err := local.Health(ctx)
+		if err != nil {
+			continue // OVN is away, and applyAlways says so. What was said last stays.
+		}
+		n.mu.Lock()
+		if !equality.Semantic.DeepEqual(n.checked, now) {
+			n.checked = now
+			n.news.ring()
+		}
+		n.mu.Unlock()
+	}
+}
+
 // reportAlways writes the status of the own HostState: as a sign of life, and at once when there is news.
 func (n *Node) reportAlways(ctx context.Context) {
 	tick := time.NewTicker(n.cfg.Renew)
@@ -688,7 +719,7 @@ func (n *Node) report(ctx context.Context) error {
 	status := map[string]any{
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
 		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
-		"leftOut": n.leftOut,
+		"leftOut": n.leftOut, "refused": n.refused, "checked": n.checked,
 	}
 	n.mu.Unlock()
 	// Only if it is still the same HostState: another one begins anew.

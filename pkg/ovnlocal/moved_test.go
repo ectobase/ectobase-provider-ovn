@@ -4,6 +4,7 @@
 package ovnlocal
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ func written(t *testing.T, v VPC, help Help, have *vpcRows) *vpcRows {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows.groups, _ = groupsOf("h1", "v", v, 0)
+	rows.groups, _, _ = groupsOf("h1", "v", v, 0)
 	moved := map[string]Help{}
 	if help != 0 {
 		moved["x"] = help
@@ -173,12 +174,12 @@ func TestHelpRules(t *testing.T) {
 		`from-lport 1030 "inport == @db && ip4.dst == $web4 && (tcp.src == {80} || 6000 <= tcp.src <= 6010)` + answer + "78",
 		`from-lport 1030 "inport == @db && ip6.dst == $web6 && (tcp.src == {80} || 6000 <= tcp.src <= 6010)` + answer + "78",
 	}
-	_, room, _ := fit(rulesOfAll(v), "v", 100_000)
+	_, room, _, _ := fit(rulesOfAll(v), "v", 100_000)
 	all := 100_000 - room
 	for most, want := range map[int][]string{
 		0: slices.Concat(is, small, middle, large), 2 * all: slices.Concat(is, small, middle, large), all + 25: slices.Concat(is, small, middle), all + 10: slices.Concat(is, small), all: is,
 	} {
-		rows, left := groupsOf("h1", "v", v, most)
+		rows, left, _ := groupsOf("h1", "v", v, most)
 		rows.help("h1", "v", v, map[string]Help{"moved vm": HelpBegins, "moved free": HelpBegins}, &vpcRows{})
 		if left != nil {
 			t.Errorf("of %d flows, %v is left out", most, left)
@@ -190,7 +191,10 @@ func TestHelpRules(t *testing.T) {
 			}
 			got = append(got, name+": "+strings.Join(g.members, " "))
 			for _, a := range g.acls {
-				got = append(got, read.Replace(a.key()))
+				if after := a.Options["apply-after-lb"] == "true"; after != (a.Direction == "from-lport") {
+					t.Errorf("OVN goes through this rule before or after the load balancers, and not with the others: %s", a.key())
+				}
+				got = append(got, read.Replace(strings.TrimSuffix(a.key(), fmt.Sprintf(" %q", a.Options))))
 			}
 		}
 		slices.Sort(got)
@@ -206,6 +210,6 @@ func TestHelpRules(t *testing.T) {
 
 // rulesOfAll are the rules of a VPC with their flows.
 func rulesOfAll(v VPC) []*peerRules {
-	rows, _ := groupsOf("h1", "v", v, 0)
+	rows, _, _ := groupsOf("h1", "v", v, 0)
 	return rows.rules
 }

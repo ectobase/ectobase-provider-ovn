@@ -67,7 +67,11 @@ const (
 // could go on by the help.
 func (want *groupRows) help(host string, uid types.UID, v VPC, moved map[string]Help, have *vpcRows) {
 	rule := func(kind, direction, port string, priority, label int, match string) *acl {
-		return &acl{Direction: direction, Priority: priority, Match: fmt.Sprintf("%s == @%s && %s", port, groupName(kind, uid, ""), match), Action: "allow-related", Label: label}
+		a := &acl{Direction: direction, Priority: priority, Match: fmt.Sprintf("%s == @%s && %s", port, groupName(kind, uid, ""), match), Action: "allow-related", Label: label}
+		if direction == "from-lport" {
+			a.Options = afterBalancer
+		}
+		return a
 	}
 	is := func(mark int) string { return fmt.Sprintf("tcp.flags[1] == 0 && ct.est && ct_label.label == %d", mark) }
 	answers := map[string]bool{} // the groups with a VM that gets the answers to their rules

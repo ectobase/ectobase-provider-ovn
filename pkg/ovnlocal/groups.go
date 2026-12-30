@@ -41,6 +41,10 @@ const (
 	outAlways = 3001 // always
 )
 
+// afterBalancer lets a rule for what comes from a VM see where it goes in the end, and not the address of a load
+// balancer. All of them have it, as OVN goes through the others before.
+var afterBalancer = map[string]string{"apply-after-lb": "true"}
+
 // groupRows are the port groups and the address sets of a VPC, by name. OVN has one name space for all VPCs.
 type groupRows struct {
 	ports map[string]*portGroupRows
@@ -76,12 +80,15 @@ type peerRules struct {
 	// move.
 	answers     []*acl
 	answerFlows int
+	// balancer: it is none of all that, but a load balancer, which takes its flows from the same bound.
+	balancer types.UID
 }
 
 // groupsOf turns the groups of a VPC into rows: those that have a VM on this host, and the addresses of
 // those that their rules name. The addresses cost flows, two for each in every subnet in which the
-// rule applies. If all that takes more than most (0: no bound), the largest stay out.
-func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha1.LeftOut) {
+// rule applies. If all that takes more than most (0: no bound), with the load balancers of the VPC, the largest stay
+// out: the rules that are left out, and the load balancers that are.
+func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha1.LeftOut, []types.UID) {
 	rows := groupRows{ports: map[string]*portGroupRows{}, sets: map[string]*addressSet{}}
 	add := func(kind, group, port string, acls ...*acl) { rows.add(uid, kind, group, port, acls...) }
 	here, subnets := map[string]int{}, map[string]map[types.UID]bool{}
@@ -93,6 +100,9 @@ func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha
 		if len(e.Groups) == 0 {
 			add("open", "", name, openRules(groupName("open", uid, ""), v.Subnets)...)
 			continue
+		}
+		if len(v.Balancers) > 0 {
+			add("self", "", name, self(groupName("self", uid, ""), v)...)
 		}
 		limited := false
 		for _, g := range e.Groups {
@@ -108,7 +118,7 @@ func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha
 			here[g]++
 		}
 		if limited {
-			add("limited", "", name, &acl{Direction: "from-lport", Priority: outDrop, Match: "inport == @" + groupName("limited", uid, "") + " && ip", Action: "drop"})
+			add("limited", "", name, &acl{Direction: "from-lport", Priority: outDrop, Match: "inport == @" + groupName("limited", uid, "") + " && ip", Action: "drop", Options: afterBalancer})
 		}
 	}
 
@@ -133,8 +143,12 @@ func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha
 			all = append(all, rulesOf(uid, g, "from-lport", v.Groups[g].Egress, members, cost)...)
 		}
 	}
+	for _, id := range slices.Sorted(maps.Keys(v.Balancers)) {
+		all = append(all, &peerRules{balancer: id, flows: balancerFlows(v.Balancers[id], len(v.Subnets))})
+	}
 	var left []v1alpha1.LeftOut
-	rows.rules, rows.room, left = fit(all, uid, most)
+	var refused []types.UID
+	rows.rules, rows.room, left, refused = fit(all, uid, most)
 	for _, r := range rows.rules {
 		g := rows.ports[groupName("g", uid, r.group)]
 		for _, a := range r.acls {
@@ -148,7 +162,7 @@ func groupsOf(host string, uid types.UID, v VPC, most int) (groupRows, []v1alpha
 			rows.sets[name] = &addressSet{Name: name, Addresses: members[r.peer][f], ExternalIDs: map[string]string{vpcID: string(uid), groupID: r.peer}}
 		}
 	}
-	return rows, left
+	return rows, left, refused
 }
 
 // add puts a port into a port group. The rules are those of a new one.
@@ -206,11 +220,13 @@ func openRules(group string, subnets []subnet) []*acl {
 // the same addresses in a second one would cost all their flows again.
 func rulesOf(vpc types.UID, group, direction string, rules []v1alpha1.GroupRule, members map[string][2][]string, cost func(addresses, ports int) int) []*peerRules {
 	port, side, priority := "outport", "src", inRule
-	back := acl{Direction: "from-lport", Priority: outMiddle, Action: "allow-related", Label: markOut}
+	var options map[string]string
+	back := acl{Direction: "from-lport", Priority: outMiddle, Action: "allow-related", Label: markOut, Options: afterBalancer}
 	backPort, backSide := "inport", "dst"
 	if direction == "from-lport" {
 		port, side, priority, backPort, backSide = backPort, backSide, outRule, port, side
-		back.Direction, back.Priority, back.Label = "to-lport", inMiddle, markIn
+		options = afterBalancer
+		back.Direction, back.Priority, back.Label, back.Options = "to-lport", inMiddle, markIn, nil
 	}
 	type peer struct{ group, prefix string }
 	by := map[peer][]v1alpha1.PortRange{}
@@ -246,7 +262,7 @@ func rulesOf(vpc types.UID, group, direction string, rules []v1alpha1.GroupRule,
 				if m.match != "" {
 					match += " && " + m.match
 				}
-				rule.acls = append(rule.acls, &acl{Direction: direction, Priority: priority, Match: match, Action: "allow-related"})
+				rule.acls = append(rule.acls, &acl{Direction: direction, Priority: priority, Match: match, Action: "allow-related", Options: options})
 				rule.flows += cost(count, m.flows)
 				if m.match != "" && !strings.Contains(m.match, "tcp") {
 					continue
@@ -329,7 +345,7 @@ func portMatch(protocol string, ports []v1alpha1.PortRange) (string, int) {
 
 // fit leaves out the largest until the rest needs no more than most flows. All customers of a host share
 // its OVN, so none of them may fill it. What stays out stays closed.
-func fit(all []*peerRules, vpc types.UID, most int) (kept []*peerRules, room int, left []v1alpha1.LeftOut) {
+func fit(all []*peerRules, vpc types.UID, most int) (kept []*peerRules, room int, left []v1alpha1.LeftOut, refused []types.UID) {
 	sum := 0
 	for _, r := range all {
 		sum += r.flows
@@ -337,18 +353,24 @@ func fit(all []*peerRules, vpc types.UID, most int) (kept []*peerRules, room int
 	slices.SortStableFunc(all, func(a, b *peerRules) int { return cmp.Compare(b.flows, a.flows) })
 	out := map[string][]string{}
 	for len(all) > 0 && most > 0 && sum > most {
-		name := dataplane.GroupStateName(vpc, all[0].group)
-		out[name] = append(out[name], all[0].peer)
+		if id := all[0].balancer; id != "" {
+			refused = append(refused, id)
+		} else {
+			name := dataplane.GroupStateName(vpc, all[0].group)
+			out[name] = append(out[name], all[0].peer)
+		}
 		sum, all = sum-all[0].flows, all[1:]
 	}
 	for _, name := range slices.Sorted(maps.Keys(out)) {
 		slices.Sort(out[name])
 		left = append(left, v1alpha1.LeftOut{Group: name, Peers: slices.Compact(out[name])})
 	}
+	slices.Sort(refused)
+	all = slices.DeleteFunc(all, func(r *peerRules) bool { return r.balancer != "" })
 	if most == 0 {
-		return all, -1, left
+		return all, -1, left, refused
 	}
-	return all, most - sum, left
+	return all, most - sum, left, refused
 }
 
 // groups turns the port groups and address sets that are there into want. ports are the UUIDs of the ports

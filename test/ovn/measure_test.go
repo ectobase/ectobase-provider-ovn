@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
@@ -354,4 +355,197 @@ func memoryOf(t *testing.T, h string) (mb int) {
 		mb += n / 1024
 	}
 	return mb
+}
+
+// What do load balancers cost a host in a VPC with 5,000 VMs in 10 subnets, and what does a new connection pay for
+// them? Does it hurt the others on a host if a VM knocks at one that refuses all? It is no test: it takes some minutes,
+// prints three tables, and runs only if it is named.
+func TestMeasureBalancers(t *testing.T) {
+	if !strings.Contains(flag.Lookup("test.run").Value.String(), "Measure") {
+		t.Skip("make test-ovn RUN=TestMeasureBalancers KEEP=1")
+	}
+	defer func(d time.Duration) { patience = d }(patience)
+	patience = 3 * time.Minute
+	w, c, _, targets := balancerWorld(t)
+	x := w.boot("b", "one", "x", 11, "h1")
+	x.place()
+	out := &strings.Builder{}
+	calls := func(what string, at netip.Addr, port uint16) {
+		var took []time.Duration
+		for range 2000 {
+			began := time.Now()
+			k, err := c.call(at, port)
+			must(t, err)
+			took = append(took, time.Since(began))
+			_ = k.Close()
+		}
+		slices.Sort(took)
+		fmt.Fprintf(out, "%-42s median %4d µs, 99 percent %4d µs\n", what, took[1000].Microseconds(), took[1980].Microseconds())
+	}
+	fmt.Fprintf(out, "%d CPUs. A new connection, until the first answer:\n", runtime.NumCPU())
+	w.apply()
+	calls("directly", targets[1].v4, 8080)
+	w.balance("a", "lb", w.balancer("a", targets...))
+	w.apply()
+	w.healthy(targets...)
+	calls("directly, in a VPC with a load balancer", targets[1].v4, 8080)
+	calls("through the load balancer", vip4, 80)
+
+	// Nobody is healthy. How long does DHCP take for a VM of another customer meanwhile?
+	b := w.balancer("a", targets...)
+	w.balance("a", "lb", b)
+	w.apply()
+	knock := func() func() int {
+		stop, sent := make(chan struct{}), atomic.Int64{}
+		var fd int
+		c.inside(func() (err error) {
+			fd, err = unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_TCP)
+			return err
+		})
+		var all sync.WaitGroup
+		for i := range 2 {
+			all.Go(func() {
+				for port := uint16(1024 + i); ; port += 2 {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if unix.Sendto(fd, segment(netip.AddrPortFrom(c.v4, max(port, 1024)), netip.AddrPortFrom(vip4, 80), syn), 0, &unix.SockaddrInet4{Addr: vip4.As4()}) == nil {
+						sent.Add(1)
+					}
+				}
+			})
+		}
+		return func() int { close(stop); all.Wait(); _ = unix.Close(fd); return int(sent.Load()) }
+	}
+	cpu := func() int {
+		b, err := os.ReadFile("/proc/" + strings.TrimSpace(output("systemctl", "show", "-P", "MainPID", "h1-ovn-controller")) + "/stat")
+		must(t, err)
+		f := strings.Fields(string(b)[strings.LastIndex(string(b), ")")+1:])
+		user, _ := strconv.Atoi(f[11])
+		system, _ := strconv.Atoi(f[12])
+		return user + system
+	}
+	fmt.Fprintf(out, "\nA VM knocks at a load balancer that refuses, all it can. A VM of another VPC gets its addresses by DHCP:\n")
+	for _, how := range []string{"nobody knocks", "with the limit", "without a limit"} {
+		if how == "without a limit" {
+			on(t, "h1", "ovn-nbctl", "--wait=hv", "clear", "logical_switch", "a-one", "copp")
+		} else {
+			w.apply("h1")
+		}
+		end := func() int { return 0 }
+		began, used := time.Now(), cpu()
+		if how != "nobody knocks" {
+			end = knock()
+			time.Sleep(3 * time.Second)
+		}
+		asked := time.Now()
+		lease := "none"
+		if x.leased() == "" {
+			lease = fmt.Sprintf("%d ms", time.Since(asked).Milliseconds())
+		}
+		time.Sleep(time.Second)
+		n, took := end(), time.Since(began)
+		fmt.Fprintf(out, "%-18s %8d a second, DHCP took %8s, ovn-controller used %3.0f %% of a CPU\n", how, int(float64(n)/took.Seconds()), lease, float64(cpu()-used)/took.Seconds())
+	}
+	w.apply("h1")
+
+	// From here on only h1 hears of it: a VPC of its own, with 100 of the VMs here.
+	const members, subnets, here = 5000, 10, 100
+	v := ovnlocal.VPC{VPCStateSpec: v1alpha1.VPCStateSpec{Number: 1000, MTU: 1500}, Endpoints: map[string]v1alpha1.EndpointSpec{}}
+	for s := range subnets {
+		sub := v1alpha1.SubnetState{UID: types.UID(fmt.Sprintf("s%d", s)), Number: int32(1001 + s), IPv4: fmt.Sprintf("10.1.%d.0/22", 4*s), IPv6: fmt.Sprintf("fd00:0:1:%d::/64", s)}
+		v.Subnets = append(v.Subnets, sub)
+		a4, a6 := netip.MustParsePrefix(sub.IPv4).Addr().Next(), netip.MustParsePrefix(sub.IPv6).Addr().Next()
+		for i := range members / subnets {
+			a4, a6 = a4.Next(), a6.Next()
+			e := v1alpha1.EndpointSpec{VPC: "v", Subnet: sub.UID, Number: int32(i + 10), Addresses: []string{a4.String(), a6.String()}, Place: &v1alpha1.Place{Host: "h2", Attachment: "at"}}
+			if i < here/subnets {
+				e.Place.Host = "h1"
+			}
+			v.Endpoints[fmt.Sprintf("e%d-%d", s, i)] = e
+		}
+	}
+	w.vpcs = map[types.UID]ovnlocal.VPC{"v": v}
+	var ports []string
+	for s := range subnets {
+		for i := range here / subnets {
+			n := fmt.Sprintf("e%d-%d", s, i)
+			ports = append(ports, "--", "add-port", "br-int", "i-"+n, "--", "set", "interface", "i-"+n, "type=internal", "external_ids:iface-id="+n, "external_ids:iface-id-ver=at")
+			t.Cleanup(func() { output("lab", "on", "h1", "ovs-vsctl", "--if-exists", "del-port", "i-"+n) })
+		}
+	}
+	w.apply("h1")
+	on(t, "h1", append([]string{"ovs-vsctl"}, ports[1:]...)...)
+	flows := func() int {
+		_, n, _ := strings.Cut(on(t, "h1", "ovs-ofctl", "-O", "OpenFlow15", "dump-aggregate", "br-int"), "flow_count=")
+		f, err := strconv.Atoi(strings.TrimSpace(n))
+		must(t, err)
+		return f
+	}
+	on(t, "h1", "ovn-nbctl", "--wait=hv", "sync")
+	none := flows()
+	// The agent waits for Open vSwitch, also after no change.
+	var idle []time.Duration
+	for range 5 {
+		began := time.Now()
+		w.apply("h1")
+		idle = append(idle, time.Since(began))
+	}
+	slices.Sort(idle)
+	fmt.Fprintf(out, "\nOne host with %d VMs, in a VPC with %d in %d subnets: %d flows, %d MB for OVN and Open vSwitch\n", here, members, subnets, none, memoryOf(t, "h1"))
+	fmt.Fprintf(out, "The times are those beyond the %d ms that the agent takes if nothing changes\n", idle[2].Milliseconds())
+	fmt.Fprintf(out, "%-34s %14s %14s %8s %10s %12s %12s\n", "load balancers, targets of each", "flows more", "we count", "MB", "all come", "one is ill", "one is new")
+	spec := func(lb, n int) v1alpha1.BalancerStateSpec {
+		b := v1alpha1.BalancerStateSpec{VPC: "v", Subnet: "s0", Addresses: []string{fmt.Sprintf("10.1.3.%d", 1+lb%250), fmt.Sprintf("fd00:0:1:0::f%x", lb)}, Ports: []v1alpha1.BalancerPort{{Protocol: "TCP", Port: int32(80 + lb/250), TargetPort: int32(30000 + lb)}}}
+		for i := range n {
+			e := fmt.Sprintf("e%d-%d", i%subnets, (lb+i/subnets)%(members/subnets))
+			b.Targets = append(b.Targets, v1alpha1.BalancerTarget{Endpoint: types.UID(e), Healthy: b.ChecksOf(v.Endpoints[e].Addresses)})
+		}
+		for s := range subnets {
+			b.Sources = append(b.Sources, v1alpha1.CheckSource{Subnet: types.UID(fmt.Sprintf("s%d", s)), Addresses: []string{fmt.Sprintf("10.1.%d.250", 4*s+3), fmt.Sprintf("fd00:0:1:%d::fe", s)}})
+		}
+		return b
+	}
+	for _, n := range [][2]int{{1, 10}, {100, 10}, {1000, 10}, {100, 100}, {100, 250}} {
+		counted := 0
+		for lb := range n[0] {
+			b := spec(lb, n[1])
+			counted += len(b.Addresses) * len(b.Ports) * (2*subnets + 2 + len(b.Targets))
+			w.balance("v", types.UID(fmt.Sprintf("lb-%d", lb)), b)
+		}
+		time.Sleep(time.Second)
+		began := time.Now()
+		w.apply("h1")
+		come := time.Since(began)
+		var ill, fresh []time.Duration
+		for i := range 10 {
+			b := spec(0, n[1])
+			if i%2 == 0 {
+				b.Targets[1].Healthy = nil
+			}
+			w.balance("v", "lb-0", b)
+			began := time.Now()
+			w.apply("h1")
+			ill = append(ill, time.Since(began))
+		}
+		for i := range 5 {
+			w.balance("v", "new", spec(n[0]+i, n[1]))
+			began := time.Now()
+			w.apply("h1")
+			fresh = append(fresh, time.Since(began))
+		}
+		slices.Sort(ill)
+		slices.Sort(fresh)
+		now := w.vpcs["v"]
+		delete(now.Balancers, "new")
+		w.apply("h1")
+		on(t, "h1", "ovn-nbctl", "--wait=hv", "sync")
+		fmt.Fprintf(out, "%-34s %14d %14d %8d %7d ms %9d ms %9d ms\n", fmt.Sprintf("%d, %d", n[0], n[1]), flows()-none, counted, memoryOf(t, "h1"), (come - idle[2]).Milliseconds(), (ill[5] - idle[2]).Milliseconds(), (fresh[2] - idle[2]).Milliseconds())
+		now.Balancers = nil
+		w.vpcs["v"] = now
+		w.apply("h1")
+	}
+	t.Logf("\n%s", out)
 }
