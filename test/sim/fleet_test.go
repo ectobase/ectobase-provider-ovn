@@ -48,23 +48,65 @@ func (f *fleet) open() {
 	f.w.ok(f.w.open(f.w.t.Context(), f.ns.Name))
 }
 
+// start starts VMs that get an interface of their own from the Subnet.
 func (f *fleet) start(names ...string) {
 	f.w.t.Helper()
 	for _, name := range names {
-		f.w.ok(f.w.central.Create(f.w.t.Context(), &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns.Name, Name: name},
-			Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: sim.VolumeClass}, Size: resource.MustParse("1Gi")}}))
-		f.machines[name] = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns.Name, Name: name}, Spec: computev1alpha1.MachineSpec{
-			MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
-			Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: f.network}},
-			Volumes:         []computev1alpha1.MachineVolume{{Name: "boot", VolumeRef: computev1alpha1.LocalObjectReference{Name: name}}},
-		}}
-		f.w.ok(f.w.central.Create(f.w.t.Context(), f.machines[name]))
+		f.startWith(name, f.network)
 	}
+}
+
+// startWith starts a VM with this network.
+func (f *fleet) startWith(name string, network computev1alpha1.NetworkAttachmentSource) {
+	f.w.t.Helper()
+	f.w.ok(f.w.central.Create(f.w.t.Context(), &storagev1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns.Name, Name: name},
+		Spec: storagev1alpha1.VolumeSpec{VolumeClassRef: storagev1alpha1.LocalObjectReference{Name: sim.VolumeClass}, Size: resource.MustParse("1Gi")}}))
+	f.machines[name] = &computev1alpha1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: f.ns.Name, Name: name}, Spec: computev1alpha1.MachineSpec{
+		MachineClassRef: computev1alpha1.LocalObjectReference{Name: sim.MachineClass},
+		Interfaces:      []computev1alpha1.MachineInterface{{Name: "eth0", Attachment: network}},
+		Volumes:         []computev1alpha1.MachineVolume{{Name: "boot", VolumeRef: computev1alpha1.LocalObjectReference{Name: name}}},
+	}}
+	f.w.ok(f.w.central.Create(f.w.t.Context(), f.machines[name]))
 }
 
 func (f *fleet) power(name string, power computev1alpha1.Power) {
 	f.w.t.Helper()
 	f.w.ok(f.w.central.Patch(f.w.t.Context(), f.machines[name], client.RawPatch("application/merge-patch+json", fmt.Appendf(nil, `{"spec":{"power":%q}}`, power))))
+}
+
+// again switches these VMs off, and on again.
+func (f *fleet) again(names ...string) {
+	f.w.t.Helper()
+	for _, name := range names {
+		f.power(name, computev1alpha1.PowerOff)
+		f.w.until(name+" is off", func(ctx context.Context) error {
+			m := f.machines[name]
+			if err := f.w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil || m.Status.State == computev1alpha1.MachineStateRunning {
+				return fmt.Errorf("%s: %w", m.Status.State, err)
+			}
+			return nil
+		})
+		f.power(name, computev1alpha1.PowerOn)
+	}
+}
+
+// moveOffline gives these VMs a new run each, as `ectoctl move` does. If they are only switched off and on, it stays the same run, with
+// what it was started with.
+func (f *fleet) moveOffline(names ...string) {
+	f.w.t.Helper()
+	for _, name := range names {
+		m := f.machines[name]
+		f.w.ok(f.w.central.Get(f.w.t.Context(), client.ObjectKeyFromObject(m), m))
+		was := m.Status.Host
+		f.w.ok(f.w.central.Patch(f.w.t.Context(), m, client.RawPatch("application/merge-patch+json", fmt.Appendf(nil, `{"metadata":{"annotations":{%q:"%d",%q:%q}}}`,
+			computev1alpha1.AnnotationMigrate, m.Status.Epoch, computev1alpha1.AnnotationMigrateMode, computev1alpha1.MigrationModeOffline))))
+		f.w.until(name+" is elsewhere", func(ctx context.Context) error {
+			if err := f.w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil || m.Status.Host == was || m.Status.State != computev1alpha1.MachineStateRunning {
+				return fmt.Errorf("it is %s on %s: %w", m.Status.State, m.Status.Host, err)
+			}
+			return nil
+		})
+	}
 }
 
 // connected waits until each of these VMs runs, all others in the network know where it is, and it is a healthy
@@ -183,7 +225,15 @@ func (w *world) interfaceOf(m *computev1alpha1.Machine) *ovnv1alpha1.NetworkInte
 	w.t.Helper()
 	nic := &ovnv1alpha1.NetworkInterface{}
 	w.until("the interface of "+m.Name, func(ctx context.Context) error {
-		return w.central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: string(m.UID) + ".eth0"}, nic)
+		return w.central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: nicOf(m)}, nic)
 	})
 	return nic
+}
+
+// nicOf is the name of the only interface of m: what it names, or what the provider makes for it.
+func nicOf(m *computev1alpha1.Machine) string {
+	if r := m.Spec.Interfaces[0].Attachment.Ref; r.Kind == ovnv1alpha1.KindNetworkInterface {
+		return r.Name
+	}
+	return string(m.UID) + ".eth0"
 }
