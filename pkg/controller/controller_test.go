@@ -24,7 +24,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 	"github.com/ectobase/ectobase/pkg/networkprovider"
 
-	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/api/record"
@@ -402,19 +401,18 @@ func TestFull(t *testing.T) {
 // it saw that. Here a Subnet went while there was no controller.
 func TestNumberGoesBack(t *testing.T) {
 	w, v, _ := tenant(t)
-	w.stop()
+	s := subnet("tenant", "gone", "main", "10.9.0.0/24", "")
+	w.create(s)
+	w.ready(reasonAvailable, s)
 	state := &dataplanev1alpha1.VPCState{}
 	must(t, w.own.Get(t.Context(), client.ObjectKey{Name: string(v.Status.ID)}, state))
-	const number = dataplane.LastNumber
-	state.Spec.Subnets = append(state.Spec.Subnets, dataplanev1alpha1.SubnetState{UID: "lost", Number: number, IPv4: "10.9.0.0/24"})
-	must(t, w.own.Update(t.Context(), state))
-	value := strconv.Itoa(int(number))
-	claim := &recordv1alpha1.Claim{ObjectMeta: metav1.ObjectMeta{Name: record.ClaimName(record.ScopeNumbers, value)},
-		Spec: recordv1alpha1.ClaimSpec{Scope: record.ScopeNumbers, Value: value, Owner: "lost", Object: objectKey(kindSubnet, client.ObjectKey{Namespace: "tenant", Name: "lost"})}}
-	w.create(claim)
+	e := find(state.Spec.Subnets, func(e dataplanev1alpha1.SubnetState) bool { return e.UID == s.Status.ID })
+	w.stop()
+	must(t, w.own.Delete(t.Context(), s))
 	w.lead()
 	eventually(t, "the number goes back", func() error {
-		if err := w.own.Get(t.Context(), client.ObjectKeyFromObject(claim), claim); !apierrors.IsNotFound(err) {
+		claim := &recordv1alpha1.Claim{}
+		if err := w.own.Get(t.Context(), client.ObjectKey{Name: record.ClaimName(record.ScopeNumbers, strconv.Itoa(int(e.Number)))}, claim); !apierrors.IsNotFound(err) {
 			return fmt.Errorf("%v, %+v", err, claim.Spec)
 		}
 		return nil

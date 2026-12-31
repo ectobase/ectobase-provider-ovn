@@ -2918,7 +2918,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceStatus(ref co
 				Properties: map[string]spec.Schema{
 					"id": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ID is what the hosts know the interface by. It is the UID, but for one that was made again after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was lost. It never changes.",
+							Description: "ID is what the hosts know the interface by. It is the UID, and never changes.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3374,7 +3374,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetStatus(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"id": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ID is what the hosts know the subnet by. It is the UID, but for one that was made again after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was lost. It never changes.",
+							Description: "ID is what the hosts know the subnet by. It is the UID, and never changes.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3506,7 +3506,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref common.Referenc
 				Properties: map[string]spec.Schema{
 					"id": {
 						SchemaProps: spec.SchemaProps{
-							Description: "ID is what the hosts know the VPC by. It is the UID, but for one that was made again after a restore (AnnotationMadeAgain): VMs that ran on use the UID of the one that was lost. It never changes.",
+							Description: "ID is what the hosts know the VPC by. It is the UID, and never changes.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -3928,47 +3928,9 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_HistorySpec(ref common.Ref
 					},
 					"served": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Served: the hosts get the state, and calls are answered. After a restore it is false until the cells said which VMs run.",
+							Description: "Served: the hosts get the state. After a restore it is false until what central says is on record, and the VMs that run had a moment to get their places again.",
 							Type:        []string{"boolean"},
 							Format:      "",
-						},
-					},
-					"waitsFor": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "set",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "WaitsFor are the cells that did not yet say, after a restore, which VMs run there. Nothing is served before each of them did, or is in GoneCells.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
-						},
-					},
-					"goneCells": {
-						VendorExtensible: spec.VendorExtensible{
-							Extensions: spec.Extensions{
-								"x-kubernetes-list-type": "set",
-							},
-						},
-						SchemaProps: spec.SchemaProps{
-							Description: "GoneCells are cells that an operator says are gone, so that nobody waits for them. A VM there has no network until its cell is back and asks for it again.",
-							Type:        []string{"array"},
-							Items: &spec.SchemaOrArray{
-								Schema: &spec.Schema{
-									SchemaProps: spec.SchemaProps{
-										Type:   []string{"string"},
-										Format: "",
-									},
-								},
-							},
 						},
 					},
 				},

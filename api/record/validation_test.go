@@ -104,7 +104,7 @@ func TestClaim(t *testing.T) {
 	freed := old.DeepCopy()
 	freed.Spec.FreedAt = &dataplane.Version{History: "x", ResourceVersion: "5"}
 	wants(t, freed.ValidateUpdate(ctx, old), "")
-	wants(t, old.ValidateUpdate(ctx, freed), "")
+	wants(t, old.ValidateUpdate(ctx, freed), "immutable")
 	// Another owner makes a claim of its own, once this one is gone.
 	wants(t, claim(ScopeNumbers, "1000000", "p").ValidateUpdate(ctx, freed), "immutable")
 }

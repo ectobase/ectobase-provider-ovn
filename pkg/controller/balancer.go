@@ -61,7 +61,7 @@ func (n *network) balancerOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer) e
 	if why, ok := isReady(s.Status.Conditions, has); !ok {
 		return because(reasonNotReady, "the Subnet %s: %s", s.Name, why)
 	}
-	addresses, err := n.addressesOf(ctx, addressee{Object: b, kind: kindBalancer, subnet: s.Name, names: b.Spec.Addresses, onlyNamed: len(b.Spec.Addresses) > 0, prefix: b.Name + ofBalancer, had: b.Status.Addresses}, s)
+	addresses, err := n.addressesOf(ctx, addressee{Object: b, kind: kindBalancer, subnet: s.Name, names: b.Spec.Addresses, onlyNamed: len(b.Spec.Addresses) > 0, prefix: b.Name + ofBalancer}, s)
 	if err != nil {
 		return err
 	}

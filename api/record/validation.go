@@ -91,12 +91,12 @@ func (o *Claim) Validate(context.Context) field.ErrorList {
 	return errs
 }
 
-// ValidateUpdate lets a value be given back, and be taken again by the same owner: after a
-// restore, a cell may say that it is in use after all. Another owner has to wait until the
-// claim is gone.
+// ValidateUpdate lets a value be given back. Who wants it then has to wait until the claim is gone.
 func (o *Claim) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	spec, before := o.Spec, old.(*Claim).Spec
-	spec.FreedAt, before.FreedAt = nil, nil
+	if spec.FreedAt != nil {
+		before.FreedAt = spec.FreedAt
+	}
 	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(spec, before, specPath)...)
 }
 
@@ -186,7 +186,7 @@ func (o *History) ValidateUpdate(ctx context.Context, old runtime.Object) field.
 	was := old.(*History)
 	errs := o.Validate(ctx)
 	if o.Spec.ID != was.Spec.ID && o.Spec.Served {
-		errs = append(errs, field.Invalid(specPath.Child("served"), true, "a new history is served only after the cells were asked"))
+		errs = append(errs, field.Invalid(specPath.Child("served"), true, "a new history is served only once the controller knows what central says"))
 	}
 	return errs
 }

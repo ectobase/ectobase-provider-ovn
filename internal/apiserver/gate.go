@@ -16,7 +16,6 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/handlers/responsewriters"
 	"k8s.io/apiserver/pkg/endpoints/request"
 
-	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/record"
 	"github.com/ectobase/ectobase-provider-ovn/internal/apiserver/authn"
 )
@@ -26,8 +25,8 @@ import (
 const hostWatchSeconds = 300
 
 // gate stands between the checks of who may do what and the storage:
-//   - Before the History is served, only the controller and administrators get anything. A host
-//     still gets the orders for itself, and says what it did.
+//   - Before the History is served, only the controller and administrators get anything. A host still
+//     gets the History, and leaves everything as it is.
 //   - A host reads nothing that may be older than what others have read: another server may be
 //     behind.
 //   - A watch of a host ends.
@@ -44,14 +43,14 @@ func gate(next http.Handler, codecs runtime.NegotiatedSerializer, served func(co
 		}
 		_, host := authn.HostName(u)
 		always := slices.Contains(u.GetGroups(), authn.GroupController) || slices.Contains(u.GetGroups(), authn.GroupAdmins) ||
-			host && (info.APIGroup == dataplane.GroupName && info.Resource == "hoststates" || info.APIGroup == record.GroupName && info.Resource == "histories")
+			host && info.APIGroup == record.GroupName && info.Resource == "histories"
 		if !always {
 			switch yes, err := served(r.Context()); {
 			case err != nil:
 				fail(apierrors.NewServiceUnavailable("the history of the store cannot be read: " + err.Error()))
 				return
 			case !yes:
-				fail(apierrors.NewServiceUnavailable("nothing is served before the controller asked every cell which VMs run"))
+				fail(apierrors.NewServiceUnavailable("the provider was restored just now, and nothing is served before the controller knows which VMs there are"))
 				return
 			}
 		}

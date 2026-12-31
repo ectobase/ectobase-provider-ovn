@@ -390,8 +390,8 @@ func TestBalancerRefused(t *testing.T) {
 	m.down()
 }
 
-// The places are in the backup, and so nothing moves with it. What the backup does not know is what VMs
-// have now.
+// The places are in the backup, and so nothing moves with it. The load balancers of the backup have their
+// addresses again, also if VMs got them since: these have no network then.
 func TestBalancerRestored(t *testing.T) {
 	w, _, s := tenant(t)
 	x, y, b := labelled("x", "api"), labelled("y", "api"), balancer("api", "api")
@@ -415,18 +415,13 @@ func TestBalancerRestored(t *testing.T) {
 		t.Errorf("it was %+v, and is %+v", before, after)
 	}
 
-	// The backup has not the load balancer, but what the hosts had of it: that goes.
-	w.restore(old.without("loadbalancers"))
-	w.lead()
-	w.served()
-	w.gone(&dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(b.UID))}, &ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "api.loadbalancer.ipv4")})
-
-	// After the backup the load balancer went, and VMs got its address and that of its health checks. They keep them.
-	w.restore(old)
-	w.lead()
-	w.served()
-	w.ready(reasonAvailable, b)
+	// It is deleted while no controller runs: what the hosts have of it goes.
+	w.stop()
 	must(t, w.own.Delete(t.Context(), b))
+	w.lead()
+	w.gone(&dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(b.UID))})
+
+	// VMs get its address and that of its health checks.
 	must(t, w.own.Delete(t.Context(), fixed))
 	w.gone(fixed, &ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "api.loadbalancer.ipv4")})
 	source := &ovnv1alpha1.IPAddress{ObjectMeta: at("tenant", "web.health.ipv4")}
@@ -445,20 +440,14 @@ func TestBalancerRestored(t *testing.T) {
 	w.restore(old)
 	w.lead()
 	w.served()
-	for i := range takers {
-		w.ready(reasonAvailable, nic("tenant", fmt.Sprintf("taker-%d", i), ""))
+	w.ready(reasonAvailable, b, fixed)
+	if after := w.hears(b, "y", "x"); !slices.Equal(after.Addresses, before.Addresses) || !slices.Equal(after.Sources[0].Addresses, before.Sources[0].Addresses) {
+		t.Errorf("it was %+v, and is %+v", before, after)
 	}
-	w.ready(reasonNotReady, b)
-	w.says(b, "api.loadbalancer.ipv4")
-	w.ready(reasonTaken, fixed)
-	next := balancer("next", "api")
-	w.create(next)
-	w.hears(next, "y", "x")
-	w.ready(reasonAvailable, next, source)
-	if source.Status.Address == before.Sources[0].Addresses[0] {
-		t.Errorf("the health checks come from %s, which a VM has", source.Status.Address)
+	for i, v := range takers {
+		v.hasNone(fmt.Sprintf("NetworkInterface taker-%d", i))
+		v.isOff(2)
 	}
-	w.gone(&dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(b.UID))}, &dataplanev1alpha1.BalancerState{ObjectMeta: at("", string(fixed.UID))})
 	for _, v := range append(m, takers...) {
 		v.down()
 	}

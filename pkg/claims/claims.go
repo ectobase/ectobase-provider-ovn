@@ -316,26 +316,3 @@ func (c *Claims) Collect(ctx context.Context) (left int, err error) {
 	}
 	return left, nil
 }
-
-// Put makes the claim of a value that a running VM has, after a restore and before anything is
-// served. If the backup has it for somebody else, that one was gone, or never got to run: it loses
-// it at once, as no host was told anything yet.
-func (c *Claims) Put(ctx context.Context, scope, owner, object, value string) error {
-	o := &recordv1alpha1.Claim{}
-	err := c.cfg.Live.Get(ctx, client.ObjectKey{Name: record.ClaimName(scope, value)}, o)
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
-		return err
-	case o.Spec.Owner == owner && o.Spec.FreedAt == nil:
-		return nil
-	case o.Spec.Owner == owner:
-		o.Spec.FreedAt = nil
-		return c.cfg.Client.Update(ctx, o)
-	default:
-		if err := c.cfg.Client.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
-			return err
-		}
-	}
-	return client.IgnoreAlreadyExists(c.cfg.Client.Create(ctx, claim(scope, owner, object, value)))
-}

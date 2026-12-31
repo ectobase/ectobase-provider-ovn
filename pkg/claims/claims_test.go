@@ -240,30 +240,6 @@ func TestTwoAllocators(t *testing.T) {
 	all.Wait()
 }
 
-func TestPut(t *testing.T) {
-	w := newWorld(t)
-	c, _ := w.lead(true)
-	owner := func() string {
-		o := &recordv1alpha1.Claim{}
-		must(t, w.c.Get(t.Context(), client.ObjectKey{Name: "numbers.1000000"}, o))
-		return fmt.Sprint(o.Spec.Owner, o.Spec.FreedAt != nil)
-	}
-	for _, who := range []string{"a", "a", "b"} {
-		must(t, c.Put(t.Context(), "numbers", who, object, "1000000"))
-		if got := owner(); got != who+"false" {
-			t.Errorf("it is that of %s", got)
-		}
-	}
-	must(t, c.Look(t.Context(), "numbers.1000000"))
-	if got := owner(); got != "btrue" {
-		t.Error(got)
-	}
-	must(t, c.Put(t.Context(), "numbers", "b", object, "1000000"))
-	if got := owner(); got != "bfalse" {
-		t.Error(got)
-	}
-}
-
 // Owners come and go, caches are behind, leaders die between any two writes, hosts are away and
 // come back. Nobody ever has a value that a host with contact still knows as somebody else's.
 func TestRandom(t *testing.T) {

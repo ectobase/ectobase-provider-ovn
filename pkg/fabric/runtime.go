@@ -72,8 +72,8 @@ var errAskCentral = errors.New("central was not asked whether the Machine exists
 // judged again, as the record may have changed. If the Machine is gone, those two answers are
 // DELEGATION_ENDED, and nothing is stored.
 func (b *Backend) judge(ctx context.Context, c caller, name string, fn func(*subject.Record, *entry) error) (*entry, error) {
-	if err := b.serves(ctx); err != nil {
-		return nil, err
+	if err := b.leading(); err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 	asked, exists := b.cfg.Machines == nil, true
 	once := func() (*entry, error) {
@@ -174,6 +174,10 @@ func (b *Backend) runOf(req *networkruntimev1alpha1.CommitRequest) (recordv1alph
 
 // Commit puts a run on the network (Place in the model), or notes the target of a move
 // (Target), whose port stays closed until its Promote.
+//
+// After a restore the Commits that core repeats bring the runs back, before the hosts get anything:
+// so a port that is open and stays so is in the first state that its host gets. There is nothing to
+// check of that host: it takes part once it applied that state.
 func (b *Backend) Commit(ctx context.Context, req *networkruntimev1alpha1.CommitRequest) (*networkruntimev1alpha1.CommitResponse, error) {
 	name, err := recordName(req.GetSubject())
 	if err != nil {
@@ -181,6 +185,10 @@ func (b *Backend) Commit(ctx context.Context, req *networkruntimev1alpha1.Commit
 	}
 	if req.GetAttachmentId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Commit needs an attachment_id")
+	}
+	served, err := b.served(ctx)
+	if err != nil {
+		return nil, err
 	}
 	want, network, invalid := b.runOf(req)
 	c := callerOf(req.GetDelegation())
@@ -201,8 +209,10 @@ func (b *Backend) Commit(ctx context.Context, req *networkruntimev1alpha1.Commit
 			}
 			return nil
 		}
-		if err := b.checkHost(ctx, req, want.Host); err != nil {
-			return err
+		if served {
+			if err := b.checkHost(ctx, req, want.Host); err != nil {
+				return err
+			}
 		}
 		if want.State == recordv1alpha1.RunPlaced {
 			if err := b.alone(ctx, e, want.Epoch); err != nil {
@@ -327,9 +337,9 @@ func (b *Backend) Withdraw(ctx context.Context, req *networkruntimev1alpha1.With
 		return &networkruntimev1alpha1.WithdrawResponse{}, nil
 	}
 	c := callerOf(req.GetDelegation())
-	e, err := b.judge(ctx, c, name, func(rec *subject.Record, _ *entry) error {
+	e, err := b.judge(ctx, c, name, func(rec *subject.Record, e *entry) error {
 		_, err := rec.Release(req)
-		return err
+		return e.nobodys(err)
 	})
 	if err == nil {
 		err = b.wait(ctx, c, e, func(r recordv1alpha1.Run) bool {
@@ -352,10 +362,10 @@ func (b *Backend) Fence(ctx context.Context, req *networkruntimev1alpha1.FenceRe
 		return nil, err
 	}
 	c, fenced := callerOf(req.GetDelegation()), false
-	e, err := b.judge(ctx, c, name, func(rec *subject.Record, _ *entry) error {
+	e, err := b.judge(ctx, c, name, func(rec *subject.Record, e *entry) error {
 		var err error
 		fenced, err = rec.Fence(req)
-		return err
+		return e.nobodys(err)
 	})
 	if err == nil && fenced {
 		err = b.wait(ctx, c, e, func(r recordv1alpha1.Run) bool { return r.Epoch <= req.GetUpToEpoch() })

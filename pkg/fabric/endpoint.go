@@ -50,7 +50,7 @@ func (b *Backend) take(ctx context.Context, name string, nic types.UID, network 
 		case ep == nil && network == nil:
 			return fmt.Errorf("network interface %s has no Endpoint", nic)
 		case ep == nil:
-			groups := network.Groups
+			var groups []string
 			if b.cfg.Groups != nil {
 				if groups, err = b.cfg.Groups(ctx, *network); err != nil {
 					return err

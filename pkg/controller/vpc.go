@@ -46,9 +46,7 @@ func (n *network) reconcileVPC(ctx context.Context, key client.ObjectKey) error 
 		return n.withoutVPC(ctx, key.Name, subnets)
 	}
 	before := v.DeepCopy()
-	if v.Status.ID, err = n.identity(kindVPC, v, v.Status.ID, func(g *grant) types.UID { return g.network.VPC.UID }); err != nil {
-		return err
-	}
+	v.Status.ID = v.UID
 	var errs []error
 	if before.Status.ID == "" && gone(v) {
 		errs = append(errs, n.withoutVPC(ctx, key.Name, subnets)) // nothing ever joined it
@@ -69,17 +67,8 @@ func (n *network) reconcileVPC(ctx context.Context, key client.ObjectKey) error 
 		}
 		state = err
 	}
-	n.nameTaken(&v.Status.Conditions, kindVPC, v, func(g *grant) string { return other(g.network.VPC.UID, v.Status.ID) })
 	errs = append(errs, n.say(ctx, before, v, &v.Status.Conditions, state))
 	return errors.Join(errs...)
-}
-
-// other is the ID of something else than id.
-func other(has, id types.UID) string {
-	if has == id {
-		return ""
-	}
-	return string(has)
 }
 
 // withoutVPC is for Subnets whose VPC is not there, or not yet.
@@ -109,11 +98,6 @@ func (n *network) endVPC(ctx context.Context, v *ovnv1alpha1.VPC) (done bool, er
 	}
 	if s := find(l.Items, func(s ovnv1alpha1.Subnet) bool { return s.Status.ID != "" }); s != nil {
 		return false, busy("the Subnet %s is in it", s.Name)
-	}
-	if vm, err := n.usedByGrant(idKey(v.Status.ID)); err != nil {
-		return false, err
-	} else if vm != "" {
-		return false, busy("%s uses it", vm)
 	}
 	if err := client.IgnoreNotFound(n.c.Delete(ctx, &dataplanev1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(v.Status.ID)}})); err != nil {
 		return false, err
@@ -145,32 +129,14 @@ func (n *network) subnetsOf(ctx context.Context, v *ovnv1alpha1.VPC, subnets []o
 		}
 		state.Name, state.Spec.Number, state.Spec.MTU, state.Spec.NAT = string(id), number, n.mtu, nat
 	}
-	for i := range subnets {
-		if s := &subnets[i]; s.Status.ID == "" && s.Annotations[ovnv1alpha1.AnnotationMadeAgain] != "" && !gone(s) {
-			if err := n.identify(ctx, v, s); err != nil {
-				return err
-			}
-		}
-	}
 
-	// Those that it has stay, but for one that is being deleted and that nobody uses, or that a
-	// restore lost and nobody uses any more.
+	// Those that it has stay, but for one that is being deleted and that nobody uses.
 	verdicts := make([]error, len(subnets))
 	var errs []error
 	has, finished := []dataplanev1alpha1.SubnetState(nil), map[int]bool{}
 	for _, e := range state.Spec.Subnets {
 		i := slices.IndexFunc(subnets, func(s ovnv1alpha1.Subnet) bool { return s.Status.ID == e.UID })
-		if i < 0 {
-			used, err := n.lostSubnetUsed(ctx, id, e.UID)
-			if err != nil {
-				errs = append(errs, err)
-			}
-			if used || err != nil {
-				has = append(has, e)
-			}
-			continue
-		}
-		if gone(&subnets[i]) {
+		if i >= 0 && gone(&subnets[i]) { // one that is not in the cache yet was made just now
 			if verdicts[i] = n.subnetUsed(ctx, &subnets[i]); verdicts[i] == nil {
 				finished[i] = true
 				continue
@@ -216,7 +182,6 @@ func (n *network) subnetsOf(ctx context.Context, v *ovnv1alpha1.VPC, subnets []o
 		if verdicts[i] == nil {
 			verdicts[i] = n.gateways(ctx, s)
 		}
-		n.nameTaken(&s.Status.Conditions, kindSubnet, s, func(g *grant) string { return other(g.network.Subnet.UID, s.Status.ID) })
 		errs = append(errs, n.say(ctx, before, s, &s.Status.Conditions, verdicts[i]))
 	}
 	return errors.Join(errs...)
@@ -232,7 +197,9 @@ func (n *network) join(ctx context.Context, v *ovnv1alpha1.VPC, s *ovnv1alpha1.S
 			return nil, because(reasonOverlaps, "it overlaps with another Subnet of the VPC (%s %s)", e.IPv4, e.IPv6)
 		}
 	}
-	if err := n.identify(ctx, v, s); err != nil {
+	before := s.DeepCopy()
+	s.Status.ID = s.UID
+	if err := n.keep(ctx, before, s); err != nil {
 		return nil, err
 	}
 	id := s.Status.ID
@@ -243,16 +210,9 @@ func (n *network) join(ctx context.Context, v *ovnv1alpha1.VPC, s *ovnv1alpha1.S
 	return &dataplanev1alpha1.SubnetState{UID: id, Number: number, IPv4: s.Spec.IPv4, IPv6: s.Spec.IPv6}, nil
 }
 
-// identify gives a Subnet its ID.
-func (n *network) identify(ctx context.Context, v *ovnv1alpha1.VPC, s *ovnv1alpha1.Subnet) (err error) {
-	before := s.DeepCopy()
-	s.Status.ID, err = n.identity(kindSubnet, s, s.Status.ID, func(g *grant) types.UID {
-		if c := g.network; c.VPC.UID == v.Status.ID && c.Subnet.IPv4 == s.Spec.IPv4 && c.Subnet.IPv6 == s.Spec.IPv6 {
-			return c.Subnet.UID
-		}
-		return ""
-	})
-	return errors.Join(err, n.keep(ctx, before, s))
+// overlap says whether two subnets have addresses in common.
+func overlap(a, b dataplanev1alpha1.SubnetState) bool {
+	return ovn.Overlap(ovn.SubnetSpec{IPv4: a.IPv4, IPv6: a.IPv6}, ovn.SubnetSpec{IPv4: b.IPv4, IPv6: b.IPv6})
 }
 
 func (n *network) number(ctx context.Context, scope string, id types.UID, object, wanted string, r claims.Range) (int32, error) {
@@ -331,13 +291,6 @@ func (n *network) subnetUsed(ctx context.Context, s *ovnv1alpha1.Subnet) error {
 		}
 		return busy("the NetworkInterface %s is in it", i.Name)
 	}
-	if s.Status.ID != "" { // also a VM whose NetworkInterface a restore lost
-		if vm, err := n.usedByGrant(idKey(s.Status.ID)); err != nil {
-			return err
-		} else if vm != "" {
-			return busy("%s uses it", vm)
-		}
-	}
 	addresses := &ovnv1alpha1.IPAddressList{}
 	if err := n.live.List(ctx, addresses, in...); err != nil {
 		return err
@@ -348,38 +301,4 @@ func (n *network) subnetUsed(ctx context.Context, s *ovnv1alpha1.Subnet) error {
 		return busy("the IPAddress %s is of it", a.Name)
 	}
 	return nil
-}
-
-// lostSubnetUsed says whether VMs use a subnet that a restore lost.
-func (n *network) lostSubnetUsed(ctx context.Context, vpc, subnet types.UID) (bool, error) {
-	l := &dataplanev1alpha1.EndpointList{}
-	if err := n.live.List(ctx, l, client.MatchingFields{inVPC: string(vpc)}); err != nil {
-		return true, err
-	}
-	if find(l.Items, func(e dataplanev1alpha1.Endpoint) bool { return e.Spec.Subnet == subnet }) != nil {
-		return true, nil
-	}
-	vm, err := n.usedByGrant(idKey(subnet))
-	return vm != "", err
-}
-
-// reconcileState deletes a VPCState whose VPC a restore lost, and was not made again, once no VM
-// uses it. The others go with their VPC.
-func (n *network) reconcileState(ctx context.Context, name string) error {
-	state := &dataplanev1alpha1.VPCState{}
-	if err := n.c.Get(ctx, client.ObjectKey{Name: name}, state); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	l := &ovnv1alpha1.VPCList{}
-	if err := n.c.List(ctx, l, client.MatchingFields{byID: name}); err != nil || len(l.Items) > 0 {
-		return err
-	}
-	if vm, err := n.usedByGrant(idKey(types.UID(name))); err != nil || vm != "" {
-		return err
-	}
-	es := &dataplanev1alpha1.EndpointList{}
-	if err := n.live.List(ctx, es, client.MatchingFields{inVPC: name}, client.Limit(1)); err != nil || len(es.Items) > 0 {
-		return err
-	}
-	return client.IgnoreNotFound(n.c.Delete(ctx, state, client.Preconditions{UID: &state.UID, ResourceVersion: &state.ResourceVersion}))
 }

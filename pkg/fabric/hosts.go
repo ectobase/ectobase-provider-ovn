@@ -166,19 +166,9 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 	if err != nil {
 		return 0, err
 	}
-	served := true
-	if len(all) > 0 {
-		h, err := b.history(ctx)
-		if err != nil {
-			return 0, err
-		}
-		served = h != nil && h.Spec.Served
-	}
 	var open []closing
 	for _, c := range all {
-		// Until all is served again after a restore it stays on record, with the order: Reopen would
-		// find the run anew, and wait for its host once more.
-		if !served || !slices.Contains(hs.Status.Closed, c.run.Attachment) {
+		if !slices.Contains(hs.Status.Closed, c.run.Attachment) {
 			open = append(open, c)
 			continue
 		}
@@ -370,7 +360,7 @@ func (b *Backend) takeBack(ctx context.Context, hs *dataplanev1alpha1.HostState,
 		return nil
 	}
 	history, err := b.history(ctx)
-	if err != nil || history == nil || !history.Spec.Served {
+	if err != nil || history == nil {
 		return err
 	}
 	all := &dataplanev1alpha1.TunnelHostList{}
@@ -566,18 +556,24 @@ func (b *Backend) hostName(cell, host string) (string, bool) {
 	return dataplane.HostName(name, host), known
 }
 
-// serves refuses calls while this process does not lead, or the state is not open yet
-// (History): after a restore it does not know what runs.
+// serves refuses calls while this process does not lead, or the hosts do not get anything yet
+// (History), as after a restore.
 func (b *Backend) serves(ctx context.Context) error {
 	if err := b.leading(); err != nil {
 		return status.Error(codes.Unavailable, err.Error())
 	}
-	h, err := b.history(ctx)
-	if err != nil {
-		return status.Error(codes.Unavailable, "the provider cannot read its state")
-	}
-	if h == nil || !h.Spec.Served {
-		return status.Error(codes.Unavailable, "the provider does not serve yet: it finds out what runs")
+	if served, err := b.served(ctx); err != nil {
+		return err
+	} else if !served {
+		return status.Error(codes.Unavailable, "the provider does not serve yet: it was restored just now")
 	}
 	return nil
+}
+
+func (b *Backend) served(ctx context.Context) (bool, error) {
+	h, err := b.history(ctx)
+	if err != nil {
+		return false, status.Error(codes.Unavailable, "the provider cannot read its state")
+	}
+	return h != nil && h.Spec.Served, nil
 }

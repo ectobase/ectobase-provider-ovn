@@ -293,66 +293,12 @@ func (n *network) letGo(ctx context.Context, o client.Object) error {
 
 func gone(o client.Object) bool { return !o.GetDeletionTimestamp().IsZero() }
 
-// identity is what the hosts know an object by: its UID, but for one that was made again after a
-// restore. That one has an annotation, and gets the ID of the lost one of its name, which only a
-// grant can say (lost). Nobody gets the ID of something in another namespace this way.
-func (n *network) identity(kind string, o client.Object, status types.UID, lost func(*grant) types.UID) (types.UID, error) {
-	if status != "" {
-		return status, nil
-	}
-	if o.GetAnnotations()[ovnv1alpha1.AnnotationMadeAgain] == "" {
-		return o.GetUID(), nil
-	}
-	if !n.grants.known(central) {
-		return "", fmt.Errorf("%w: central did not say yet which VMs there are", errNotYet)
-	}
-	for _, g := range n.grants.using(objectKey(kind, client.ObjectKeyFromObject(o))) {
-		if id := lost(g); id != "" {
-			return id, nil
-		}
-	}
-	return o.GetUID(), nil
-}
-
-// nameTaken sets the condition NameTaken: VMs use another object that had this name, and that a
-// restore lost. other says what a grant uses, if it is not this one.
-func (n *network) nameTaken(conditions *[]metav1.Condition, kind string, o client.Object, other func(*grant) string) {
-	if w := shown(o); !n.grants.known(central) || o.GetAnnotations()[ovnv1alpha1.AnnotationMadeAgain] != "" && w.id == "" && w.addresses == "" {
-		return // one that was made again is the lost one, and gets its ID in a moment
-	}
-	what, vms := "", sets.New[string]()
-	for _, g := range n.grants.using(objectKey(kind, client.ObjectKeyFromObject(o))) {
-		if s := other(g); s != "" && (what == "" || what == s) {
-			what = s
-			vms.Insert(g.user.Name)
-		}
-	}
-	if what == "" {
-		meta.RemoveStatusCondition(conditions, ovnv1alpha1.ConditionNameTaken)
-		return
-	}
-	meta.SetStatusCondition(conditions, metav1.Condition{Type: ovnv1alpha1.ConditionNameTaken, Status: metav1.ConditionTrue, Reason: "LostByRestore",
-		ObservedGeneration: o.GetGeneration(),
-		Message:            fmt.Sprintf("A restore lost another %s of this name (%s), which is still used by: %s. Start these VMs anew to use this one.", kind, what, some(sets.List(vms)))})
-}
-
 // some names a few of many.
 func some(names []string) string {
 	if len(names) > 5 {
 		return fmt.Sprintf("%s and %d more", strings.Join(names[:5], ", "), len(names)-5)
 	}
 	return strings.Join(names, ", ")
-}
-
-// usedByGrant says which VM uses what is under a key, by central's grants; "" if none does.
-func (n *network) usedByGrant(key string) (string, error) {
-	if !n.grants.known(central) {
-		return "", fmt.Errorf("%w: central did not say yet which VMs there are", errNotYet)
-	}
-	if gs := n.grants.using(key); len(gs) > 0 {
-		return "the Machine " + gs[0].user.Name, nil
-	}
-	return "", nil
 }
 
 func find[T any](s []T, is func(T) bool) *T {

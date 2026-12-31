@@ -91,7 +91,7 @@ type Config struct {
 	Machines   func(ctx context.Context) (map[string]bool, error)
 	GCInterval time.Duration
 	// Groups are the security groups that a network interface has now, for its new Endpoint. Without it
-	// they are those of the context.
+	// there are none.
 	Groups func(ctx context.Context, network ovncontext.Context) ([]string, error)
 	// CloseTimeout is how long a host has to close the port of a run that was fenced. Then it
 	// is dropped. Default 30 s.

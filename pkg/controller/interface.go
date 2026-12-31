@@ -6,15 +6,12 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -48,7 +45,6 @@ func (n *network) reconcileInterface(ctx context.Context, key client.ObjectKey) 
 	if state == nil && gone(i) {
 		state = busy("the Machine %s uses it", n.interfaceUser(i))
 	}
-	n.nameTaken(&i.Status.Conditions, kindInterface, i, func(g *grant) string { return other(g.network.Interface.UID, i.Status.ID) })
 	if err := n.offNetwork(ctx, i); err != nil {
 		return err
 	}
@@ -84,8 +80,8 @@ func (n *network) takeBack(ctx context.Context, i *ovnv1alpha1.NetworkInterface)
 			return false, err
 		}
 		if wants {
-			if i.Status.UsedBy == nil && i.Status.ID != "" && n.grants.known(central) {
-				i.Status.UsedBy = n.grantUser(i) // made again after a restore
+			if i.Status.UsedBy == nil {
+				i.Status.UsedBy = n.grantUser(i) // a backup may be from just before the VM had it
 			}
 			return false, nil
 		}
@@ -209,14 +205,7 @@ func (n *network) interfaceOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 			return because(reasonDeleting, "it is being deleted")
 		}
 		before := i.DeepCopy()
-		if i.Status.ID, err = n.identity(kindInterface, i, "", func(g *grant) types.UID {
-			if g.network.Subnet.UID == s.Status.ID {
-				return g.network.Interface.UID
-			}
-			return ""
-		}); err != nil {
-			return err
-		}
+		i.Status.ID = i.UID
 		if err := n.keep(ctx, before, i); err != nil {
 			return err
 		}
@@ -255,12 +244,10 @@ type addressee struct {
 	onlyNamed bool
 	// prefix is what the names of those begin with that are made for it.
 	prefix string
-	// had are the addresses that it has by its status.
-	had []string
 }
 
 func interfaceAt(i *ovnv1alpha1.NetworkInterface) addressee {
-	return addressee{Object: i, kind: kindInterface, subnet: i.Spec.SubnetRef.Name, names: i.Spec.Addresses, prefix: i.Name, had: i.Status.Addresses}
+	return addressee{Object: i, kind: kindInterface, subnet: i.Spec.SubnetRef.Name, names: i.Spec.Addresses, prefix: i.Name}
 }
 
 // addressesOf are the IPAddresses of an addressee, one of each family of its Subnet: those that it
@@ -304,14 +291,6 @@ func (n *network) addressesOf(ctx context.Context, i addressee, s *ovnv1alpha1.S
 		if u != nil && u.UID != i.GetUID() {
 			return nil, because(reasonTaken, "the %s %s has the IPAddress %s", u.Kind, u.Name, a.Name)
 		}
-		if i.kind == kindBalancer {
-			// After a restore a VM may have it, and its interface does not say so yet.
-			if vm, err := n.addressOfVM(a); err != nil {
-				return nil, err
-			} else if vm != "" {
-				return nil, because(reasonTaken, "%s has the IPAddress %s", vm, a.Name)
-			}
-		}
 		if why, ok := isReady(a.Status.Conditions, u != nil); !ok {
 			return nil, because(reasonNotReady, "the IPAddress %s: %s", a.Name, why)
 		}
@@ -340,27 +319,20 @@ func (n *network) made(ctx context.Context, i addressee, f ovnv1alpha1.IPFamily)
 		}
 		a = &ovnv1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: i.GetNamespace(), Name: i.prefix + suffix(f)},
 			Spec: ovnv1alpha1.IPAddressSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: i.subnet}, Family: f, Ephemeral: true}}
-		// It had one: a restore lost that. It keeps its address, whose claim may be there still.
-		if j := slices.IndexFunc(i.had, func(s string) bool {
-			ip, err := netip.ParseAddr(s)
-			return err == nil && ip.Is4() == (f == ovnv1alpha1.IPv4)
-		}); j >= 0 {
-			a.Spec.Address, a.Spec.Ephemeral = i.had[j], false // as in makeAgain
-			a.Annotations = map[string]string{ovnv1alpha1.AnnotationMadeAgain: time.Now().UTC().Format(time.RFC3339)}
-		}
 		if err := n.c.Create(ctx, a); err != nil && !apierrors.IsAlreadyExists(err) {
 			return nil, err
 		}
 	}
-	if u := a.Status.UsedBy; a.Spec.SubnetRef.Name != i.subnet || a.Spec.Family != f || u == nil && !a.Spec.Ephemeral && !slices.Contains(i.had, a.Spec.Address) {
+	if a.Spec.SubnetRef.Name != i.subnet || a.Spec.Family != f || a.Status.UsedBy == nil && !a.Spec.Ephemeral {
 		return nil, because(reasonTaken, "the IPAddress %s is somebody else's: delete it, or name the one that you want in spec.addresses", a.Name)
 	}
 	return a, nil
 }
 
-// offNetwork sets the condition OffNetwork: the VM runs with the interface, and its port is closed.
+// offNetwork sets the condition OffNetwork: the VM runs with the interface, and its port is closed. So it
+// is also if the VM was started with one of the same name that a restore lost.
 func (n *network) offNetwork(ctx context.Context, i *ovnv1alpha1.NetworkInterface) error {
-	runs := n.grants.using(idKey(i.Status.ID))
+	runs := n.grants.using(objectKey(kindInterface, client.ObjectKeyFromObject(i)))
 	runs = slices.DeleteFunc(runs, func(g *grant) bool { return !g.runs })
 	var off *grant
 	if len(runs) > 0 {
@@ -369,19 +341,18 @@ func (n *network) offNetwork(ctx context.Context, i *ovnv1alpha1.NetworkInterfac
 			return err
 		}
 		for _, g := range runs {
-			if !there || ep.Spec.Place == nil || ep.Spec.Holder != dataplane.HolderName(string(g.user.UID), g.user.Interface) {
+			if !there || g.network.Interface.UID != i.Status.ID || ep.Spec.Place == nil || ep.Spec.Holder != dataplane.HolderName(string(g.user.UID), g.user.Interface) {
 				off = g
 				break
 			}
 		}
 	}
 	if off == nil {
-
 		meta.RemoveStatusCondition(&i.Status.Conditions, ovnv1alpha1.ConditionOffNetwork)
 		return nil
 	}
 	meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: ovnv1alpha1.ConditionOffNetwork, Status: metav1.ConditionTrue, Reason: "NoPlace", ObservedGeneration: i.Generation,
-		Message: fmt.Sprintf("The Machine %s runs on %s, and this interface is not on the network there. Start it anew.", off.user.Name, off.host)})
+		Message: fmt.Sprintf("The Machine %s runs on %s, and this interface is not on the network there. It is again after a move of the Machine. To switch it off and on is not enough.", off.user.Name, off.host)})
 	return nil
 }
 

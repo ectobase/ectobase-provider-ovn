@@ -160,15 +160,14 @@ func (n *network) intoGroups(ctx context.Context, i *ovnv1alpha1.NetworkInterfac
 	return client.IgnoreNotFound(n.c.Update(ctx, ep))
 }
 
-// groupsOf are the groups that an interface has now, for its new Endpoint. Those of the context are from when
-// the VM got the interface: they only count if a restore lost it.
+// groupsOf are the groups that an interface has now, for its new Endpoint.
 func (n *network) groupsOf(ctx context.Context, c ovncontext.Context) ([]string, error) {
 	i, there, err := get(ctx, n.live, c.Namespace, c.Interface.Name, &ovnv1alpha1.NetworkInterface{})
 	if err != nil {
 		return nil, err
 	}
 	if !there || i.Status.ID != c.Interface.UID {
-		return c.Groups, nil
+		return nil, because(reasonMissing, "there is no NetworkInterface %s any more that the VM was given", c.Interface.Name)
 	}
 	return i.Spec.SecurityGroups, nil
 }

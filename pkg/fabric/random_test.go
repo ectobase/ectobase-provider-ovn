@@ -170,7 +170,7 @@ func TestRandomRun(t *testing.T) {
 		}
 		return v, own[rnd.IntN(len(own))]
 	}
-	answers, commits, moves, drops, passed := 0, 0, 0, 0, 0
+	answers, commits, moves, drops, passed, restores := 0, 0, 0, 0, 0, 0
 	holder, dropped := map[string]string{}, map[string]bool{}
 	// again deletes a host, and it joins as a new one, with the ports that it has.
 	again := func(h string) error {
@@ -207,7 +207,9 @@ func TestRandomRun(t *testing.T) {
 				what = fmt.Sprintf("commit %s on %s as %v: %v", v.id(e), h, mode, err)
 			}
 		case n < 18 && r != nil:
-			what = fmt.Sprintf("commit %s again: %v", v.id(r.epoch), v.commit(r.epoch, r.host, active))
+			if !r.over { // no cell does it otherwise, and after a restore the backend may not know any more
+				what = fmt.Sprintf("commit %s again: %v", v.id(r.epoch), v.commit(r.epoch, r.host, active))
+			}
 		case n < 24 && r != nil:
 			err := v.promote(r.epoch)
 			if what = fmt.Sprintf("promote %s: %v", v.id(r.epoch), err); err == nil {
@@ -289,8 +291,25 @@ func TestRandomRun(t *testing.T) {
 		case n < 97:
 			lead()
 			what = "another leader"
-		default:
+		case n < 99:
 			what = fmt.Sprintf("%s is deleted: %v", h, again(h))
+		default:
+			// A restore. The cells still know what they ended, and repeat only the Commits of the others:
+			// before the hosts get anything, or later.
+			on = false
+			w.restored()
+			for _, v := range vms {
+				must(t, v.right(1))
+			}
+			lead()
+			restores++
+			for _, id := range slices.Sorted(maps.Keys(runs)) {
+				if r := runs[id]; !r.over && rnd.IntN(3) > 0 {
+					_ = r.v.commit(r.epoch, r.host, active)
+				}
+			}
+			w.serve()
+			what, on = "a restore", true
 		}
 		if what != "" {
 			log = append(log, fmt.Sprintf("%d %s", i, what))
@@ -310,8 +329,8 @@ func TestRandomRun(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%d commits, %d moves, %d ends, %d drops, %d times an interface passed on", commits, moves, answers, drops, passed)
-	if *steps >= 1000 && min(commits/10, moves, answers/10, drops, passed) == 0 {
+	t.Logf("%d commits, %d moves, %d ends, %d drops, %d times an interface passed on, %d restores", commits, moves, answers, drops, passed, restores)
+	if *steps >= 1000 && min(commits/10, moves, answers/10, drops, passed, restores) == 0 {
 		t.Error("too little happened for this run to say anything")
 	}
 

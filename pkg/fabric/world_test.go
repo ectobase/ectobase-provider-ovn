@@ -211,7 +211,7 @@ func (a *agent) apply() {
 	if isNew {
 		for id, p := range a.port {
 			if p == "open" && !named[id] {
-				a.port[id] = "closed"
+				a.port[id] = "tap" // not for good: that is only for an order
 			}
 		}
 	}
@@ -246,10 +246,17 @@ type vm struct {
 func (w *world) vm(name, nic string) vm {
 	w.t.Helper()
 	v := vm{w, name, nic}
-	_, err := w.b.Delegate(w.t.Context(), &networkruntimev1alpha1.DelegateRequest{Subject: v.subject(), Delegation: &corev1alpha1.Delegation{
-		AssignmentUid: name, CellUid: "cell", BaseAttachmentId: name, BaseEpoch: 1, UpToEpoch: 1000, Context: v.context()}})
-	must(w.t, err)
+	must(w.t, v.delegate(v.delegation()))
 	return v
+}
+
+func (v vm) delegation() *corev1alpha1.Delegation {
+	return &corev1alpha1.Delegation{AssignmentUid: v.name, CellUid: "cell", BaseAttachmentId: v.name, BaseEpoch: 1, UpToEpoch: 1000, Context: v.context()}
+}
+
+func (v vm) delegate(d *corev1alpha1.Delegation) error {
+	_, err := v.w.b.Delegate(v.w.t.Context(), &networkruntimev1alpha1.DelegateRequest{Subject: v.subject(), Delegation: d})
+	return err
 }
 
 func (v vm) subject() *corev1alpha1.NetworkSubject {

@@ -79,7 +79,6 @@ kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --r
 served() { ovn_api get histories.record.ovn.ectobase.dev history -o json | jq -e .spec.served; }
 until_ok 120 "nothing is served after a restore" served
 until_ok 60 "the host does not get ready after a restore" ready host-1 "$(now)"
-ovn_api patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec":{"goneCells":["cell-b"]}}' --dry-run=server
 kubectl -n tenant wait vpc/vpc subnet/subnet natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=60s
 told Shared || fail "after a restore the VPC has no way out"
 controller_lives

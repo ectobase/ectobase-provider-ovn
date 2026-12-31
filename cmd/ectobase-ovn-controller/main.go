@@ -5,8 +5,8 @@
 // core for the VMs, and tells the hosts what concerns them (pkg/controller).
 //
 //	ectobase-ovn-controller [flags]           runs it. More than one may run, and one of them leads.
-//	ectobase-ovn-controller restored [flags]  marks the provider's etcd after a backup was put into
-//	                                          it, before the first API server starts.
+//	ectobase-ovn-controller restored [flags]  begins anew on a backup that was put into the provider's
+//	                                          etcd, before the first API server starts.
 //	ectobase-ovn-controller register [flags]  registers the ServiceAccount of the provider in
 //	                                          central, as central lets no provider do that itself.
 package main
