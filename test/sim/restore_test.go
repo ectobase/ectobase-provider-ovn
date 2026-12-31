@@ -19,13 +19,18 @@ import (
 // gone since stays gone.
 func TestRestore(t *testing.T) {
 	w := start(t, sim.Options{}, 2)
-	f := w.fleet("restore-")
+	f, late := w.fleet("restore-"), w.fleet("late-")
+	f.open()
 
 	f.start("stays", "again", "leaves")
 	f.connected("stays", "again", "leaves")
+	late.start("isolated")
+	late.connected("isolated")
 
 	// The backup, and what it does not know.
 	backup := w.backup()
+	late.open() // the backup does not have it
+	late.getsOut("isolated")
 	f.power("again", computev1alpha1.PowerOff)
 	w.until("the VM is off", func(ctx context.Context) error {
 		m := f.machines["again"]
@@ -45,6 +50,11 @@ func TestRestore(t *testing.T) {
 
 	w.restore(backup)
 	f.connected("stays", "again", "new")
+	f.getsOut("stays")
+	late.shut("isolated")
+	late.connected("isolated")
+	late.open()
+	late.getsOut("isolated")
 	for name, had := range addresses {
 		if now := w.addresses(f.machines[name]); fmt.Sprint(now) != fmt.Sprint(had) {
 			t.Errorf("the VM %s had the addresses %v, and has %v", name, had, now)
@@ -53,5 +63,7 @@ func TestRestore(t *testing.T) {
 	f.start("later")
 	f.connected("stays", "again", "new", "later")
 
+	late.gone(late.machines["isolated"])
+	late.gone(late.ns)
 	f.end()
 }

@@ -10,7 +10,8 @@
 #   moves    a VM on host-2 has the network of its subnet, moves to host-1 and back
 #   groups   who reaches web, as its security group says: a rule comes while the VMs run, and one of them moves
 #   restarts Open vSwitch and OVN start again under open connections
-#   way-out  VMs of both VPCs and hosts reach the outside, each by the address of its host, and nothing else. A connection
+#   way-out  a VPC is isolated until it has a NATGateway, and again without it, also beside one that has one. Then VMs of
+#            both VPCs and hosts reach the outside, each by the address of its host, and nothing else. A connection
 #            ends when its VM is on the other host, as after a live move
 #   closed   host-2 is lost for core, but its agent hears of it: the VM starts again, and the old one is off the net
 #   dropped  the same, but the agent and OVN of host-2 are dead too
@@ -333,6 +334,30 @@ gets_out() {
   [ "$(grep -c "^$v4:" <<< "$seen")" = 8 ] && [ "$(grep -cF "[$v6]:" <<< "$seen")" = 8 ] || return 1
   grep -o "[0-9]*$" <<< "$seen" | sort -un
 }
+# opens TENANT: its VPC has a way out from now on.
+opens() {
+  kubectl -n "$1" apply -f - <<'Y'
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata: {name: internet}
+spec: {vpcRef: {name: vpc}, type: Shared}
+Y
+  kubectl -n "$1" wait natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=60s
+}
+# isolated VM: nobody outside answers it.
+isolated() {
+  local at
+  for at in 203.0.113.100 2001:db8:5::100; do
+    [ "$(guest "$1" "/carry who $at 7000 21000 1" | xargs)" = "TCP nobody UDP nobody" ] || return 1
+  done
+}
+# no_way_out VM: the condition NoWayOut of its interface, or nothing.
+no_way_out() {
+  local nic
+  nic=$(object "$1" | jq -r .metadata.uid).eth0
+  [ "${1#*/}" != web ] && [ "${1#*/}" != other ] || nic=kept
+  kubectl -n "${1%/*}" get networkinterfaces.ovn.ectobase.dev "$nic" -o json | jq -r ".status.conditions[] | select(.type == \"NoWayOut\") | .reason"
+}
 blocks_of() { gets_out "$1" "$2" | awk "{print int((\$1 - 32768) / 1024)}" | sort -un | xargs; }
 # taken HOST: how many of its blocks are in use or wait, for IPv4.
 taken() { host "$1" | jq ".status.wayOut.blocks[] | select(.family == \"IPv4\") | .total - .free"; }
@@ -340,8 +365,28 @@ taken() { host "$1" | jq ".status.wayOut.blocks[] | select(.family == \"IPv4\") 
 way-out() {
   local vm a b at before
   boot one/app Subnet/back host-2
+  isolated one/web || fail "one/web gets out, and its VPC has no NATGateway"
+  opens one
   until_ok 30 "one/web does not get out" gets_out one/web host-1
+  # The other VPC has the same addresses, on the same host.
+  isolated two/other || fail "two/other gets out, and only the other VPC has a NATGateway"
+  [ -z "$(no_way_out two/other)" ] || fail "two/other says $(no_way_out two/other), and nobody asked for a way out"
+  opens two
   until_ok 30 "two/other does not get out" gets_out two/other host-1
+  # Without it, the VMs run on, and their connections to the outside end.
+  guest one/web "(/carry open 203.0.113.100 7000 23000 2 > /tmp/carry.log 2>&1) &"
+  sleep 2
+  before=$(guest one/web "/carry ask")
+  [ "$(tr " " "\n" <<< "$before" | awk -F= "NF == 2 && \$1 == \$2" | wc -l)" = 2 ] || fail "the connections do not work: $before"
+  kubectl -n one delete natgateways.ovn.ectobase.dev/internet --timeout=60s
+  until_ok 30 "one/web still gets out" isolated one/web
+  before=$(guest one/web "/carry ask")
+  [ "$(tr " " "\n" <<< "$before" | awk -F= "NF == 2 && \$1 == \$2" | wc -l)" = 0 ] || fail "a connection of an isolated VPC goes on: $before"
+  guest one/web "/carry freeze" > /dev/null
+  gets_out two/other host-1 > /dev/null || fail "two/other does not get out any more"
+  opens one
+  until_ok 30 "one/web does not get out again" gets_out one/web host-1
+  say "a VPC gets out with a NATGateway, and only then"
   until_ok 30 "one/app does not get out" gets_out one/app host-2
   # web and other have the same addresses. Each has a block of its own.
   a=$(blocks_of one/web host-1) b=$(blocks_of two/other host-1)
@@ -600,6 +645,7 @@ $(cat /run/balancer.whom)"
 }
 
 before-lost() {
+  opens one
   boot one/lost Subnet/back host-2
   asks_on one/lost
   name one/lost > /run/lost.name
@@ -618,6 +664,7 @@ back() {
   reaches one/app one/web "$(name one/web)"
   until_ok 30 "one/app does not get out" gets_out one/app host-2
   before=$(blocks_of one/app host-2)
+  opens two
   boot two/late Subnet/back host-2
   until_ok 30 "two/late does not get out" gets_out two/late host-2
   [ "$(blocks_of two/late host-2)" != "$before" ] || fail "two VMs have one block"

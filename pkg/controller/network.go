@@ -115,6 +115,7 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 		}},
 		{&ovnv1alpha1.NetworkInterface{}, inGroup, func(o client.Object) []string { return o.(*ovnv1alpha1.NetworkInterface).Spec.SecurityGroups }},
 		{&ovnv1alpha1.SecurityGroup{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.SecurityGroup).Spec.VPCRef.Name} }},
+		{&ovnv1alpha1.NATGateway{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name} }},
 		{&ovnv1alpha1.SecurityGroup{}, byPeer, func(o client.Object) []string {
 			g, names := o.(*ovnv1alpha1.SecurityGroup).Spec, sets.New[string]()
 			add := func(p ovnv1alpha1.Peer) {

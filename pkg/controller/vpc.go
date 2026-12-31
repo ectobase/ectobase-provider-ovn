@@ -26,8 +26,8 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/claims"
 )
 
-// reconcileVPC sees to a VPC and all of its Subnets: they are one VPCState, which only this
-// writes, and whether they overlap is a question about all of them. What is wrong with one Subnet
+// reconcileVPC sees to a VPC, all of its Subnets and its way out: they are one VPCState, which only this
+// writes, and whether Subnets overlap is a question about all of them. What is wrong with one Subnet
 // holds only that one.
 func (n *network) reconcileVPC(ctx context.Context, key client.ObjectKey) error {
 	v, there, err := get(ctx, n.c, key.Namespace, key.Name, &ovnv1alpha1.VPC{})
@@ -139,7 +139,11 @@ func (n *network) subnetsOf(ctx context.Context, v *ovnv1alpha1.VPC, subnets []o
 		if err != nil {
 			return err
 		}
-		state.Name, state.Spec.Number, state.Spec.MTU = string(id), number, n.mtu
+		nat, err := n.natOf(ctx, v)
+		if err != nil {
+			return err
+		}
+		state.Name, state.Spec.Number, state.Spec.MTU, state.Spec.NAT = string(id), number, n.mtu, nat
 	}
 	for i := range subnets {
 		if s := &subnets[i]; s.Status.ID == "" && s.Annotations[ovnv1alpha1.AnnotationMadeAgain] != "" && !gone(s) {

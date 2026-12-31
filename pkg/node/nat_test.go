@@ -79,6 +79,8 @@ type waysHost struct {
 	*kernel
 	cfg Config
 	vms map[string]vmOfWays
+	// isolated are the VPCs that have no way out.
+	isolated map[types.UID]bool
 }
 
 type vmOfWays struct {
@@ -89,7 +91,7 @@ type vmOfWays struct {
 // newWaysHost is a host with two blocks, for IPv4 only.
 func newWaysHost(t *testing.T) *waysHost {
 	dir := t.TempDir()
-	h := &waysHost{kernel: &kernel{t: t, dir: dir, boot: "one", out: []netip.Addr{netip.MustParseAddr("203.0.113.1")}}, vms: map[string]vmOfWays{}}
+	h := &waysHost{kernel: &kernel{t: t, dir: dir, boot: "one", out: []netip.Addr{netip.MustParseAddr("203.0.113.1")}}, vms: map[string]vmOfWays{}, isolated: map[types.UID]bool{}}
 	h.cfg = Config{Host: "c.h", StateDir: dir, Taps: noOVN{map[string]bool{}}, BootID: func() (string, error) { return h.boot, nil }, Translator: h.kernel,
 		NAT: nat.Config{Interface: "out", First: 40000, Last: 40127, PortsPerVM: 64, VMsPerHost: 2, Wait: time.Hour}}
 	h.restart()
@@ -109,7 +111,11 @@ func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
 	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Taps: map[string]string{}}
 	for id, vm := range h.vms {
 		if want.VPCs[vm.vpc].Endpoints == nil {
-			want.VPCs[vm.vpc] = ovnlocal.VPC{Endpoints: map[string]v1alpha1.EndpointSpec{}}
+			v := ovnlocal.VPC{Endpoints: map[string]v1alpha1.EndpointSpec{}}
+			if !h.isolated[vm.vpc] {
+				v.NAT = v1alpha1.NATShared
+			}
+			want.VPCs[vm.vpc] = v
 		}
 		i, _, _ := strings.Cut(id, "#")
 		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: &v1alpha1.Place{Host: "c.h", Attachment: id}}
@@ -132,10 +138,10 @@ func (h *waysHost) has(ids ...string) {
 		number := h.rec.NAT.Numbers[vm.vpc]
 		has := slices.ContainsFunc(h.rules, func(m nat.Mapping) bool { return m.VPC == number && m.Inner.String() == vm.address })
 		lacks := slices.ContainsFunc(says.Without, func(w v1alpha1.WithoutWayOut) bool { return w.Attachment == id })
-		if has != slices.Contains(ids, id) || lacks == has {
+		if has != slices.Contains(ids, id) || lacks != (!has && !h.isolated[vm.vpc]) {
 			h.t.Errorf("%s has a way out: %v. The host says that it has none: %v", id, has, lacks)
 		}
-		if has && want.VPCs[vm.vpc].WayOut != number {
+		if has && want.VPCs[vm.vpc].WayOut != number || h.isolated[vm.vpc] && want.VPCs[vm.vpc].WayOut != 0 {
 			h.t.Errorf("the VPC of %s has the port %d, not %d", id, want.VPCs[vm.vpc].WayOut, number)
 		}
 	}
@@ -250,9 +256,21 @@ func TestWaysSwitchedOff(t *testing.T) {
 	h.cfg.NAT = nat.DefaultConfig
 	h.restart()
 	says, want := h.pass()
-	if h.before || len(h.rules) > 0 || want.VPCs["v"].WayOut != 0 || h.wayOut != nil {
+	if h.before || len(h.rules) > 0 || want.VPCs["v"].WayOut != 0 || says.Message != "it is switched off" || len(says.Blocks) > 0 {
 		t.Errorf("it is off, and there is %v, the port %d and %+v", h.rules, want.VPCs["v"].WayOut, says)
 	}
+	h.has() // and both are told so
+	for _, w := range says.Without {
+		if w.Reason != v1alpha1.WayOutNotOffered {
+			t.Errorf("the reason is %s", w.Reason)
+		}
+	}
+	// Who has no NATGateway is told nothing.
+	h.isolated["v"] = true
+	if h.pass(); h.wayOut != nil {
+		t.Errorf("the host says %+v", h.wayOut)
+	}
+	h.isolated["v"] = false
 	// On again: the waits go on.
 	h.cfg.NAT, h.vms = on, map[string]vmOfWays{}
 	h.restart()
@@ -333,4 +351,65 @@ func TestConnectionsDoNotEnd(t *testing.T) {
 	}
 	time.Sleep(3 * time.Second)
 	h.has("c")
+}
+
+// Only a VPC of which the provider says so gets out. When that comes, it is in effect at once, and when it goes, the rules
+// and the port go with it, and the blocks wait as those of a VM that went.
+func TestIsolatedVPC(t *testing.T) {
+	h := newWaysHost(t)
+	h.isolated["v"] = true
+	h.starts("1", "v")
+	h.starts("2", "w")
+	h.has("2")
+	if n := h.rec.NAT.Numbers["v"]; n != 0 {
+		t.Errorf("it has the number %d", n)
+	}
+	h.isolated["v"] = false
+	h.has("1", "2")
+	h.isolated["v"] = true
+	h.has("2")
+	h.starts("3", "w")
+	h.has("2") // the block waits
+	h.isolated["v"] = false
+	h.has("1", "2") // for whom it was
+	h.isolated["v"] = true
+	h.has("2")
+	// The port goes also if the rules do not.
+	h.isolated["w"], h.fails = true, errors.New("nft does not work")
+	if _, want := h.pass(); want.VPCs["w"].WayOut != 0 {
+		t.Error("it is isolated, and has a port")
+	}
+	h.isolated["w"], h.fails = false, nil
+	h.has("2")
+	h.over()
+	h.has("2", "3")
+
+	// One that this agent does not know is no way out either.
+	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{"v": {VPCStateSpec: v1alpha1.VPCStateSpec{NAT: "Dedicated"},
+		Endpoints: map[string]v1alpha1.EndpointSpec{"i": {VPC: "v", Place: &v1alpha1.Place{Host: "c.h", Attachment: "a"}}}}}, Taps: map[string]string{"a": "tap-a"}}
+	if all := h.leavers(want); len(all) > 0 {
+		t.Errorf("%+v gets out", all[0])
+	}
+}
+
+// A host that has no address of a family for VMs, or does not forward it, says so to those that have a NATGateway.
+func TestNotOffered(t *testing.T) {
+	h := newWaysHost(t) // for IPv4 only
+	h.starts("1", "v")
+	h.vms["6"] = vmOfWays{"v", "fd00::6"}
+	is := func(want ...v1alpha1.WithoutWayOut) {
+		t.Helper()
+		if says, _ := h.pass(); !slices.Equal(says.Without, want) {
+			t.Errorf("the host says %+v, not %+v", says.Without, want)
+		}
+	}
+	six := v1alpha1.WithoutWayOut{Endpoint: "i-6", Family: "IPv6", Attachment: "6", Reason: v1alpha1.WayOutNotOffered}
+	is(six)
+	was := h.out
+	h.out, h.own = nil, was // it does not forward any more, and has its address
+	is(v1alpha1.WithoutWayOut{Endpoint: "i-1", Family: "IPv4", Attachment: "1", Reason: v1alpha1.WayOutNotOffered}, six)
+	h.out, h.own = was, nil
+	is(six)
+	h.fails = errors.New("the kernel does not answer") // then nobody knows
+	is()
 }

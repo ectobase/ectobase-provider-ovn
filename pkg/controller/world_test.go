@@ -650,6 +650,8 @@ func (w *world) condition(o client.Object) metav1.Condition {
 		all = o.Status.Conditions
 	case *ovnv1alpha1.LoadBalancer:
 		all = o.Status.Conditions
+	case *ovnv1alpha1.NATGateway:
+		all = o.Status.Conditions
 	}
 	if c := meta.FindStatusCondition(all, ovnv1alpha1.ConditionReady); c != nil {
 		return *c
@@ -669,7 +671,7 @@ func (w *world) nothing() {
 	w.Helper()
 	eventually(w, "nothing is left", func() error {
 		var left []string
-		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.SecurityGroupList{}, &ovnv1alpha1.LoadBalancerList{},
+		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.SecurityGroupList{}, &ovnv1alpha1.LoadBalancerList{}, &ovnv1alpha1.NATGatewayList{},
 			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.BalancerStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.ClaimList{}} {
 			if err := w.own.List(w.Context(), l); err != nil {
 				return err

@@ -170,7 +170,7 @@ func newProvider(t *testing.T, flags ...string) *provider {
 }
 
 func (n network) state() *v1alpha1.VPCState {
-	return &v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(n.vpc)}, Spec: v1alpha1.VPCStateSpec{Number: n.number, MTU: 1400,
+	return &v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(n.vpc)}, Spec: v1alpha1.VPCStateSpec{Number: n.number, MTU: 1400, NAT: v1alpha1.NATShared,
 		Subnets: []v1alpha1.SubnetState{{UID: n.subnet, Number: n.number + 1, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"}}}}
 }
 

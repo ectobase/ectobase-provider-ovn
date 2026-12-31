@@ -84,3 +84,14 @@ spec:
   targets:
     matchLabels:
       app: web
+---
+# The way out: the VMs of the VPC can open connections to the outside, by an address of their host. Without
+# it the VPC is isolated.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata:
+  name: internet
+spec:
+  vpcRef:
+    name: shop
+  type: Shared

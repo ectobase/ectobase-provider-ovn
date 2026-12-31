@@ -44,7 +44,7 @@ type VPCStatus struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// VPC is a network of its own. The VMs in its subnets reach each other, and nobody else.
+// VPC is a network of its own. The VMs in its subnets reach each other, and nobody else, but for what a NATGateway opens.
 // Another VPC may have the same addresses. One that is deleted
 // goes once it has no Subnet.
 type VPC struct {
@@ -422,4 +422,48 @@ type LoadBalancerList struct {
 	metav1.ListMeta
 
 	Items []LoadBalancer
+}
+
+// NATGatewayType says by which address VMs get out of their VPC.
+type NATGatewayType string
+
+// NATGatewayShared is by an address of their host, which VMs of other VPCs have too.
+const NATGatewayShared NATGatewayType = "Shared"
+
+// NATGatewaySpec says which VPC gets a way out, and how.
+type NATGatewaySpec struct {
+	// VPCRef names the VPC. It cannot be changed.
+	VPCRef LocalReference
+	// Type is Shared. It cannot be changed.
+	Type NATGatewayType
+}
+
+// NATGatewayStatus is what the provider says of a NATGateway.
+type NATGatewayStatus struct {
+	// Conditions has Ready: the hosts are told that the VPC has a way out. Whether a VM has none all the same, and why, is in
+	// NoWayOut of its NetworkInterface.
+	Conditions []metav1.Condition
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NATGateway lets the VMs of a VPC open connections to the outside. Nobody outside can open one to them. A VPC without
+// it is isolated. It has one at most: of several the oldest counts, and Ready of the others says so. When it is deleted,
+// the open connections to the outside end.
+type NATGateway struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   NATGatewaySpec
+	Status NATGatewayStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NATGatewayList is a list of NATGateways.
+type NATGatewayList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []NATGateway
 }

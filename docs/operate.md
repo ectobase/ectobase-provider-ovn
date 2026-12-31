@@ -44,6 +44,12 @@ Do not change anything in OVN by hand: the agent puts it back.
 
 ## The way out of the VMs { #way-out }
 
+Only VPCs with a [`NATGateway`](use.md#way-out) take part in this. To see which these are:
+
+```sh
+kubectl --context central get natgateways.ovn.ectobase.dev -A
+```
+
 How many blocks of ports a host has, how many are free, and which VMs have none, [as the controller](#as-controller):
 
 ```sh
@@ -61,7 +67,13 @@ stays ready for VMs, as they still reach their VPC.
 | restart or update the agent, OVN or Open vSwitch | open connections go on |
 | change `nat.portsPerVM` or `nat.ports` | it counts for new VMs. One that runs keeps its ports |
 | take away an address of the host, or leave it out of `nat.addressRanges` | the connections by that address end, and its VMs get ports of another one |
-| `nat.enabled: false` | all connections to the outside end, and all rules go |
+| `nat.enabled: false` | all connections to the outside end, and all rules go. The interfaces of VPCs with a `NATGateway` say `NotOffered` |
+
+| What a user does | What happens |
+|---|---|
+| make a `NATGateway` | all interfaces of the VPC get a block at once, on every host. Watch `free` if it is a large VPC |
+| delete the last one of a VPC | its connections to the outside end, and its blocks wait for ten minutes |
+| make it again before that | each interface gets the block that it had |
 
 **When something fails**, all of this mends itself:
 
@@ -70,13 +82,16 @@ stays ready for VMs, as they still reach their VPC.
 | a host is lost | the connections of its VMs to the outside end | they get out again once they run on another host |
 | a host starts again | the same. All blocks that were in use or waited there wait anew, each for its own interface. Others get only those that were free | ten minutes from the start |
 | the agent stops | nothing that is open. New VMs, changes, and the repair of rules that somebody removed wait | until it runs again |
-| the provider is away | nothing that is open. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
-| [a restore](#restore) of the provider's etcd | nothing that is open. New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew, about half a minute in the simulator |
+| the provider is away | nothing that is open. A `NATGateway` that is made or deleted has no effect yet. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
+| [a restore](#restore) of the provider's etcd | nothing that is open, if the `NATGateway` [is in the backup](#restore). New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew, about half a minute in the simulator |
 
 A block never goes to somebody else too early in any of these cases: a wait may only take longer.
 
 **Something on the host removes all rules**, such as `nft flush ruleset` or a restart of `nftables.service`: the agent puts its own back within 10 seconds. Until then nothing of a VM gets out, not even
 with its inner address, but **a VM may reach services of its host in this time**. So reload your firewall in a way that touches only your own tables.
+
+**You install a host anew, and it keeps its address:** wait ten minutes before a VM starts there. The new host does not know which ports the old one gave out, and a late answer to a VM of before could
+reach a new one.
 
 ## A lost host { #lost-host }
 
@@ -134,6 +149,9 @@ meanwhile.
 
     A `LoadBalancer` is not made again either. One of the backup has its targets at the places that they had. If a VM has got its address since, the VM keeps it, and `Ready`
     of the load balancer says so.
+
+    A `NATGateway` is not made again either. If the backup does not have it, the VPC is isolated once the hosts read the restored state, and its open connections to the outside end. Make it
+    again. One that was deleted after the backup is back, and opens the way out again: delete it.
 
     An object that was made again has lost its labels, and stays until you delete it. A VM with `OffNetwork` runs without its network: start it anew.
 

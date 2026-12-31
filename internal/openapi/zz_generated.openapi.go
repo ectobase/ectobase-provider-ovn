@@ -71,6 +71,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		ovnv1alpha1.LoadBalancerSpec{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerSpec(ref),
 		ovnv1alpha1.LoadBalancerStatus{}.OpenAPIModelName():     schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerStatus(ref),
 		ovnv1alpha1.LocalReference{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref),
+		ovnv1alpha1.NATGateway{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGateway(ref),
+		ovnv1alpha1.NATGatewayList{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayList(ref),
+		ovnv1alpha1.NATGatewaySpec{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewaySpec(ref),
+		ovnv1alpha1.NATGatewayStatus{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayStatus(ref),
 		ovnv1alpha1.NetworkInterface{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref),
 		ovnv1alpha1.NetworkInterfaceList{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceList(ref),
 		ovnv1alpha1.NetworkInterfaceSpec{}.OpenAPIModelName():   schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceSpec(ref),
@@ -1258,7 +1262,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 					},
 					"wayOut": {
 						SchemaProps: spec.SchemaProps{
-							Description: "WayOut is how VMs get out of their VPCs here. Nil: they do not, as it is switched off.",
+							Description: "WayOut is how VMs get out of their VPCs here. Nil: it is switched off, and no VM wants it.",
 							Ref:         ref(v1alpha1.WayOutStatus{}.OpenAPIModelName()),
 						},
 					},
@@ -1686,6 +1690,13 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_VPCStateSpec(ref common
 							},
 						},
 					},
+					"nat": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NAT is how the VMs get out of the VPC. Empty: not at all.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
 				},
 				Required: []string{"number", "mtu"},
 			},
@@ -1831,7 +1842,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WithoutWayOut(ref commo
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "WithoutWayOut is an interface on the host that has no way out of its VPC, or not everywhere.",
+				Description: "WithoutWayOut is an interface on the host whose VPC has a way out, and that has none itself, or not everywhere.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"endpoint": {
@@ -2571,6 +2582,169 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref common.Ref
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGateway(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NATGateway lets the VMs of a VPC open connections to the outside. Nobody outside can open one to them. A VPC without it is isolated. It has one at most: of several the oldest counts, and Ready of the others says so. When it is deleted, the open connections to the outside end.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.NATGatewaySpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.NATGatewayStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.NATGatewaySpec{}.OpenAPIModelName(), ovnv1alpha1.NATGatewayStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NATGatewayList is a list of NATGateways.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.NATGateway{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.NATGateway{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewaySpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NATGatewaySpec says which VPC gets a way out, and how.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"vpcRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "VPCRef names the VPC. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"type": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Type is Shared. It cannot be changed.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"vpcRef", "type"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.LocalReference{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NATGatewayStatus is what the provider says of a NATGateway.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions has Ready: the hosts are told that the VPC has a way out. Whether a VM has none all the same, and why, is in NoWayOut of its NetworkInterface.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterface(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3238,7 +3412,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPC(ref common.ReferenceCallb
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VPC is a network of its own. The VMs in its subnets reach each other, and nobody else. Another VPC may have the same addresses. One that is deleted goes once it has no Subnet.",
+				Description: "VPC is a network of its own. The VMs in its subnets reach each other, and nobody else, but for what a NATGateway opens. Another VPC may have the same addresses. One that is deleted goes once it has no Subnet.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {

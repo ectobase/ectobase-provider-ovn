@@ -1,6 +1,6 @@
 ---
 title: "Use"
-description: "Make a VPC and a subnet, give a VM an interface, keep an address, and spread connections over VMs"
+description: "Make a VPC and a subnet, give a VM an interface, let a VPC out, keep an address, and spread connections over VMs"
 ---
 
 # Use
@@ -29,7 +29,7 @@ spec:
 kubectl wait vpcs.ovn.ectobase.dev/shop subnets.ovn.ectobase.dev/web --for=condition=Ready --timeout=1m
 ```
 
-- **All subnets of a VPC reach each other.** Another VPC is never reached, and may have the same addresses.
+- **All subnets of a VPC reach each other.** Another VPC is never reached, and may have the same addresses. The outside is reached only [with a `NATGateway`](#way-out).
 - **IPv4 is a range from /8 to /29, IPv6 a /64 of `fd00::/8`.** A subnet has one of them or both. The first address of each is the gateway's.
 - **Neither can be changed later.** Make another subnet for that.
 
@@ -55,17 +55,37 @@ kubectl get networkinterfaces.ovn.ectobase.dev,ipaddresses.ovn.ectobase.dev
 
 ## The way out { #way-out }
 
-If the operator [switched it on](install.md#way-out), every VM reaches public addresses, with IPv4 and IPv6, by TCP, UDP and ping. You write nothing for it.
+A VPC is isolated: nobody outside reaches its VMs, and they reach nobody outside. A `NATGateway` opens the way out, for all its VMs:
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata:
+  name: internet
+spec:
+  vpcRef: {name: shop}
+  type: Shared
+```
+
+```sh
+kubectl wait natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=1m
+```
+
+Then they reach public addresses, with IPv4 and IPv6, by TCP, UDP and ping. It is in effect within seconds, also for VMs that run. The operator decides whether
+the [hosts offer it](install.md#way-out).
 
 - **The outside sees an address of the host**, which other VMs have too, of other customers among them. It changes when the VM moves. So do not let anybody trust it.
 - **Nobody outside can open a connection to a VM.**
+- **If you delete it, the VPC is isolated again**, and its open connections to the outside end. The VMs run on.
+- **A VPC has one at most.** If there are more, the oldest counts, and `Ready` of the others says `Taken`. If that one goes, the next one takes over, and nothing ends.
+- `vpcRef` and `type` cannot be changed, and `Shared` is the only type.
 - **It ends with the host.** When a VM moves or starts elsewhere, also live, its connections to the outside end. If the VM sends, it gets a reset at once. **One that only listens hears
   nothing**: use keepalives, or timeouts.
 - **A VM can have about 1,000 connections at once to one destination**, an address with a port, and as many again to the next one. The operator may have chosen another number.
 - **A connection that is silent is forgotten**: UDP after 30 seconds, or 2 minutes if there were answers, and TCP after 5 days.
 - **To say where a VM may send**, use [`egress`](#groups) of a security group. Without a group that has it, everything is allowed.
 
-If a VM does not get out, its interface has the condition `NoWayOut`, and says why. The VM runs all the same, and reaches its VPC:
+If the VPC has a `NATGateway`, and a VM does not get out, its interface has the condition `NoWayOut`, and says why. The VM runs all the same, and reaches its VPC:
 
 ```sh
 kubectl get networkinterfaces.ovn.ectobase.dev -o json |
@@ -74,13 +94,14 @@ kubectl get networkinterfaces.ovn.ectobase.dev -o json |
 
 | Reason | Why | It ends |
 |---|---|---|
+| `NotOffered` | the host has no way out for VMs, or none for IPv4 or for IPv6. The message says for which | when the operator changes that, or on another host |
 | `NoBlock` | the host has no ports left for one more VM | by itself, as soon as others are free |
 | `NoPort` | nearly all ports of this VM are in use for one destination. Other destinations work | by itself, once some of the connections ended |
 | `HostAddress` | the VM has an address that its host has too | on another host, or with another address |
 
 ## Say who may reach a VM { #groups }
 
-Without a group, all VMs of the VPC reach a VM, and nobody from outside. It may send anywhere. A **security group** changes that. This one lets only the
+Without a group, all VMs of the VPC reach a VM, and nobody from outside. It may send anywhere, and to the outside if the VPC has a [`NATGateway`](#way-out). A **security group** changes that. This one lets only the
 members of `web` in, and only at one port:
 
 ```yaml

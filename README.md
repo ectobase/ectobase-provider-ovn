@@ -16,7 +16,7 @@ Everything else on this page is planned.
 - IPv4 and IPv6, and one address management for everything that has an address
 - security groups, by address or by group
 - load balancers inside a VPC, with health checks
-- a shared way out (NAT), by an address of the host
+- a shared way out (NAT), by an address of the host, for each VPC that has a `NATGateway`. All others are isolated
 - next: public addresses, and load balancers for the outside
 - after the first release: private service connect, peering, multicast between VMs
 

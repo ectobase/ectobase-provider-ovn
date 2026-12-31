@@ -342,7 +342,9 @@ func TestSwitchedOff(t *testing.T) {
 	a.kill()
 	a.flags = slices.DeleteFunc(a.flags, func(f string) bool { return strings.HasPrefix(f, "--nat-") })
 	a.start()
-	a.says("nothing of a way out", func(hs v1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.WayOut == nil })
+	a.says("that x has none here", func(hs v1alpha1.HostState) bool {
+		return hs.Status.Ready && lacks(hs, "x") == string(v1alpha1.WayOutNotOffered)
+	})
 	eventually(t, "nothing is left", func() error {
 		left := output("lab", "on", "h1", "nft", "list", "tables") + output("sh", "-c", "(ip -n h1 rule; ip -n h1 -6 rule) | grep -E '^9[0-3]:'")
 		if slices.ContainsFunc(a.ports(), func(p string) bool { return strings.HasPrefix(p, nat.PortPrefix) }) {
@@ -356,6 +358,8 @@ func TestSwitchedOff(t *testing.T) {
 	if got := g.asks(server4); got != "nobody" {
 		t.Errorf("%s answers", got)
 	}
+	p.way(theNetwork, "") // who has no NATGateway hears nothing of it
+	a.says("nothing of a way out", func(hs v1alpha1.HostState) bool { return hs.Status.Ready && hs.Status.WayOut == nil })
 }
 
 // The agent is killed again and again, while VMs of two VPCs come and go. On the wire: no port goes from one VM to

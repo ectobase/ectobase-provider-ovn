@@ -529,3 +529,32 @@ func (o *LoadBalancer) ValidateUpdate(ctx context.Context, old runtime.Object) f
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.SubnetRef, was.SubnetRef, specPath.Child("subnetRef"))...)
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Addresses, was.Addresses, specPath.Child("addresses"))...)
 }
+
+// PrepareForCreate drops a status: only the provider writes one. It has no finalizer: the ports that VMs had by it wait
+// on their hosts.
+func (o *NATGateway) PrepareForCreate(context.Context) { o.Status = NATGatewayStatus{} }
+
+// SelectableFields lets those of a VPC be listed.
+func (o *NATGateway) SelectableFields() fields.Set {
+	return fields.Set{"spec.vpcRef.name": o.Spec.VPCRef.Name}
+}
+
+// Validate checks a NATGateway alone, and not whether its VPC is there or has another one.
+func (o *NATGateway) Validate(context.Context) field.ErrorList {
+	errs, p := validateRef(o.Spec.VPCRef, specPath.Child("vpcRef")), specPath.Child("type")
+	switch o.Spec.Type {
+	case NATGatewayShared:
+	case "":
+		errs = append(errs, field.Required(p, "Shared"))
+	default:
+		errs = append(errs, field.NotSupported(p, o.Spec.Type, []NATGatewayType{NATGatewayShared}))
+	}
+	return errs
+}
+
+// ValidateUpdate lets nothing change.
+func (o *NATGateway) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs, was := o.Validate(ctx), old.(*NATGateway).Spec
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPCRef, was.VPCRef, specPath.Child("vpcRef"))...)
+	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Type, was.Type, specPath.Child("type"))...)
+}

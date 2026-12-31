@@ -51,6 +51,18 @@ upgrade --set nat.enabled=false
 until_ok 60 "the way out stays" says ".wayOut == null"
 until_ok 30 "its rules stay" no_table
 say "the way out came and went"
+# A VPC has one once a user says so, and the hosts are told.
+told() { [ "$(ovn_api get vpcstates.dataplane.ovn.ectobase.dev -o json | jq -r ".items[] | .spec.nat // \"none\"")" = "$1" ]; }
+told none || fail "a VPC has a way out, and nobody asked for it"
+kubectl -n tenant apply -f - <<X
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata: {name: internet}
+spec: {vpcRef: {name: vpc}, type: Shared}
+X
+kubectl -n tenant wait natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=60s
+told Shared || fail "the hosts are not told that the VPC has a way out"
+say "the VPC has a way out"
 
 # What docs/how-it-works/limits.md tells an operator to run.
 on_host() { kubectl -n "$ns" exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
@@ -68,7 +80,8 @@ served() { ovn_api get histories.record.ovn.ectobase.dev history -o json | jq -e
 until_ok 120 "nothing is served after a restore" served
 until_ok 60 "the host does not get ready after a restore" ready host-1 "$(now)"
 ovn_api patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec":{"goneCells":["cell-b"]}}' --dry-run=server
-kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
+kubectl -n tenant wait vpc/vpc subnet/subnet natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=60s
+told Shared || fail "after a restore the VPC has no way out"
 controller_lives
 say "it serves again after a restore"
 

@@ -219,3 +219,38 @@ func (o *LoadBalancer) SpecChanged(old runtime.Object) bool {
 	was, ok := old.(*LoadBalancer)
 	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
+
+var (
+	_ resource.Object      = &NATGateway{}
+	_ rest.Validater       = &NATGateway{}
+	_ rest.ValidateUpdater = &NATGateway{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *NATGateway) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *NATGateway) NamespaceScoped() bool { return true }
+
+// New returns an empty one.
+func (o *NATGateway) New() runtime.Object { return &NATGateway{} }
+
+// NewList returns an empty list.
+func (o *NATGateway) NewList() runtime.Object { return &NATGatewayList{} }
+
+// GetSingularName is the name of one.
+func (o *NATGateway) GetSingularName() string { return "natgateway" }
+
+// GetGroupResource is its resource.
+func (o *NATGateway) GetGroupResource() schema.GroupResource {
+	return groupResource("natgateways")
+}
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *NATGateway) CopyStatusTo(obj runtime.Object) { obj.(*NATGateway).Status = o.Status }
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *NATGateway) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*NATGateway)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

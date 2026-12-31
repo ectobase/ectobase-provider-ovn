@@ -171,8 +171,8 @@ node:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 1Gi}
 
-# The way of VMs to the outside: each host translates to an address of its own (shared NAT), for all VPCs. It is a value of
-# the part of a cell. Outside addresses reach no VM by it, and VMs reach neither their host nor private ranges.
+# The way of VMs to the outside: each host translates to an address of its own (shared NAT), for the VPCs that have a
+# NATGateway. It is a value of the part of a cell. Outside addresses reach no VM by it, and VMs reach neither their host nor private ranges.
 # docs/install.md says how to choose the values.
 nat:
   enabled: false
@@ -185,7 +185,8 @@ nat:
   ports: 32768-65535
   # How many of them each interface of a VM gets, a power of two: so many connections it can have to one destination, and
   # as many again to the next one. Another value counts for new VMs. addresses * ports / portsPerVM is how many
-  # interfaces of one host get out at once. Those that ended in the last ten minutes count too.
+  # interfaces of one host get out at once. Those that ended in the last ten minutes count too, and those of VPCs without a
+  # NATGateway do not.
   portsPerVM: 1024
   # How many interfaces have to get out at once. If the values above are not enough for that, no VM of the host gets
   # out, and its HostState says which would be.

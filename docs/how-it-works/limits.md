@@ -152,6 +152,7 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 
 [How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
 
+- **It is for a whole VPC.** A [`NATGateway`](../use.md#way-out) lets all its subnets out. To keep single VMs in, use [`egress`](../use.md#groups) of a security group.
 - **Which address a VM has outside is not fixed**, and several VMs share it. An address for one VPC or one VM is [planned](../status.md#order).
 - **What gets out:** TCP, UDP and ping. No other protocols. FTP and others that name an address inside their data do not work.
 - **Nothing of it is offloaded to a network card.** The kernel of the host translates each packet, also if a card could take the traffic inside a VPC.
@@ -179,9 +180,11 @@ What ends connections to the outside ([when something fails](../operate.md#way-o
 |---|---|
 | the VM moves, also live, or starts elsewhere | end. If the VM sends, TCP gets a reset. If it only listens, it hears nothing |
 | the agent, OVN or Open vSwitch starts again | go on |
-| the provider is away, or its etcd is restored | go on |
+| the provider is away | go on |
+| its etcd is restored | go on, unless the backup lacks the `NATGateway` |
 | a security group takes the right away | end, [as inside the VPC](#groups) |
 | the host is lost or starts again | end |
+| the `NATGateway` is deleted | end. If another one is there, they go on |
 | the way out is switched off, or the host loses the address | end |
 
 **What it costs**, measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may

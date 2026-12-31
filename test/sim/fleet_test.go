@@ -24,7 +24,7 @@ import (
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 )
 
-// fleet is some VMs in a network of their own, for the tests that do not run core's scenarios.
+// fleet is some VMs in a network of their own, isolated until open is called, for the tests that do not run core's scenarios.
 type fleet struct {
 	w        *world
 	ns       *corev1.Namespace
@@ -37,9 +37,15 @@ func (w *world) fleet(prefix string) *fleet {
 	f := &fleet{w: w, ns: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix}}, machines: map[string]*computev1alpha1.Machine{}}
 	w.ok(w.central.Create(w.t.Context(), f.ns))
 	var err error
-	f.network, err = w.network(w.t.Context(), w.env, f.ns.Name)
+	f.network, err = w.networkIn(w.t.Context(), f.ns.Name)
 	w.ok(err)
 	return f
+}
+
+// open gives the network its way out.
+func (f *fleet) open() {
+	f.w.t.Helper()
+	f.w.ok(f.w.open(f.w.t.Context(), f.ns.Name))
 }
 
 func (f *fleet) start(names ...string) {
