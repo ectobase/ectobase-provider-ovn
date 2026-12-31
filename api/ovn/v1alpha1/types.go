@@ -20,10 +20,10 @@ const ConditionNameTaken = "NameTaken"
 // two VMs may both say that they have it, or one that was cut off runs on. Start it anew.
 const ConditionOffNetwork = "OffNetwork"
 
-// ConditionNoWayOut is on a NetworkInterface while its VM has no way out of its VPC, though the operator
-// switched that on, or not to everywhere. Its reason says why: NoBlock (its host has no ports left for it; it gets
-// some without a restart), NoPort (nearly all of its own are in use for one destination) or HostAddress (its host has
-// the same address). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
+// ConditionNoWayOut is on a NetworkInterface while its VPC has a NATGateway, and its VM has no way out all the same, or not
+// to everywhere. Its reason says why: NotOffered (its host has no way out for VMs), NoBlock (its host has no ports left for
+// it; it gets some without a restart), NoPort (nearly all of its own are in use for one destination) or HostAddress (its
+// host has the same address). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
 const ConditionNoWayOut = "NoWayOut"
 
 // Finalizer is on each VPC, Subnet, NetworkInterface and IPAddress from the start. One that is
@@ -63,7 +63,7 @@ type VPCStatus struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// VPC is a network of its own. The VMs in its subnets reach each other, and nobody else.
+// VPC is a network of its own. The VMs in its subnets reach each other, and nobody else, but for what a NATGateway opens.
 // Another VPC may have the same addresses. One that is deleted
 // goes once it has no Subnet.
 type VPC struct {
@@ -502,4 +502,52 @@ type LoadBalancerList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []LoadBalancer `json:"items"`
+}
+
+// NATGatewayType says by which address VMs get out of their VPC.
+type NATGatewayType string
+
+// NATGatewayShared is by an address of their host, which VMs of other VPCs have too.
+const NATGatewayShared NATGatewayType = "Shared"
+
+// NATGatewaySpec says which VPC gets a way out, and how.
+type NATGatewaySpec struct {
+	// VPCRef names the VPC. It cannot be changed.
+	VPCRef LocalReference `json:"vpcRef"`
+	// Type is Shared. It cannot be changed.
+	Type NATGatewayType `json:"type"`
+}
+
+// NATGatewayStatus is what the provider says of a NATGateway.
+type NATGatewayStatus struct {
+	// Conditions has Ready: the hosts are told that the VPC has a way out. Whether a VM has none all the same, and why, is in
+	// NoWayOut of its NetworkInterface.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NATGateway lets the VMs of a VPC open connections to the outside. Nobody outside can open one to them. A VPC without
+// it is isolated. It has one at most: of several the oldest counts, and Ready of the others says so. When it is deleted,
+// the open connections to the outside end.
+type NATGateway struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec NATGatewaySpec `json:"spec"`
+	// +optional
+	Status NATGatewayStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// NATGatewayList is a list of NATGateways.
+type NATGatewayList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []NATGateway `json:"items"`
 }

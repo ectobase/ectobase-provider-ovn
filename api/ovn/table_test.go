@@ -34,6 +34,7 @@ func TestTable(t *testing.T) {
 			Addresses: []string{"10.0.1.5", "fd00::5"}, UsedBy: &InterfaceUser{Kind: "Machine", Name: "web-1"}, Conditions: full}},
 			"Name Addresses Subnet Used by Ready Reason Age", "web|10.0.1.5,fd00::5|web|Machine/web-1|False|SubnetFull|120m"},
 		{&SecurityGroup{ObjectMeta: meta, Spec: SecurityGroupSpec{VPCRef: LocalReference{Name: "shop"}}, Status: SecurityGroupStatus{Conditions: ready}}, "Name VPC Ready Reason Age", "web|shop|True||120m"},
+		{&NATGateway{ObjectMeta: meta, Spec: NATGatewaySpec{VPCRef: LocalReference{Name: "shop"}, Type: NATGatewayShared}, Status: NATGatewayStatus{Conditions: ready}}, "Name VPC Type Ready Reason Age", "web|shop|Shared|True||120m"},
 		{&LoadBalancer{ObjectMeta: meta, Spec: LoadBalancerSpec{Ports: []LoadBalancerPort{{Protocol: "TCP", Port: 443}, {Protocol: "UDP", Port: 53}}},
 			Status: LoadBalancerStatus{Addresses: []string{"10.0.1.5"}, Targets: 3, Unhealthy: []string{"web-2"}, Conditions: ready}},
 			"Name Addresses Ports Healthy Ready Reason Age", "web|10.0.1.5|443/TCP,53/UDP|2/3|True||120m"},

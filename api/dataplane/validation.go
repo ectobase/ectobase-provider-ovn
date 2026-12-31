@@ -118,6 +118,9 @@ func (o *VPCState) Validate(context.Context) field.ErrorList {
 	errs := ValidateNumber(o.Spec.Number, specPath.Child("number"))
 	// IPv6 needs 1280 everywhere.
 	errs = append(errs, between(o.Spec.MTU, 1280, 9000, specPath.Child("mtu"))...)
+	if nat := o.Spec.NAT; nat != "" && nat != NATShared {
+		errs = append(errs, field.NotSupported(specPath.Child("nat"), nat, []NATType{NATShared}))
+	}
 	numbers, uids := map[int32]bool{o.Spec.Number: true}, map[types.UID]bool{}
 	for i, s := range o.Spec.Subnets {
 		p := specPath.Child("subnets").Index(i)

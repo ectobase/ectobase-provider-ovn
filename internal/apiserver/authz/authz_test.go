@@ -64,6 +64,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		"a user makes a load balancer":       {alice, do("create", users, "loadbalancers", "", ""), true},
 		"a user says that it is ready":       {alice, status(do("update", users, "loadbalancers", "x", "")), false},
 		"a user makes a group":               {alice, do("create", users, "securitygroups", "", ""), true},
+		"a user makes a way out":             {alice, do("create", users, "natgateways", "", ""), true},
 		"a user writes it":                   {alice, do("delete", plane, "endpoints", "x", ""), false},
 		"a user writes the record":           {alice, do("create", records, "clientcas", "", ""), false},
 		"a user takes the Lease":             {alice, do("update", "coordination.k8s.io", "leases", "x", ""), false},

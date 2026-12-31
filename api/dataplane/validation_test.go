@@ -74,6 +74,8 @@ func TestVPCState(t *testing.T) {
 		"no UID":                {func(s *VPCStateSpec) { s.Subnets[1].UID = "" }, "spec.subnets[1].uid: Required"},
 		"no range":              {func(s *VPCStateSpec) { s.Subnets[0].IPv4 = "" }, "spec.subnets[0]"},
 		"a bad range":           {func(s *VPCStateSpec) { s.Subnets[0].IPv4 = "10.0.1.1/24" }, "spec.subnets[0].ipv4"},
+		"a way out":             {func(s *VPCStateSpec) { s.NAT = NATShared }, ""},
+		"a way out unknown":     {func(s *VPCStateSpec) { s.NAT = "Dedicated" }, "spec.nat: Unsupported"},
 		"too small an MTU":      {func(s *VPCStateSpec) { s.MTU = 1000 }, "spec.mtu"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -89,6 +91,10 @@ func TestVPCState(t *testing.T) {
 	other = good.DeepCopy()
 	other.Spec.Subnets[0].Number = FirstNumber + 9
 	wants(t, other.ValidateUpdate(context.Background(), good), "immutable")
+	other = good.DeepCopy()
+	other.Spec.NAT = NATShared // comes and goes while VMs run
+	wants(t, other.ValidateUpdate(context.Background(), good), "")
+	wants(t, good.ValidateUpdate(context.Background(), other), "")
 }
 
 func TestEndpoint(t *testing.T) {

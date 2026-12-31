@@ -16,7 +16,15 @@ type VPCStateSpec struct {
 	MTU int32
 	// Subnets are the subnets of the VPC.
 	Subnets []SubnetState
+	// NAT is how the VMs get out of the VPC. Empty: not at all.
+	NAT NATType
 }
+
+// NATType is how VMs get out of their VPC. For one that a host does not know, nobody gets out there.
+type NATType string
+
+// NATShared is by an address of the host.
+const NATShared NATType = "Shared"
 
 // SubnetState is a subnet as a host needs it. The gateway's addresses and MAC follow from it
 // (Gateway, MAC).
@@ -339,9 +347,11 @@ const (
 	WayOutNoPort WayOutReason = "NoPort"
 	// WayOutHostAddress: the address of the interface is also one of the host.
 	WayOutHostAddress WayOutReason = "HostAddress"
+	// WayOutNotOffered: the host has no way out for that family. It is switched off there, or it lacks an address or does not forward.
+	WayOutNotOffered WayOutReason = "NotOffered"
 )
 
-// WithoutWayOut is an interface on the host that has no way out of its VPC, or not everywhere.
+// WithoutWayOut is an interface on the host whose VPC has a way out, and that has none itself, or not everywhere.
 type WithoutWayOut struct {
 	// Endpoint is the name of the Endpoint.
 	Endpoint types.UID
@@ -387,7 +397,7 @@ type HostStateStatus struct {
 	// Checked are the targets of load balancers on the host whose checks are done. It changes only when
 	// one of them does.
 	Checked []Checked
-	// WayOut is how VMs get out of their VPCs here. Nil: they do not, as it is switched off.
+	// WayOut is how VMs get out of their VPCs here. Nil: it is switched off, and no VM wants it.
 	WayOut *WayOutStatus
 }
 

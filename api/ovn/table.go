@@ -84,6 +84,11 @@ func (o *SecurityGroup) ConvertToTable(context.Context, runtime.Object) (*metav1
 }
 
 // ConvertToTable is what kubectl get shows.
+func (o *NATGateway) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
+	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"VPC", "The VPC that it is of.", o.Spec.VPCRef.Name}, column{"Type", "By which address its VMs get out.", string(o.Spec.Type)})
+}
+
+// ConvertToTable is what kubectl get shows.
 func (o *LoadBalancer) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
 	ports := make([]string, 0, len(o.Spec.Ports))
 	for _, p := range o.Spec.Ports {

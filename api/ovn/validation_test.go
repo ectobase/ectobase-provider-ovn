@@ -491,3 +491,35 @@ func TestLoadBalancerUpdate(t *testing.T) {
 		t.Errorf("spec.vpcRef.name = %q", got)
 	}
 }
+
+func TestNATGateway(t *testing.T) {
+	ctx := context.Background()
+	gateway := func() *NATGateway {
+		return &NATGateway{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: NATGatewaySpec{VPCRef: LocalReference{Name: "main"}, Type: NATGatewayShared}}
+	}
+	for name, c := range map[string]struct {
+		change           func(*NATGatewaySpec)
+		create, onUpdate string
+	}{
+		"all of it":               {func(*NATGatewaySpec) {}, "", ""},
+		"another VPC":             {func(s *NATGatewaySpec) { s.VPCRef.Name = "other" }, "", "spec.vpcRef"},
+		"no VPC":                  {func(s *NATGatewaySpec) { s.VPCRef.Name = "" }, "spec.vpcRef.name: Required", "spec.vpcRef"},
+		"no type":                 {func(s *NATGatewaySpec) { s.Type = "" }, "spec.type: Required", "spec.type"},
+		"a type that we have not": {func(s *NATGatewaySpec) { s.Type = "Dedicated" }, "spec.type: Unsupported", "spec.type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gateway()
+			c.change(&g.Spec)
+			wants(t, g.Validate(ctx), c.create)
+			wants(t, g.ValidateUpdate(ctx, gateway()), c.onUpdate)
+		})
+	}
+	g := gateway()
+	g.Status.Conditions = []metav1.Condition{{Type: "Ready"}}
+	if g.PrepareForCreate(ctx); g.Status.Conditions != nil || len(g.Finalizers) > 0 {
+		t.Errorf("a new one has the status %v and the finalizers %v", g.Status, g.Finalizers)
+	}
+	if got := g.SelectableFields().Get("spec.vpcRef.name"); got != "main" {
+		t.Errorf("spec.vpcRef.name = %q", got)
+	}
+}

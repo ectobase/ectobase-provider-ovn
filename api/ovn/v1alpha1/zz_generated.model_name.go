@@ -84,6 +84,26 @@ func (in LocalReference) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NATGateway) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NATGateway"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NATGatewayList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NATGatewayList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NATGatewaySpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NATGatewaySpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NATGatewayStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NATGatewayStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NetworkInterface) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.NetworkInterface"
 }

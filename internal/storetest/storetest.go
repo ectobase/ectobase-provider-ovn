@@ -116,6 +116,7 @@ func Main(m *testing.M) int {
 			With(apiserver.Resource(&ovn.NetworkInterface{}, ovnv1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&ovn.SecurityGroup{}, ovnv1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&ovn.LoadBalancer{}, ovnv1alpha1.SchemeGroupVersion)).
+			With(apiserver.Resource(&ovn.NATGateway{}, ovnv1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&dataplane.VPCState{}, dataplanev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&dataplane.Endpoint{}, dataplanev1alpha1.SchemeGroupVersion)).
 			With(apiserver.Resource(&dataplane.GroupState{}, dataplanev1alpha1.SchemeGroupVersion)).
@@ -191,7 +192,7 @@ func Empty(t testing.TB) client.Client {
 		t.Fatal(err)
 	}
 	for _, l := range []client.ObjectList{
-		&ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.SecurityGroupList{}, &ovnv1alpha1.LoadBalancerList{}, &ovnv1alpha1.VPCList{},
+		&ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.SecurityGroupList{}, &ovnv1alpha1.LoadBalancerList{}, &ovnv1alpha1.NATGatewayList{}, &ovnv1alpha1.VPCList{},
 		&dataplanev1alpha1.EndpointList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.BalancerStateList{}, &dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.TunnelHostList{}, &dataplanev1alpha1.HostStateList{},
 		&recordv1alpha1.InterfaceRecordList{}, &recordv1alpha1.ClaimList{}, &recordv1alpha1.HistoryList{}, &recordv1alpha1.ClientCAList{},
 	} {
