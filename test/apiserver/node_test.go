@@ -187,7 +187,6 @@ type agent struct {
 	node *node.Node
 	stop func()
 	sock string
-	srv  *grpc.Server
 	conn *grpc.ClientConn
 }
 
@@ -242,10 +241,10 @@ func (a *agent) start() {
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	a.srv = grpc.NewServer()
-	n.Register(a.srv)
-	go func() { _ = a.srv.Serve(l) }()
-	a.node, a.stop = n, func() { a.srv.Stop(); cancel(); <-done }
+	srv := grpc.NewServer()
+	n.Register(srv)
+	go func() { _ = srv.Serve(l) }()
+	a.node, a.stop = n, func() { srv.Stop(); cancel(); <-done }
 }
 
 func (a *agent) kill() {
