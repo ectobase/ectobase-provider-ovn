@@ -1,0 +1,648 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package ovn
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net"
+	"net/netip"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+)
+
+// The addresses that the forwarders pass on. The outside sends them to all that announce them.
+var (
+	pool4, pool6     = netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8:7::/64")
+	public4, public6 = netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8:7::1")
+)
+
+const edgeMTU = 1422
+
+// forwarderWorld is a world with an outside and forwarders, where h1 is a host.
+type forwarderWorld struct {
+	*world
+	out    *outside
+	host   string
+	number int32 // of the host at the switch public
+	linux  map[string]*forward.Linux
+	edge   string // one of these, that the calls are for
+}
+
+// portOf is the number of a forwarder at the switch public.
+var portOf = map[string]int32{"h1": 300, "h2": 301}
+
+func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
+	w := &forwarderWorld{world: newWorld(t), out: newOutside(t), host: "h1", number: 2, linux: map[string]*forward.Linux{}, edge: edges[0]}
+	for id, v := range w.vpcs {
+		v.MTU = edgeMTU
+		w.vpcs[id] = v
+	}
+	w.shared = map[string]ovnlocal.Public{w.host: {Host: ovnlocal.PublicPort{Number: w.number, MTU: edgeMTU}}}
+	h := w.hosts[w.host]
+	h.Number = w.number
+	w.hosts[w.host] = h
+	for _, e := range edges {
+		h, p := w.hosts[e], w.shared[e]
+		h.Forwarder, h.ForwarderNumber = e, portOf[e]
+		p.Forwarder = ovnlocal.PublicPort{Number: portOf[e], MTU: edgeMTU}
+		w.hosts[e], w.shared[e], w.linux[e] = h, p, &forward.Linux{SysctlDir: "/proc/sys/net"}
+	}
+	w.apply()
+	for _, e := range edges {
+		must(t, in(e, func() error { _, err := w.linux[e].Found(t.Context()); return err }))
+		t.Cleanup(func() {
+			delete(w.shared, e)
+			clear(w.taps[e]) // its VMs are gone already
+			w.apply(e)
+			must(t, in(e, func() error { return w.linux[e].Remove(w.ctx()) }))
+			if left := forwarderLeft(e); left != "" {
+				t.Errorf("left on %s:\n%s", e, left)
+			}
+		})
+	}
+	run(t, "ip", "-n", w.host, "link", "set", "pub0", "up")
+	run(t, "ip", "-n", w.host, "addr", "replace", dataplane.PublicAddress(w.number).String()+"/64", "dev", "pub0", "nodad")
+	on(t, w.host, "sysctl", "-qw", "net.ipv4.conf.pub0.rp_filter=2", "net.ipv4.tcp_max_tw_buckets=0")
+	for _, ns := range []string{w.host, edges[0], outNS} { // each error counts here
+		run(t, "ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv4.icmp_ratelimit=0", "net.ipv6.icmp.ratelimit=0")
+	}
+	return w
+}
+
+// sends gives a host the public addresses itself, as if its VMs were behind them, and has it send what is from there to a forwarder.
+func sends(t *testing.T, host string, port int32) {
+	const table = "77"
+	for _, a := range []netip.Addr{public4, public6} {
+		family, bits := "-4", "/32"
+		if a.Is6() {
+			family, bits = "-6", "/128"
+		}
+		run(t, "ip", "-n", host, "addr", "add", a.String()+bits, "dev", "lo")
+		run(t, "ip", "-n", host, family, "rule", "add", "from", a.String(), "table", table, "pref", table)
+		run(t, "ip", "-n", host, family, "route", "add", "default", "via", "inet6", dataplane.PublicAddress(port).String(), "dev", "pub0", "table", table)
+		// The number says the MAC, so a host does not have to ask for it.
+		run(t, "ip", "-n", host, "neigh", "replace", dataplane.PublicAddress(port).String(), "lladdr", dataplane.PublicMAC(port), "dev", "pub0", "nud", "permanent")
+		t.Cleanup(func() {
+			output("ip", "-n", host, "addr", "del", a.String()+bits, "dev", "lo")
+			output("ip", "-n", host, family, "rule", "del", "pref", table)
+			output("ip", "-n", host, family, "route", "flush", "table", table)
+		})
+	}
+}
+
+// routes has the outside send the public addresses to a forwarder.
+func routes(t *testing.T, edge string) {
+	run(t, "ip", "-n", outNS, "route", "replace", pool4.String(), "via", publicOf(edge, true).String())
+	run(t, "ip", "-n", outNS, "-6", "route", "replace", pool6.String(), "via", publicOf(edge, false).String())
+}
+
+// forwarderLeft is what of a forwarder is still in the kernel.
+func forwarderLeft(h string) string {
+	return strings.TrimSpace(output("sh", "-c", "lab on "+h+" nft list tables | grep forwarder; (ip -n "+h+" rule; ip -n "+h+" -6 rule) | grep -E '^9[45]:'; "+
+		"(ip -n "+h+" route show table all; ip -n "+h+" -6 route show table all) | grep -E 'edge0|proto 94'"))
+}
+
+func (w *forwarderWorld) write(table *forward.Table) {
+	w.t.Helper()
+	must(w.t, in(w.edge, func() error { _, err := w.linux[w.edge].Write(w.ctx(), table); return err }))
+}
+
+func (w *forwarderWorld) announce(ready bool) {
+	w.t.Helper()
+	must(w.t, in(w.edge, func() error { return w.linux[w.edge].Announce(w.ctx(), ready, []netip.Prefix{pool4, pool6}) }))
+}
+
+// dropped is how many packets were dropped since the last call, by the reason.
+func (w *forwarderWorld) dropped() func() map[string]uint64 {
+	read := func() (n map[string]uint64) {
+		must(w.t, in(w.edge, func() (err error) { n, err = w.linux[w.edge].Dropped(w.t.Context()); return err }))
+		return n
+	}
+	was := read()
+	return func() map[string]uint64 {
+		now, since := read(), map[string]uint64{}
+		for k, n := range now {
+			if n != was[k] {
+				since[k] = n - was[k]
+			}
+		}
+		was = now
+		return since
+	}
+}
+
+// from opens a UDP socket at an address and port of a network namespace. "" asks for any.
+func from(t *testing.T, ns string, at netip.AddrPort, to netip.AddrPort) *net.UDPConn {
+	t.Helper()
+	var c *net.UDPConn
+	must(t, in(ns, func() (err error) {
+		var peer *net.UDPAddr
+		if to.IsValid() {
+			peer = net.UDPAddrFromAddrPort(to)
+		}
+		if peer == nil {
+			c, err = net.ListenUDP("udp", net.UDPAddrFromAddrPort(at))
+		} else {
+			c, err = net.DialUDP("udp", net.UDPAddrFromAddrPort(at), peer)
+		}
+		return err
+	}))
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// asksFrom sends size bytes from there to the outside, and returns as whom it knows them.
+func asksFrom(t *testing.T, ns string, at netip.AddrPort, to netip.Addr, size int) (string, error) {
+	t.Helper()
+	c := from(t, ns, at, netip.AddrPortFrom(to, 7))
+	defer func() { _ = c.Close() }()
+	b := make([]byte, 100)
+	var err error
+	for range 3 {
+		if _, err = c.Write(make([]byte, size)); err != nil {
+			return "", err
+		}
+		_ = c.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		var n int
+		if n, err = c.Read(b); err == nil {
+			return string(b[:n]), nil
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return "", err
+		}
+	}
+	return "", err
+}
+
+func pingFrom(ns string, from, to netip.Addr, id uint16, more ...string) (string, error) {
+	b, err := exec.Command("ip", slices.Concat([]string{"netns", "exec", ns, "ping", "-n", "-c2", "-i0.2", "-W1", "-e", fmt.Sprint(id), "-I", from.String()}, more, []string{to.String()})...).CombinedOutput()
+	return string(b), err
+}
+
+func grains(host int32, first uint16, all ...netip.Addr) map[forward.Grain]int32 {
+	g := map[forward.Grain]int32{}
+	for _, a := range all {
+		g[forward.Grain{Address: a, First: first}] = host
+	}
+	return g
+}
+
+func (w *forwarderWorld) table(more ...map[forward.Grain]int32) *forward.Table {
+	t := &forward.Table{History: "one", Public: []netip.Prefix{pool4, pool6}, Grains: grains(w.number, 1024, public4, public6)}
+	for _, m := range more {
+		maps.Copy(t.Grains, m)
+	}
+	return t
+}
+
+// What a forwarder passes on, both ways: UDP, TCP, ping, errors about them, and fragments. And what it does not.
+func TestForwarder(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	w.write(w.table(grains(77, 2048, public4, public6))) // the second piece is that of another host
+	w.announce(true)
+	eventually(t, "the forwarder gets out", func() error {
+		_, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1)
+		return err
+	})
+	tracked := func() string {
+		return strings.TrimSpace(on(t, w.edge, "sysctl", "-n", "net.netfilter.nf_conntrack_count"))
+	}
+	before := tracked()
+
+	w.exchange(t)
+	if after := tracked(); after != before {
+		t.Errorf("the forwarder's kernel tracks connections: %s before, %s now", before, after)
+	}
+
+	t.Run("what it drops", func(t *testing.T) {
+		dropped := w.dropped()
+		expect := func(what, reason string, f func()) {
+			t.Helper()
+			w.out.forget()
+			dropped()
+			f()
+			got := dropped()
+			if got[reason] == 0 || len(got) != 1 {
+				t.Errorf("%s: dropped %v, not only %s", what, got, reason)
+			}
+			if out := w.out.seen(func(p packet) bool { return pool4.Contains(p.from.Addr()) || pool6.Contains(p.from.Addr()) }); len(out) > 0 {
+				t.Errorf("%s: %v got outside", what, out)
+			}
+		}
+		for _, c := range []struct{ mine, server netip.Addr }{{public4, server4}, {public6, server6}} {
+			expect("a port of another host", forward.WrongSender, func() { _, _ = asksFrom(t, w.host, netip.AddrPortFrom(c.mine, 2050), c.server, 1) })
+			expect("a port of nobody", forward.WrongSender, func() { _, _ = asksFrom(t, w.host, netip.AddrPortFrom(c.mine, 1088), c.server, 1) })
+			expect("a ping with a wrong ID", forward.WrongSender, func() { _, _ = pingFrom(w.host, c.mine, c.server, 1023) })
+			expect("another protocol", forward.Unsupported, func() { sendRaw(t, w.host, c.mine, c.server, 47) })
+			expect("another protocol from outside", forward.Unsupported, func() { sendRaw(t, outNS, c.server, c.mine, 47) })
+			expect("nobody has the port", forward.NoPiece, func() {
+				u := from(t, outNS, netip.AddrPortFrom(c.server, 0), netip.AddrPort{})
+				_, _ = u.WriteToUDPAddrPort([]byte("?"), netip.AddrPortFrom(c.mine, 9000))
+				time.Sleep(50 * time.Millisecond)
+			})
+		}
+	})
+
+	t.Run("looks", func(t *testing.T) {
+		var who int32
+		look := func(numbers ...int32) error {
+			return in(w.edge, func() (err error) {
+				ctx, cancel := timeout(t, 400*time.Millisecond)
+				defer cancel()
+				who, err = w.linux[w.edge].Hosts(ctx, numbers)
+				return err
+			})
+		}
+		if err := look(99, w.number); err != nil || who != w.number {
+			t.Errorf("a host that is there: %d, %v", who, err)
+		}
+		if err := look(99); err == nil {
+			t.Error("a host that is not there answers")
+		}
+		// The network between the hosts lost some of its MTU.
+		on(t, w.edge, "ip", "link", "set", "underlay", "mtu", "1450")
+		if err := look(w.number); err == nil {
+			t.Error("a packet of full size gets through a network that is too small for it")
+		}
+		on(t, w.edge, "ip", "link", "set", "underlay", "mtu", "1500")
+		eventually(t, "the look at full size", func() error { return look(w.number) })
+
+		answers := func() bool {
+			return ping(w.host, dataplane.PublicAddress(portOf[w.edge]), edgeMTU, "-I", "pub0") == nil
+		}
+		if !answers() {
+			t.Error("it is ready, and does not answer the host")
+		}
+		w.announce(false)
+		if answers() {
+			t.Error("it is not ready, and answers the host")
+		}
+		if got := output("sh", "-c", "(ip -n h2 route; ip -n h2 -6 route) | grep 'proto 94'"); got != "" {
+			t.Errorf("it is not ready, and announces %s", got)
+		}
+		if _, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1); err != nil {
+			t.Errorf("it is not ready, and does not pass on what still comes: %v", err)
+		}
+		w.announce(true)
+		if !answers() {
+			t.Error("it is ready again, and does not answer the host")
+		}
+
+		hops := map[bool][]forward.Hop{}
+		must(t, in(w.edge, func() (err error) { hops, err = w.linux[w.edge].Routers(); return err }))
+		router := func(h forward.Hop) error {
+			return in(w.edge, func() error {
+				ctx, cancel := timeout(t, 400*time.Millisecond)
+				defer cancel()
+				return w.linux[w.edge].Router(ctx, h)
+			})
+		}
+		for v4, want := range map[bool]netip.Addr{true: server4, false: server6} {
+			if len(hops[v4]) != 1 || hops[v4][0].Address != want {
+				t.Errorf("the next routers are %v, not %s", hops[v4], want)
+				continue
+			}
+			h := hops[v4][0]
+			if err := router(h); err != nil {
+				t.Errorf("the next router: %v", err)
+			}
+			run(t, "ip", "link", "set", "wan-out", "down")
+			if err := router(h); err == nil {
+				t.Errorf("%s answers, and is not there", h.Address)
+			}
+			run(t, "ip", "link", "set", "wan-out", "up")
+		}
+	})
+}
+
+// sendRaw sends a packet of another protocol.
+func sendRaw(t *testing.T, ns string, at, to netip.Addr, protocol int) {
+	t.Helper()
+	must(t, in(ns, func() error {
+		c, err := net.DialIP("ip:"+strconv.Itoa(protocol), &net.IPAddr{IP: at.AsSlice()}, &net.IPAddr{IP: to.AsSlice()})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close() }()
+		_, err = c.Write(make([]byte, 20))
+		time.Sleep(50 * time.Millisecond)
+		return err
+	}))
+}
+
+func timeout(t *testing.T, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(t.Context(), d)
+}
+
+// A machine that is host and forwarder: a VM there gets out by its own forwarder and by another one, and the answers come by both. Its host
+// translates as step 5 will: here it is the translator of shared NAT, with pub0 as its way out.
+func TestHostAndForwarder(t *testing.T) {
+	w := newForwarderWorld(t, "h1", "h2")
+	g := w.boot("a", "one", "a1", 11, w.host)
+	g.place()
+	w.ways[w.host] = map[types.UID]int{"a": 1}
+	w.apply()
+	c := nat.DefaultConfig
+	c.Interface = "pub0"
+	translator := &linux.Translator{Config: c, SysctlDir: "/proc/sys/net"}
+	t.Cleanup(func() { must(t, in(w.host, func() error { return translator.Remove(w.ctx()) })) })
+	b4 := nat.Block{Address: public4, First: 1024, Last: 1087}
+	b6 := b4
+	b6.Address = public6
+	must(t, in(w.host, func() error {
+		return translator.Apply(w.ctx(), nat.State{VPCs: []int{1}, Mappings: []nat.Mapping{{VPC: 1, Inner: g.v4, Block: b4}, {VPC: 1, Inner: g.v6, Block: b6}}})
+	}))
+	// Without an address of IPv4, the kernel takes nothing from pub0 that comes from afar.
+	run(t, "ip", "-n", w.host, "addr", "add", nat.Host4+"/32", "dev", "pub0", "scope", "host")
+	// The mark of the VPC must not get into the tunnel: its packet would take the way of the VPC.
+	run(t, "ip", "netns", "exec", w.host, "nft", "table netdev test { chain out { type filter hook egress device pub0 priority 0; meta mark set 0; }; }")
+	t.Cleanup(func() { output("ip", "netns", "exec", w.host, "nft", "delete table netdev test") })
+	by := func(edge string) { // the VM sends by this one
+		for _, f := range []string{"-4", "-6"} {
+			output("ip", "-n", w.host, f, "rule", "del", "pref", "77")
+			run(t, "ip", "-n", w.host, f, "rule", "add", "iif", nat.Port(1), "table", "77", "pref", "77")
+			run(t, "ip", "-n", w.host, f, "route", "replace", "default", "via", "inet6", dataplane.PublicAddress(portOf[edge]).String(), "dev", "pub0", "table", "77")
+		}
+		// The host knows the MAC, and does not have to ask: it would get no answer from its own forwarder.
+		run(t, "ip", "-n", w.host, "neigh", "replace", dataplane.PublicAddress(portOf[edge]).String(), "lladdr", dataplane.PublicMAC(portOf[edge]), "dev", "pub0", "nud", "permanent")
+	}
+	t.Cleanup(func() {
+		for _, f := range []string{"-4", "-6"} {
+			output("ip", "-n", w.host, f, "rule", "del", "pref", "77")
+			output("ip", "-n", w.host, f, "route", "flush", "table", "77")
+		}
+	})
+	for w.edge = range w.linux {
+		w.write(w.table())
+		w.announce(true)
+	}
+	for _, out := range []string{"h1", "h2"} {
+		for _, back := range []string{"h1", "h2"} {
+			t.Run("out by "+out+", back by "+back, func(t *testing.T) {
+				by(out)
+				routes(t, back)
+				w.edge = out
+				outBy := w.passes(true)
+				w.edge = back
+				backBy := w.passes(false)
+				for _, x := range []struct {
+					mine, server netip.Addr
+				}{{public4, server4}, {public6, server6}} {
+					who := g.asks(x.server)
+					if a, err := netip.ParseAddrPort(who); err != nil || a.Addr() != x.mine || a.Port() < 1024 || a.Port() > 1087 {
+						t.Errorf("UDP: the outside knows it as %s", who)
+					}
+					if conn, err := g.tcp(x.server); err != nil {
+						t.Errorf("TCP: %v", err)
+					} else if who, err := says(conn); err != nil {
+						t.Errorf("TCP: %q, %v", who, err)
+					}
+					if !g.pings(x.server) {
+						t.Errorf("no answer to a ping from %s", x.server)
+					}
+					u := from(t, g.ns, netip.AddrPortFrom(map[bool]netip.Addr{true: g.v4, false: g.v6}[x.mine.Is4()], 0), netip.AddrPortFrom(x.server, 9))
+					_, _ = u.Write([]byte("?"))
+					_ = u.SetReadDeadline(time.Now().Add(time.Second))
+					if _, err := u.Read(make([]byte, 10)); !errors.Is(err, syscall.ECONNREFUSED) {
+						t.Errorf("no error comes from %s: %v", x.server, err)
+					}
+				}
+				if outBy() == 0 || backBy() == 0 {
+					t.Error("it did not go by them")
+				}
+			})
+		}
+	}
+}
+
+// passes counts what a forwarder lets through its interface to the outside: out, or in.
+func (w *forwarderWorld) passes(out bool) func() int {
+	h, file := w.edge, "/sys/class/net/wan0/statistics/"+map[bool]string{true: "tx", false: "rx"}[out]+"_packets"
+	read := func() int {
+		n, err := strconv.Atoi(strings.TrimSpace(on(w.t, h, "cat", file)))
+		must(w.t, err)
+		return n
+	}
+	was := read()
+	return func() int { return read() - was }
+}
+
+// exchange has the host and the outside send each other all that there is.
+func (w *forwarderWorld) exchange(t *testing.T) {
+	for _, c := range []struct{ mine, server netip.Addr }{{public4, server4}, {public6, server6}, {public4, other4}} {
+		family := map[bool]string{true: "IPv4", false: "IPv6"}[c.mine.Is4()]
+		t.Run(family+" to "+c.server.String(), func(t *testing.T) {
+			// The first and the last port of the piece.
+			for _, port := range []uint16{1024, 1087} {
+				at := netip.AddrPortFrom(c.mine, port)
+				if who, err := asksFrom(t, w.host, at, c.server, 1); who != at.String() {
+					t.Errorf("UDP from %s: the outside says %q, %v", at, who, err)
+				}
+			}
+			at := netip.AddrPortFrom(c.mine, 1040)
+			var conn net.Conn
+			err := in(w.host, func() (err error) {
+				conn, err = (&net.Dialer{Timeout: 2 * time.Second, LocalAddr: net.TCPAddrFromAddrPort(at)}).Dial("tcp", netip.AddrPortFrom(c.server, 7).String())
+				return err
+			})
+			if err != nil {
+				t.Errorf("TCP: %v", err)
+			} else {
+				if who, err := says(conn); who != at.String() {
+					t.Errorf("TCP from %s: the outside says %q, %v", at, who, err)
+				}
+				_ = conn.Close()
+			}
+			if out, err := pingFrom(w.host, c.mine, c.server, 1050); err != nil {
+				t.Errorf("ping: %v: %s", err, out)
+			}
+			// Fragments, both ways: the answer to a large packet is small, so the outside also sends a large one.
+			if who, err := asksFrom(t, w.host, at, c.server, 5000); who != at.String() {
+				t.Errorf("5000 bytes from %s: the outside says %q, %v", at, who, err)
+			}
+			mine := from(t, w.host, netip.AddrPortFrom(c.mine, 1060), netip.AddrPort{})
+			theirs := from(t, outNS, netip.AddrPortFrom(c.server, 0), netip.AddrPort{})
+			for _, size := range []int{1300, 5000} {
+				var n int
+				var err error
+				for range 2 { // no router cuts IPv6, so the sender learns of the MTU first
+					if _, err := theirs.WriteToUDPAddrPort(make([]byte, size), netip.AddrPortFrom(c.mine, 1060)); err != nil {
+						t.Error(err)
+					}
+					_ = mine.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+					if n, _, err = mine.ReadFromUDPAddrPort(make([]byte, 9000)); n == size {
+						break
+					}
+				}
+				if n != size {
+					t.Errorf("%d of %d bytes from outside came: %v", n, size, err)
+				}
+			}
+
+			// An error from outside about what the host sent: nobody listens there.
+			refused := func(ns string, at, to netip.AddrPort) error {
+				u := from(t, ns, at, to)
+				_, _ = u.Write([]byte("?"))
+				_ = u.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err := u.Read(make([]byte, 10)); !errors.Is(err, syscall.ECONNREFUSED) {
+					return fmt.Errorf("%s to %s: no error comes back: %w", at, to, err)
+				}
+				return nil
+			}
+			if err := refused(w.host, netip.AddrPortFrom(c.mine, 1070), netip.AddrPortFrom(c.server, 9)); err != nil {
+				t.Errorf("an error for the host: %v", err)
+			}
+			// And one of the host about what came from outside.
+			if err := refused(outNS, netip.AddrPortFrom(c.server, 0), netip.AddrPortFrom(c.mine, 1071)); err != nil {
+				t.Errorf("an error of the host: %v", err)
+			}
+			output("ip", "-n", outNS, map[bool]string{true: "-4", false: "-6"}[c.mine.Is4()], "route", "flush", "cache") // it learned the MTU by the fragments
+			// The forwarder itself says that a packet is too large for the tunnel, and that one was on the way for too long.
+			if out, _ := pingFrom(outNS, c.server, c.mine, 1072, "-M", "do", "-s", "1440"); !strings.Contains(out, "mtu") || !strings.Contains(out, strconv.Itoa(edgeMTU)) {
+				t.Errorf("a packet that is too large: %s", out)
+			}
+			if out, _ := pingFrom(w.host, c.mine, c.server, 1073, "-t", "1"); !strings.Contains(strings.ToLower(out), "time") || !strings.Contains(strings.ToLower(out), "exceeded") {
+				t.Errorf("an old packet: %s", out)
+			}
+		})
+	}
+}
+
+// The same with the way to the outside in a VRF, as on a router that has the hosts and the outside apart.
+func TestForwarderVRF(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	run(t, "ip", "-n", w.edge, "link", "add", "public", "type", "vrf", "table", "100")
+	t.Cleanup(func() { output("ip", "-n", w.edge, "link", "del", "public") })
+	run(t, "ip", "-n", w.edge, "link", "set", "public", "up")
+	run(t, "ip", "-n", w.edge, "link", "set", "wan0", "master", "public")
+	run(t, "ip", "-n", w.edge, "addr", "replace", publicOf(w.edge, false).String()+"/64", "dev", "wan0", "nodad")
+	for _, f := range []struct{ family, via string }{{"-4", server4.String()}, {"-6", server6.String()}} {
+		output("ip", "-n", w.edge, f.family, "route", "del", "default")
+		run(t, "ip", "-n", w.edge, f.family, "route", "add", "default", "via", f.via, "dev", "wan0", "table", "100")
+	}
+	w.linux[w.edge].VRF = "public"
+	w.write(w.table())
+	w.announce(true)
+	if got := output("sh", "-c", "(ip -n h2 route show table 100; ip -n h2 -6 route show table 100) | grep -c 'dev edge0 proto 94'"); strings.TrimSpace(got) != "2" {
+		t.Errorf("the VRF has %s routes of the forwarder, not 2", got)
+	}
+	if got := output("sh", "-c", "(ip -n h2 route; ip -n h2 -6 route) | grep 'proto 94'"); got != "" {
+		t.Errorf("the main table has %s", got)
+	}
+	hops := map[bool][]forward.Hop{}
+	must(t, in(w.edge, func() (err error) { hops, err = w.linux[w.edge].Routers(); return err }))
+	if len(hops[true]) != 1 || len(hops[false]) != 1 {
+		t.Errorf("the next routers are %v", hops)
+	}
+	eventually(t, "wan0 has IPv6 again, after it went into the VRF", func() error {
+		_, err := asksFrom(t, w.host, netip.AddrPortFrom(public6, 1030), server6, 1)
+		return err
+	})
+	w.exchange(t)
+}
+
+// What a host sends to a public address of another host comes back to that one, with the address of the sender.
+func TestForwarderBetweenHosts(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	to4, to6 := public4.Next(), public6.Next()
+	w.write(w.table(grains(w.number, 2048, to4, to6)))
+	run(t, "ip", "netns", "exec", w.host, "nft", "table inet test { counter four { }; counter six { }; chain in { type filter hook prerouting priority raw; "+
+		"iifname pub0 ip saddr "+public4.String()+" ip daddr "+to4.String()+" udp sport 1030 udp dport 2050 counter name four; "+
+		"iifname pub0 ip6 saddr "+public6.String()+" ip6 daddr "+to6.String()+" udp sport 1030 udp dport 2050 counter name six; }; }")
+	t.Cleanup(func() { output("ip", "netns", "exec", w.host, "nft", "delete table inet test") })
+	for _, c := range [][2]netip.Addr{{public4, to4}, {public6, to6}} {
+		u := from(t, w.host, netip.AddrPortFrom(c[0], 1030), netip.AddrPortFrom(c[1], 2050))
+		eventually(t, "a packet from "+c[0].String()+" to "+c[1].String(), func() error {
+			_, _ = u.Write([]byte("?"))
+			time.Sleep(20 * time.Millisecond)
+			name := map[bool]string{true: "four", false: "six"}[c[0].Is4()]
+			if got := output("ip", "netns", "exec", w.host, "nft", "list", "counter", "inet", "test", name); strings.Contains(got, "packets 0 ") {
+				return errors.New(got)
+			}
+			return nil
+		})
+	}
+}
+
+// 100,000 pieces of 64 ports: how long the whole table takes, one change of it, and a look of the agent when nothing changed.
+func TestForwarderMeasure(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	const pieces, hosts = 100_000, 1000
+	fill := func() map[forward.Grain]int32 {
+		all := map[forward.Grain]int32{}
+		four, six := netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("2001:db8:7::2")
+		for i := 0; len(all) < pieces; i += 2 {
+			if i > 0 && i/2%1008 == 0 {
+				four, six = four.Next(), six.Next()
+			}
+			first := uint16(1024 + i/2%1008*64)
+			all[forward.Grain{Address: four, First: first}] = int32(1000 + i%hosts)
+			all[forward.Grain{Address: six, First: first}] = int32(1000 + i%hosts)
+		}
+		return all
+	}
+	all := fill()
+	table := w.table(all)
+	took := func(what string, f func()) time.Duration {
+		began := time.Now()
+		f()
+		d := time.Since(began)
+		t.Logf("%s: %s", what, d.Round(time.Millisecond))
+		return d
+	}
+	first := took(fmt.Sprintf("the whole table of %d pieces of %d hosts", len(table.Grains), hosts), func() { w.write(table) })
+	w.announce(true)
+	works := func() {
+		t.Helper()
+		if _, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1); err != nil {
+			t.Errorf("a packet: %v", err)
+		}
+	}
+	works()
+	one := w.table(all, grains(w.number, 2048, public4))
+	change := took("one piece more", func() { w.write(one) })
+	took("nothing new", func() { w.write(one) })
+	again := w.table(all)
+	again.History = "two"
+	took("the whole table in place of another one, as after a restore", func() { w.write(again) })
+	works()
+	found := forward.Found{}
+	took("what the agent finds at its start", func() {
+		must(t, in(w.edge, func() (err error) {
+			l := &forward.Linux{SysctlDir: "/proc/sys/net"}
+			found, err = l.Found(t.Context())
+			return err
+		}))
+	})
+	if len(found.Hosts) != hosts/2+1 || found.History != "two" || !found.Answers || len(found.Announced) != 2 || found.Port != (ovnlocal.PublicPort{Number: portOf["h2"], MTU: edgeMTU}) {
+		t.Errorf("found %d hosts, %q, %v, %v, %v", len(found.Hosts), found.History, found.Answers, found.Announced, found.Port)
+	}
+	if first > 10*time.Second || change > time.Second {
+		t.Errorf("that is too long")
+	}
+}
