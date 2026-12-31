@@ -388,7 +388,9 @@ func TestIsolated(t *testing.T) {
 		now.open()
 		now.getsOut("a")
 		now.getsOut("b")
-		w.ok(w.central.Delete(t.Context(), gateway(now.ns.Name)))
+		w.until("the NATGateway is deleted", func(ctx context.Context) error { // the API server may have died just now
+			return client.IgnoreNotFound(w.central.Delete(ctx, gateway(now.ns.Name)))
+		})
 		now.shut("a", "b")
 		now.connected("a", "b")
 		always.connected("a", "b")
