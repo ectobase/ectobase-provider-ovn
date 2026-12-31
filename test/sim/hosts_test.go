@@ -167,7 +167,7 @@ func (x *wire) add(w *world, c *sim.Cell, h *sim.Host) {
 		Renew:   time.Second, Repair: 10 * time.Second, Patience: 5 * time.Second,
 		BootID: func() (string, error) { return s.boot(), nil },
 		Log:    logr.FromSlogHandler(slog.NewTextHandler(log, nil)),
-		NAT:    natConfig(), Translator: s.ways,
+		NAT:    natConfig(fewBlocks), Translator: s.ways,
 	}
 	x.hosts[name] = s
 }

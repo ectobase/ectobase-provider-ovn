@@ -6,6 +6,7 @@ package sim_test
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,11 @@ import (
 // of this: both never take part in the network at the same time.
 func TestRestore(t *testing.T) {
 	w := start(t, sim.Options{}, 2)
+	for _, h := range w.wire.all() {
+		h.kill()
+		h.cfg.NAT = natConfig(16) // one of the VMs needs several
+		w.ok(h.run())
+	}
 	f, late := w.fleet("restore-"), w.fleet("late-")
 	f.open()
 	knows := []string{"stays", "moves", "cut", "again"}
@@ -66,6 +72,9 @@ func TestRestore(t *testing.T) {
 	f.startWith("new", ofInterface("own"))
 	f.start("short")
 	f.connected("new", "short")
+
+	// One needs many ports from now on. The backup knows nothing of that, and never does: that is a matter of the host.
+	many := f.blocks("stays", 60)
 
 	// The host of the new one does not hear of the restore.
 	silent := f.hostOf("new")
@@ -108,6 +117,9 @@ func TestRestore(t *testing.T) {
 	}
 	f.connected(append(knows, "later")...)
 	f.getsOut("stays")
+	if now := f.blocks("stays", 60); fmt.Sprint(now) != fmt.Sprint(many) {
+		t.Errorf("stays had the ports %v, and has %v", many, now)
+	}
 	late.shut("isolated")
 	late.connected("isolated")
 	late.open()
@@ -156,6 +168,34 @@ func (f *fleet) hostOf(name string) *host {
 	}
 	f.w.t.Fatalf("%s runs on %q", name, m.Status.Host)
 	return nil
+}
+
+// blocks has a VM open so many connections to one destination, and waits until it has the ports for that. These are what it gives back.
+func (f *fleet) blocks(name string, needs int) (all []string) {
+	f.w.t.Helper()
+	h, id := f.hostOf(name), string(f.w.interfaceOf(f.machines[name]).Status.ID)
+	f.w.wire.mu.Lock()
+	f.w.wire.needs[id] = needs
+	f.w.wire.mu.Unlock()
+	f.w.until(fmt.Sprintf("%s has the ports for %d connections", name, needs), func(context.Context) error {
+		f.w.wire.mu.Lock()
+		defer f.w.wire.mu.Unlock()
+		all = nil
+		ports := 0
+		for uid, vpc := range h.sees.VPCs {
+			for _, a := range vpc.Endpoints[id].Addresses {
+				for _, m := range h.ways.rulesLocked(uid, netip.MustParseAddr(a)) {
+					all, ports = append(all, m.String()), ports+m.Size()
+				}
+			}
+		}
+		slices.Sort(all)
+		if _, open := h.ways.blocksOfLocked(id); ports < 4*needs || open < 2*needs { // with IPv4 and with IPv6 it is less than the half
+			return fmt.Errorf("it has %v and %d connections on %s", all, open, h.name)
+		}
+		return nil
+	})
+	return all
 }
 
 // has says whether a port with this address is open on a host.

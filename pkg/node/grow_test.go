@@ -423,6 +423,52 @@ func TestGrowsAtRandom(t *testing.T) {
 	}
 }
 
+// The store is restored. The record of the host is its own, so whoever is still there keeps all its blocks and connections. One that the
+// backup does not have gives all back, and they wait. One that only the backup has begins as a new one does.
+func TestBlocksAfterARestore(t *testing.T) {
+	h, now := growHost(t, 16), time.Now()
+	h.starts("1", "v")
+	h.starts("2", "v")
+	h.has("1", "2")
+	for _, id := range []string{"1", "2"} {
+		h.opens(id, 1, 32)
+		h.look(false, now)
+		h.opens(id, 1, 64)
+		h.look(false, now)
+		h.isPorts(id, 256, 0)
+	}
+	mine, theirs, open := h.rec.NAT.Of("1", true), h.rec.NAT.Of("2", true), count(h, "1", 1)
+
+	late := h.vms["2"]
+	delete(h.vms, "2")
+	h.starts("3", "v")
+	h.has("1", "3")
+	h.isPorts("1", 256, 0)
+	h.isPorts("3", 64, 0)
+	if n := count(h, "1", 1); n != open {
+		t.Errorf("1 had %d connections, and has %d", open, n)
+	}
+	if got := h.rec.NAT.Of("1", true); !slices.Equal(got, mine) {
+		t.Errorf("1 had %v, and has %v", mine, got)
+	}
+	if n := h.rec.NAT.Count(h.cfg.NAT.Room(h.out, true), 64); n.Waiting != 256 {
+		t.Errorf("2 had 256 ports, and %d wait", n.Waiting)
+	}
+	// It grows as before, by what is free, and not by what waits.
+	h.opens("3", 1, 32)
+	h.look(false, now)
+	h.isPorts("3", 128, 0)
+
+	// The user makes it again. Its interface is the same here, so it gets back what waits for it.
+	h.vms["2"] = late
+	h.has("1", "2", "3")
+	if got := h.rec.NAT.Of("2", true); !slices.ContainsFunc(theirs, func(l nat.Lease) bool {
+		return l.Address == got[0].Address && l.First <= got[0].First && got[0].Last <= l.Last
+	}) {
+		t.Errorf("2 had %v, and has %v", theirs, got)
+	}
+}
+
 // A thousand VMs share one address. Each has its ports, some have many, all have what they had after a restart of the agent, and
 // what they begin with after one of the host. A VM that is new gets the lowest that is free.
 func TestAThousandVMs(t *testing.T) {

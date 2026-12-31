@@ -28,9 +28,13 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
-// natConfig gives a host 4 blocks of each family, so few that VMs have to wait for one.
-func natConfig() nat.Config {
-	return nat.Config{Interface: "out", First: 40000, Last: 40255, StartPorts: 64, MaxPorts: 256, VMsPerHost: 4, Wait: 20 * time.Second, Idle: 15 * time.Second}
+// fewBlocks are so few of each family that VMs have to wait for one.
+const fewBlocks = 4
+
+// natConfig gives a host so many blocks of each family.
+func natConfig(blocks int) nat.Config {
+	return nat.Config{Interface: "out", First: 40000, Last: uint16(40000 + 64*blocks - 1), //nolint:gosec // few
+		StartPorts: 64, MaxPorts: 256, VMsPerHost: 4, Wait: 20 * time.Second, Idle: 15 * time.Second}
 }
 
 // ways is the translator of a host, and what its kernel has of it. That outlives the agent, but not the host. What was
@@ -140,7 +144,7 @@ func (k *ways) talkLocked() (wrong []string) {
 					if open.n > 0 && open.who != name {
 						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and connections of %s are open", k.h.name, name, b, open.who))
 					}
-					if was := k.last[b]; was.who != "" && time.Since(was.at) < natConfig().Wait {
+					if was := k.last[b]; was.who != "" && time.Since(was.at) < natConfig(fewBlocks).Wait {
 						if was.who != name {
 							wrong = append(wrong, fmt.Sprintf("%s: %s has %s %s after %s", k.h.name, name, b, time.Since(was.at), was.who))
 						} else if open.n == 0 {
@@ -313,7 +317,7 @@ func (x *wire) lacks(ctx context.Context, host, name string) (bool, error) {
 func (x *wire) unused(hosts []dataplanev1alpha1.HostState) (left []string) {
 	for _, hs := range hosts {
 		s := hs.Status.WayOut
-		if s == nil || s.Message != "" || len(s.Without) > 0 || len(s.Blocks) != 2 || slices.ContainsFunc(s.Blocks, func(b dataplanev1alpha1.WayOutBlocks) bool { return b.Total != 4 || b.Free != b.Total }) {
+		if s == nil || s.Message != "" || len(s.Without) > 0 || len(s.Blocks) != 2 || slices.ContainsFunc(s.Blocks, func(b dataplanev1alpha1.WayOutBlocks) bool { return b.Total < fewBlocks || b.Free != b.Total }) {
 			left = append(left, fmt.Sprintf("the ways out of %s: %+v", hs.Name, s))
 		}
 	}
