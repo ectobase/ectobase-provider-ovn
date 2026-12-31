@@ -84,7 +84,7 @@ func (m *machine) restart() {
 func (m *machine) order(ids ...string) {
 	items := cache.NewStore(cache.MetaNamespaceKeyFunc)
 	_ = items.Add(&v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: "h", UID: "u"}, Spec: v1alpha1.HostStateSpec{Close: ids}})
-	m.follow.own = &feed{items: items}
+	m.follow.own = &feed{copied: copied{items: items}}
 	for _, id := range ids {
 		if !m.rec.Closed[id] {
 			m.close(m.t.Context(), m.ovn, id)

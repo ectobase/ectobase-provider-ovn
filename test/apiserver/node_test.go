@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase/eri/conformance"
@@ -933,4 +934,123 @@ func TestNodeRestarts(t *testing.T) {
 	}
 	a.ovn.set(nil, nil)
 	a.says("that it is ready again", ready)
+}
+
+// reads counts how often an agent reads all of a kind, and holds up the answer.
+type reads struct {
+	client.WithWatch
+	kind string
+	mu   sync.Mutex
+	n    int
+	held chan struct{}
+}
+
+func (r *reads) answer(ctx context.Context, list client.ObjectList, watches bool, opts []client.ListOption) error {
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	if fmt.Sprintf("%T", list) != r.kind || watches && (o.Raw == nil || o.Raw.SendInitialEvents == nil || !*o.Raw.SendInitialEvents) {
+		return nil
+	}
+	r.mu.Lock()
+	r.n++
+	held := r.held
+	r.mu.Unlock()
+	if held != nil {
+		select {
+		case <-held:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (r *reads) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := r.WithWatch.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	return r.answer(ctx, list, false, opts)
+}
+
+func (r *reads) Watch(ctx context.Context, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
+	w, err := r.WithWatch.Watch(ctx, list, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.answer(ctx, list, true, opts); err != nil {
+		w.Stop()
+		return nil, err
+	}
+	return w, nil
+}
+
+func (r *reads) hold(held chan struct{}) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.held = held
+	return r.n
+}
+
+// A host that was away has to catch up before it gets a VM. It does not wait until its watches say how far they are, which is once
+// a minute. But it says so only once it has read all of it.
+func TestNodeCatchesUp(t *testing.T) {
+	create(t, vpcState("nu", 1000920), placed("nu-one", "nu", "10.0.1.5", "a.nu", "nu-1"))
+	a := newAgent(t, "a.nu", "nu")
+	a.kill()
+	r := &reads{WithWatch: a.cfg.API, kind: fmt.Sprintf("%T", &dataplanev1alpha1.EndpointList{})}
+	a.cfg.API = r
+	a.start()
+	if err := a.attach("nu-1", "nu", 1000920); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second) // a watch says once more how far it is just after it began
+
+	held := make(chan struct{})
+	before := r.hold(held)
+	history := a.says("a version", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Applied != nil }).Status.Applied.History
+	elsewhere := vpcState("nu-elsewhere", 1000921) // no watch of this host brings it
+	create(t, elsewhere)
+	reached := func(hs dataplanev1alpha1.HostState) bool {
+		n, err := resourceversion.CompareResourceVersion(hs.Status.Applied.ResourceVersion, elsewhere.ResourceVersion)
+		return err == nil && n >= 0
+	}
+	a.tell(func(hs *dataplanev1alpha1.HostState) {
+		hs.Spec.CatchUp = &dataplanev1alpha1.Version{History: history, ResourceVersion: elsewhere.ResourceVersion}
+	})
+	for range 30 {
+		time.Sleep(100 * time.Millisecond)
+		hs := a.says("something", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Applied != nil })
+		if reached(hs) || !hs.Status.Ready {
+			t.Fatalf("it did not read the Endpoints yet, and says %+v", hs.Status)
+		}
+	}
+	if _, there := a.ovn.state().VPCs["nu"].Endpoints["nu-one"]; !there {
+		t.Error("it forgot what it had")
+	}
+
+	// More of it, as when many addresses are freed at once.
+	for i := range 5 {
+		elsewhere = vpcState(types.UID(fmt.Sprintf("nu-elsewhere-%d", i)), 1000923+2*int32(i))
+		create(t, elsewhere)
+		a.tell(func(hs *dataplanev1alpha1.HostState) { hs.Spec.CatchUp.ResourceVersion = elsewhere.ResourceVersion })
+	}
+	time.Sleep(time.Second)
+
+	r.hold(nil)
+	close(held)
+	asked := time.Now()
+	a.says("that it caught up", reached)
+	if d := time.Since(asked); d > 10*time.Second {
+		t.Errorf("it took %v", d)
+	}
+	create(t, placed("nu-two", "nu", "10.0.1.6", "b.nu", "nu-2"))
+	poll(t, "the host has the new Endpoint", func() error {
+		if _, there := a.ovn.state().VPCs["nu"].Endpoints["nu-two"]; !there {
+			return errors.New("it does not")
+		}
+		return nil
+	})
+	time.Sleep(2 * time.Second)
+	if n := r.hold(nil) - before; n != 2 {
+		t.Errorf("it read all Endpoints of the VPC %d times: once for the first, and once for all that came meanwhile", n)
+	}
 }
