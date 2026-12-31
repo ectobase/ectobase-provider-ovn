@@ -66,7 +66,7 @@ chart, `make chart-golden` writes down what it renders, so that the change is se
 
 `make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
 Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
-the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
+the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, gives the VPC a `NATGateway`, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
 ## With VMs of customers on two hosts { #hosts }
 
@@ -79,7 +79,7 @@ nested virtualization. It takes about 33 minutes and 9 GB of memory. CI does not
 | `moves` | two VMs in two Subnets of a VPC reach each other over IPv4 and IPv6, before and after one of them moves to the other host and back. A customer with the same addresses reaches neither |
 | `groups` | a security group closes a VM to all but the members of another group, over IPv4 and IPv6. It does so while both run, and after a move |
 | `restarts` | Open vSwitch, and then OVN with the agent on each host, start again. Pings go on, with at most two seconds lost, and a TCP connection stays open |
-| `way-out` | VMs of both customers on both hosts reach a third machine, each by the address of its host and a block of its own, and neither a host nor its Kubernetes. When a VM is on the other host, its open connections get a reset, and new ones get out |
+| `way-out` | a VPC is isolated until it has a `NATGateway`, and again without it, also beside another one that gets out. With it, VMs of both customers on both hosts reach a third machine, each by the address of its host and a block of its own, and neither a host nor its Kubernetes. When a VM is on the other host, its open connections get a reset, and new ones get out |
 | `closed` | a host is lost for core, but its agent runs. The VM starts again on the other host, and the old one, which still runs, is off the network |
 | `dropped` | the same without the agent and OVN on the lost host: the other hosts drop what the old VM sends |
 | `balancer` | VMs on both hosts are targets of a load balancer. A client gets the same targets from both hosts, over TCP and UDP. Open connections go on when the client or a target is on the other host. Then a host with targets loses its power: they go, and have their places again when they are back |

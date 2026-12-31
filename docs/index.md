@@ -42,7 +42,7 @@ balancers. A way in and out comes next.
 | **IPv4 and IPv6** | in each subnet, and one address management for everything that has an address |
 | **Security groups** | rules in both directions, by address or by group |
 | **Load balancers** | inside a VPC, with health checks |
-| **A way out** | shared NAT by an address of the host, for all VPCs, if the operator wants it |
+| **A way out** | shared NAT by an address of the host, for each VPC that asks for it. All others are isolated |
 | **Moves** | a VM keeps its addresses when it moves, also to another cell and while it runs |
 
 Until the first release:

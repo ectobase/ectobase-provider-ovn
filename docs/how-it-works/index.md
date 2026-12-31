@@ -35,7 +35,7 @@ flowchart TB
 
 | Part | What it does |
 |---|---|
-| API server | serves the VPCs, subnets, security groups and load balancers to users through central's API, and the state of the network to the hosts directly |
+| API server | serves the VPCs, subnets, security groups, load balancers and NAT gateways to users through central's API, and the state of the network to the hosts directly |
 | controller | gives out addresses, records where each VM is, and which targets a load balancer has |
 | agent | watches the state of the VPCs of its host, and writes it into the local OVN |
 
@@ -130,7 +130,8 @@ waits until Open vSwitch has gone through these.
 
 ## In and out { #gateways }
 
-**Out, by an address of the host** ([shared NAT](../install.md#way-out)): the host of the VM translates by itself, and nothing in the middle can fail.
+**Out, by an address of the host** ([shared NAT](../install.md#way-out)): the host of the VM translates by itself, and nothing in the middle can fail. A VPC is isolated until it has a
+[`NATGateway`](../use.md#way-out). The hosts learn that with the rest of the state of the VPC, as one word.
 
 ```mermaid
 flowchart LR
@@ -144,6 +145,8 @@ flowchart LR
   classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
 ```
 
+- **An isolated VPC has nothing of this on the host**: no port, no route, no rule and no block of ports. If its `NATGateway` goes, its port, rules and connections go too. A host that was told nothing, or a
+  word that it does not know, takes the VPC for isolated.
 - **Each interface has a block of ports of its own**, and nobody else uses these. So the port of an answer says whose it is, though all VPCs may have the same addresses.
 - **The host gives them out**, without asking anybody. So a wait for one ends also while the provider is away. Who has which block is on the disk of the host before the first packet goes, and outlives restarts of the
   agent and of the host.
