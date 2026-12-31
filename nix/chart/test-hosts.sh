@@ -390,6 +390,13 @@ whom() {
   local at
   for at in 10.0.1.80 fd00:0:0:1::80; do guest one/client "/carry who $at 80 $1 25"; done
 }
+# only_t1: new connections get to t1, and nowhere else. Each call takes ports that it did not have before: what the kernel knows from
+# the last 30 seconds is no new connection to it, with UDP.
+only_t1() {
+  fresh=$((${fresh:-22975} + 25))
+  now=$(whom $fresh)
+  grep -q t1 <<< "$now" && ! grep -q 'nobody\|refused\|t2\|t3' <<< "$now"
+}
 # each WORDS: every connection of the client is with the one that it began with.
 each() {
   local said
@@ -490,13 +497,15 @@ balancer-lost() {
   # t2 and t3 were there, and t1 is here.
   until_ok 120 "the targets on the lost host stay" healthy 1
   say "the targets are gone $((SECONDS - began)) s after the test saw that host-2 has no power"
-  # From other ports than before: what the kernel knows from the last 30 seconds is no new connection to it, with UDP.
-  now=$(whom 23000)
-  ! grep -q 'nobody\|refused\|t2\|t3' <<< "$now" || fail "with a lost host, the client gets $now"
+  # Central says it before the hosts have it. One that is busy with another change needs about a second, and until then a new
+  # connection may still go to a lost target, and hang.
+  began=$SECONDS
+  until_ok 20 "with a lost host, not all new connections get to the target that is left" only_t1
+  say "$((SECONDS - began)) s later all new connections get to the target that is left"
   now=$(guest one/client '/carry ask')
   # shellcheck disable=SC2015
   grep -q 't1=t1' <<< "$now" && ! grep -q 't1=[^t]' <<< "$now" || fail "the connections to the target that is left are gone: $now"
-  say "all new connections get to the target that is left, and the old ones to it go on"
+  say "the old connections to it go on"
 }
 
 balancer-back() {
