@@ -5,7 +5,6 @@ package node
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -35,14 +34,7 @@ func (n *Node) Register(s *grpc.Server) {
 			capability.DeviceKinds: corev1alpha1.DeviceKind_DEVICE_KIND_TAP.String(),
 			capability.SafeRetry:   capability.SafeRetryAttach,
 		},
-		Ready: func(context.Context) error {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			if n.trouble != "" {
-				return errors.New(n.trouble)
-			}
-			return nil
-		},
+		Ready: n.ready,
 	})
 	networkpluginv1alpha1.RegisterNetworkPluginServer(s, n)
 }

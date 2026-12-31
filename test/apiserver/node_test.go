@@ -31,6 +31,7 @@ import (
 
 	"github.com/ectobase/ectobase/eri/conformance"
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
+	identityv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/identity/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
@@ -876,4 +877,51 @@ func TestNodeConformance(t *testing.T) {
 		},
 		CallTimeout: 10 * time.Second,
 	})
+}
+
+// A restart of the agent is no outage: nobody hears that the host is not ready, for that would send a VM that is about to start
+// to another cell. Only if the agent does not get on in time it says why.
+func TestNodeRestarts(t *testing.T) {
+	a := newAgent(t, "a.restarts")
+	a.says("that it is ready", ready)
+	probe := func(patience time.Duration) (bool, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), patience)
+		defer cancel()
+		p, err := identityv1alpha1.NewIdentityClient(a.conn).Probe(ctx, &identityv1alpha1.ProbeRequest{})
+		return p.GetReady(), err
+	}
+
+	for range 3 {
+		hangs := make(chan struct{})
+		a.kill()
+		a.ovn.set(nil, hangs)
+		a.start()
+		go func() {
+			defer close(hangs)
+			for range 50 {
+				time.Sleep(20 * time.Millisecond)
+				hs := dataplanev1alpha1.HostState{}
+				if err := env.controller(t).Get(t.Context(), client.ObjectKey{Name: a.name}, &hs); err != nil || !hs.Status.Ready || hs.Status.Applied == nil {
+					t.Errorf("%v: while it starts it says %+v", err, hs.Status)
+					return
+				}
+			}
+		}()
+		if is, err := probe(5 * time.Second); err != nil || !is {
+			t.Errorf("the first probe after a restart: ready %v, %v", is, err)
+		}
+	}
+
+	a.kill()
+	a.ovn.set(errors.New("OVN is broken"), nil)
+	a.start()
+	hs := a.says("that it is not ready", func(hs dataplanev1alpha1.HostState) bool { return !hs.Status.Ready })
+	if !strings.Contains(hs.Status.Message, "OVN is broken") {
+		t.Errorf("it says %q", hs.Status.Message)
+	}
+	if is, err := probe(5 * time.Second); err != nil || is {
+		t.Errorf("a probe while OVN is broken: ready %v, %v", is, err)
+	}
+	a.ovn.set(nil, nil)
+	a.says("that it is ready again", ready)
 }
