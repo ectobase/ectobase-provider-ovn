@@ -128,7 +128,7 @@ Which connections end:
 | a target gets ill, or is none any more | go on for as long as it answers |
 | a target moves live | go on |
 | the client moves live | [go on if the client sends next](#live-move) |
-| the host of a target is lost | hang. New ones get to the others once the host is recorded as dropped. Until then those hang too that would get to its targets |
+| the host of a target is lost | hang. New ones get to the others once the host is recorded as dropped, and about a second later. Until then those hang too that would get to its targets. A client that tries again gets through then |
 | the load balancer goes | end |
 
 ## How many connections a VM may have { #connections }
