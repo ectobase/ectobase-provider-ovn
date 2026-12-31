@@ -181,7 +181,7 @@ What ends connections to the outside ([when something fails](../operate.md#way-o
 | the VM moves, also live, or starts elsewhere | end. If the VM sends, TCP gets a reset. If it only listens, it hears nothing |
 | the agent, OVN or Open vSwitch starts again | go on |
 | the provider is away | go on |
-| its etcd is restored | go on, unless the backup lacks the `NATGateway` |
+| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway` |
 | a security group takes the right away | end, [as inside the VPC](#groups) |
 | the host is lost or starts again | end |
 | the `NATGateway` is deleted | end. If another one is there, they go on |

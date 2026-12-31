@@ -138,8 +138,8 @@ func TestRightsChange(t *testing.T) {
 	until(401)
 }
 
-// Before the cells were asked, nobody but the controller and administrators gets anything. A
-// host still gets the orders for itself, and says that it closed its ports.
+// While nothing is served, only the controller and administrators get anything. A host sees that in the
+// History, and leaves all as it is.
 func TestNotServed(t *testing.T) {
 	ctx := context.Background()
 	c := env.controller(t)
@@ -177,9 +177,9 @@ func TestNotServed(t *testing.T) {
 			"a user":                 {proxy, "GET", users + "/vpcs", alice, "", gated},
 			"a host, its VPC":        {host, "GET", plane + "/endpoints?fieldSelector=spec.vpc%3Dserved", nil, "", gated},
 			"a host, the hosts":      {host, "GET", plane + "/tunnelhosts", nil, "", gated},
-			"a host, its orders":     {host, "GET", plane + "/hoststates?fieldSelector=metadata.name%3Da.served", nil, "", 200},
+			"a host, its orders":     {host, "GET", plane + "/hoststates?fieldSelector=metadata.name%3Da.served", nil, "", gated},
 			"a host, the history":    {host, "GET", record + "/histories/history", nil, "", 200},
-			"a host says it is done": {host, "PATCH", plane + "/hoststates/a.served/status", merge, `{"status":{"renewTime":"2026-12-28T12:00:00.000000Z","closed":["x"]}}`, 200},
+			"a host says it is done": {host, "PATCH", plane + "/hoststates/a.served/status", merge, `{"status":{"renewTime":"2026-12-28T12:00:00.000000Z","closed":["x"]}}`, gated},
 			"an administrator":       {proxy, "GET", users + "/vpcs", admin, "", 200},
 			"central asks for kinds": {proxy, "GET", users, alice, "", 200},
 		} {

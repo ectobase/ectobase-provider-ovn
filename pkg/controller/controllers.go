@@ -245,22 +245,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}), builder.WithPredicates(shows())).
 			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.VPCList{}, client.MatchingFields{byID: o.GetName()})
-			})).
-			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindVPC))), 4, plain(n.reconcileVPC)),
-
-		run(add("vpcstates").For(&dataplanev1alpha1.VPCState{}).
-			Watches(&ovnv1alpha1.VPC{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
-				return named("", string(o.(*ovnv1alpha1.VPC).Status.ID))
-			})).
-			Watches(&dataplanev1alpha1.Endpoint{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
-				return named("", string(o.(*dataplanev1alpha1.Endpoint).Spec.VPC))
-			}), builder.WithPredicates(deletions())).
-			WatchesRawSource(n.grants.events(n.grants.all, func(key string) []reconcile.Request {
-				if id, ok := strings.CutPrefix(key, "id/"); ok {
-					return named("", id)
-				}
-				return nil
-			})), 1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileState(ctx, k.Name) })),
+			})), 4, plain(n.reconcileVPC)),
 
 		run(add("addresses").For(&ovnv1alpha1.IPAddress{}).
 			Watches(&ovnv1alpha1.Subnet{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
@@ -294,8 +279,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 					}
 				}
 				return rs
-			}), builder.WithPredicates(deletions())).
-			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindAddress))), 8, plain(n.reconcileAddress)),
+			}), builder.WithPredicates(deletions())), 8, plain(n.reconcileAddress)),
 
 		run(add("interfaces").For(&ovnv1alpha1.NetworkInterface{}).
 			Watches(&ovnv1alpha1.Subnet{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
@@ -449,17 +433,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 					rs = append(rs, named("", record.ClaimName(record.AddressScope(e.Spec.Subnet), a))...)
 				}
 				return rs
-			}), builder.WithPredicates(deletions())).
-			WatchesRawSource(n.grants.events(n.grants.all, func(key string) []reconcile.Request {
-				return list(context.Background(), &recordv1alpha1.ClaimList{}, client.MatchingFields{about: key})
-			})), 4, plain(func(ctx context.Context, k client.ObjectKey) error { return n.claims.Look(ctx, k.Name) })),
-
-		run(add("made-again").
-			Watches(&ovnv1alpha1.VPC{}, of(n.usersOf(kindVPC)), builder.WithPredicates(shows())).
-			Watches(&ovnv1alpha1.Subnet{}, of(n.usersOf(kindSubnet)), builder.WithPredicates(shows())).
-			Watches(&ovnv1alpha1.IPAddress{}, of(n.usersOf(kindAddress)), builder.WithPredicates(shows())).
-			Watches(&ovnv1alpha1.NetworkInterface{}, of(n.usersOf(kindInterface)), builder.WithPredicates(shows())).
-			WatchesRawSource(n.grants.events(n.grants.all, ofKind(kindGrant))), 4, n.makeAgain),
+			}), builder.WithPredicates(deletions())), 4, plain(func(ctx context.Context, k client.ObjectKey) error { return n.claims.Look(ctx, k.Name) })),
 
 		run(add("host-vpcs").For(&dataplanev1alpha1.HostState{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 			WatchesRawSource(h.grants.events(n.grants.all, func(key string) []reconcile.Request {
@@ -500,17 +474,5 @@ func comesOrGoes() predicate.Predicate {
 func claimsOf(list func(context.Context, client.ObjectList, ...client.ListOption) []reconcile.Request, kind string) func(context.Context, client.Object) []reconcile.Request {
 	return func(ctx context.Context, o client.Object) []reconcile.Request {
 		return list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: objectKey(kind, client.ObjectKeyFromObject(o))})
-	}
-}
-
-// usersOf are central's grants that name an object.
-func (n *network) usersOf(kind string) func(context.Context, client.Object) []reconcile.Request {
-	return func(_ context.Context, o client.Object) (rs []reconcile.Request) {
-		for _, g := range n.grants.using(objectKey(kind, client.ObjectKeyFromObject(o))) {
-			if n.grants.get(g.ObjectKey) == g {
-				rs = append(rs, reconcile.Request{NamespacedName: g.ObjectKey})
-			}
-		}
-		return rs
 	}
 }

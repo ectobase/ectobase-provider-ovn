@@ -177,7 +177,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	l.hosts.forget = l.backend.ForgetHost
 	l.network.claims = claims.New(claims.Config{Client: c, Live: live, Used: l.network.claimUsed, Waiting: l.backend.Waiting, CatchUp: l.hosts.catchUp})
-	l.restore = &restore{c: c, live: live, central: fromCentral, claims: l.network.claims, cell: connectCell(l.cells, scheme), reopen: l.backend.Reopen, plugin: o.Plugin, mtu: o.MTU, log: o.Log}
+	l.restore = &restore{network: l.network, c: c, live: live, central: fromCentral, backend: l.backend.Restore, plugin: o.Plugin, log: o.Log}
 	i := m.GetFieldIndexer()
 	if err := errors.Join(index(ctx, i), claims.Index(ctx, i), l.backend.SetupWithManager(ctx, m),
 		m.AddHealthzCheck("ping", healthz.Ping), m.AddReadyzCheck("ping", healthz.Ping), m.Add(l)); err != nil {
@@ -186,13 +186,13 @@ func Run(ctx context.Context, o Options) error {
 	return m.Start(ctx)
 }
 
-// Start is the leader's part. Only the backend's controllers run beside it from the start: a
-// restore needs them, as they close the ports and drop the hosts.
+// Start is the leader's part. After a restore nothing is told to core or to a cell before what
+// central says is on record, and to the hosts not before the VMs have their places again.
 func (l *leader) Start(ctx context.Context) error {
-	if err := l.restore.run(ctx); err != nil {
+	placed, served, err := l.restore.run(ctx)
+	if err != nil {
 		return nil // ctx is done
 	}
-	l.Log.Info("the state is served")
 	if err := l.network.controllers(l.m, l.hosts, l.there); err != nil {
 		return err
 	}
@@ -205,6 +205,9 @@ func (l *leader) Start(ctx context.Context) error {
 	defer all.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if !served {
+		all.Go(func() { l.restore.open(ctx, placed) })
+	}
 	g, plugin := l.network.grants, l.Plugin
 	all.Go(func() {
 		follow(ctx, l.Log, "central", l.scheme, []func() watched{

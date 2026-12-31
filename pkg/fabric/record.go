@@ -75,19 +75,13 @@ func (b *Backend) read(ctx context.Context, name string) (*entry, error) {
 // follow from it (settle), and the write is on the version read. fn is called again if somebody
 // else was first. Its error is returned as it is, and then nothing is written.
 func (b *Backend) change(ctx context.Context, name string, fn func(*entry) error) (*entry, error) {
-	return b.write(ctx, name, false, fn)
-}
-
-// write is change, and repairs a record that cannot be decoded if it may: fn gets the runs then,
-// and has to know the epochs from elsewhere.
-func (b *Backend) write(ctx context.Context, name string, repair bool, fn func(*entry) error) (*entry, error) {
 	var lost error
 	for range writes {
 		cur, err := b.read(ctx, name)
-		if err != nil && (!repair || !errors.Is(err, errUndecodable)) {
+		if err != nil {
 			return nil, err
 		}
-		next, _ := decode(cur.obj.DeepCopy()) // the same error, if any
+		next, _ := decode(cur.obj.DeepCopy()) // it was decoded just now
 		if err := fn(next); err != nil {
 			return nil, err
 		}
@@ -149,11 +143,10 @@ func (e *entry) settle() {
 	}
 }
 
-// cutOff says whether a run that has to be closed is over for good, so that its host is dropped if
-// it does not close the port: it was fenced, or it is a target that was over after a restore,
-// while the runs before it go on.
+// cutOff says whether a run that has to be closed was fenced, so that its host is dropped if it does
+// not close the port.
 func (e *entry) cutOff(r recordv1alpha1.Run) bool {
-	return e.st != nil && (r.Epoch <= e.st.FencedUpTo || slices.Contains(e.st.ReleasedTargets, r.Epoch))
+	return e.st != nil && r.Epoch <= e.st.FencedUpTo
 }
 
 // over reports whether the epochs alone refuse whoever comes with this one.

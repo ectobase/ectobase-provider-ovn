@@ -64,7 +64,7 @@ func (n *network) Prepare(ctx context.Context, g *runtimev1alpha1.NetworkAttachm
 	if err != nil {
 		return nil, err
 	}
-	// A VM that moves keeps what it has, also if a restore lost the object.
+	// A VM that moves keeps what it has.
 	others, err := n.grantsOf(ctx, g.Namespace, u)
 	if err != nil {
 		return nil, err
@@ -159,8 +159,8 @@ func (n *network) prepare(ctx context.Context, ns string, u ovnv1alpha1.Interfac
 	return c, n.c.Status().Update(ctx, i)
 }
 
-// contextOf is what the hosts and a restore need of an interface, by what is stored now. It looks
-// at the claims themselves: after a restore, Ready may be from before it.
+// contextOf is what the hosts need of an interface, by what is stored now. It looks at the claims
+// themselves: Ready may be older.
 func (n *network) contextOf(ctx context.Context, i *ovnv1alpha1.NetworkInterface, has bool) (c ovncontext.Context, err error) {
 	s, there, err := get(ctx, n.live, i.Namespace, i.Spec.SubnetRef.Name, &ovnv1alpha1.Subnet{})
 	if err != nil {
@@ -193,7 +193,6 @@ func (n *network) contextOf(ctx context.Context, i *ovnv1alpha1.NetworkInterface
 		VPC:       ovncontext.Numbered{UID: v.Status.ID, Number: state.Spec.Number, Name: v.Name},
 		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: s.Status.ID, Number: in.Number, Name: s.Name}, IPv4: s.Spec.IPv4, IPv6: s.Spec.IPv6},
 		Interface: ovncontext.Numbered{UID: i.Status.ID, Number: port, Name: i.Name},
-		Groups:    i.Spec.SecurityGroups,
 	}
 	as, err := n.addressesOf(ctx, interfaceAt(i), s)
 	if err != nil {

@@ -270,6 +270,9 @@ func cellConfig(cells *providercell.Cells, scheme *runtime.Scheme, cell provider
 	}
 }
 
+// askCell is how long a cell has to say who it is.
+const askCell = 10 * time.Second
+
 func isCell(ctx context.Context, c client.Reader, uid types.UID) error {
 	ctx, cancel := context.WithTimeout(ctx, askCell)
 	defer cancel()

@@ -190,49 +190,39 @@ func TestGroupTooLarge(t *testing.T) {
 	w.ready(reasonAvailable, db)
 }
 
-// A backup lacks an interface that a VM uses, or its groups, or all of it. It is never open to more than the
-// user said: it is made again with its groups, and one that is not there allows nothing.
+// Who may open connections to a VM is as in the backup, from the first moment on: its groups, and their
+// rules.
 func TestGroupsRestored(t *testing.T) {
-	for name, c := range map[string]struct{ lost []string }{
-		"the interface": {[]string{"networkinterfaces"}},
-		"its groups":    {[]string{"securitygroups", "groupstates"}},
-		"all of it":     {[]string{"networkinterfaces", "securitygroups", "groupstates", "endpoints", "interfacerecords", "vpcs", "subnets", "ipaddresses", "vpcstates", "claims"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, v, _ := tenant(t)
-			i := grouped("nic", "web", "db")
-			w.create(group("db", "main", "db"), i)
-			w.ready(reasonAvailable, i)
-			m := w.up("tenant", "vm", kindInterface, "nic", "a", "h1")
-			w.isIn(i, "db")
-			end := m.stays(2)
-			w.restore(w.backup().without(c.lost...))
-			w.lead()
-			w.served()
-			w.isIn(i, "db")
-			lost := slices.Contains(c.lost, "securitygroups")
-			if lost {
-				w.ready("GroupNotFound", i)
-				w.create(group("db", "main", "db"))
-			}
-			w.ready(reasonAvailable, i, group("db", ""))
-			if !slices.Equal(i.Spec.SecurityGroups, []string{"db"}) {
-				t.Errorf("it is in %v", i.Spec.SecurityGroups)
-			}
-			w.hostsHave(v, "db", from("db"))
-			end()
-		})
-	}
+	w, v, _ := tenant(t)
+	db, i := group("db", "main", "db"), grouped("nic", "web", "db")
+	w.create(db, i)
+	w.ready(reasonAvailable, db, i)
+	m := w.up("tenant", "vm", kindInterface, "nic", "a", "h1")
+	w.isIn(i, "db")
+	b := w.backup()
+	w.create(group("web", "main"))
+	edit(w, i, func(i *ovnv1alpha1.NetworkInterface) { i.Spec.SecurityGroups = []string{"web"} })
+	edit(w, db, func(g *ovnv1alpha1.SecurityGroup) { g.Spec.Ingress = nil })
+	w.isIn(i, "web")
+	w.hostsHave(v, "db", from())
+	end := m.stays(2)
+	w.restore(b)
+	w.lead()
+	w.served()
+	w.isIn(i, "db")
+	w.hostsHave(v, "db", from("db"))
+	w.hostsHave(v, "web", nil)
+	end()
 }
 
-// A GroupState of a backup, whose group was deleted meanwhile or is of a VPC that is gone, goes.
+// A group that is deleted while no controller runs goes from the hosts too.
 func TestGroupStateGoes(t *testing.T) {
 	w, v, _ := tenant(t)
 	db := group("db", "main")
 	w.create(db)
 	w.hostsHave(v, "db", from())
-	w.restore(w.backup().without("securitygroups"))
+	w.stop()
+	must(t, w.own.Delete(t.Context(), db))
 	w.lead()
-	w.served()
 	w.hostsHave(v, "db", nil)
 }

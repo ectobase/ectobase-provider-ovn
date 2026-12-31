@@ -65,14 +65,8 @@ func objectKey(kind string, k types.NamespacedName) string {
 	return kind + "/" + k.Namespace + "/" + k.Name
 }
 
-// kindGrant is the kind of a grant of central itself, in objectKey.
-const kindGrant = "Grant"
-
-func (g *grant) keys(from string) []string {
+func (g *grant) keys() []string {
 	var ks []string
-	if from == central {
-		ks = append(ks, objectKey(kindGrant, g.ObjectKey))
-	}
 	if g.host != "" {
 		ks = append(ks, hostKey(g.host))
 	}
@@ -115,7 +109,7 @@ func (s *grants) put(from string, k client.ObjectKey, g *grant) {
 
 func (s *grants) change(from string, k client.ObjectKey, g *grant) (changed []string) {
 	if old := s.from[from][k]; old != nil {
-		for _, key := range old.keys(from) {
+		for _, key := range old.keys() {
 			if delete(s.by[key], old); len(s.by[key]) == 0 {
 				delete(s.by, key)
 			}
@@ -125,7 +119,7 @@ func (s *grants) change(from string, k client.ObjectKey, g *grant) (changed []st
 	}
 	if g != nil {
 		s.from[from][k] = g
-		for _, key := range g.keys(from) {
+		for _, key := range g.keys() {
 			if s.by[key] == nil {
 				s.by[key] = map[*grant]bool{}
 			}
@@ -201,12 +195,6 @@ func (s *grants) using(key string) []*grant {
 	return slices.SortedFunc(maps.Keys(s.by[key]), func(a, b *grant) int {
 		return strings.Compare(a.Namespace+"/"+a.Name+"/"+string(a.uid), b.Namespace+"/"+b.Name+"/"+string(b.uid))
 	})
-}
-
-func (s *grants) get(k client.ObjectKey) *grant {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.from[central][k]
 }
 
 // ofKind is for events: the objects of a kind that a grant names.

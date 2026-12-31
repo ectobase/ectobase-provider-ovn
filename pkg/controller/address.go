@@ -33,13 +33,7 @@ func (n *network) reconcileAddress(ctx context.Context, key client.ObjectKey) er
 	} else if !there {
 		a.Status.UsedBy = nil
 	}
-	vm := ""
-	if gone(a) || a.Spec.Ephemeral && a.Status.UsedBy == nil {
-		if vm, err = n.addressOfVM(a); err != nil {
-			return err
-		}
-	}
-	if a.Status.UsedBy == nil && vm == "" {
+	if a.Status.UsedBy == nil {
 		switch {
 		case gone(a):
 			return n.letGo(ctx, a)
@@ -49,28 +43,9 @@ func (n *network) reconcileAddress(ctx context.Context, key client.ObjectKey) er
 	}
 	state := n.address(ctx, a)
 	if state == nil && gone(a) {
-		if u := a.Status.UsedBy; u != nil {
-			vm = "the " + u.Kind + " " + u.Name
-		}
-		state = busy("%s uses it", vm)
+		state = busy("the %s %s uses it", a.Status.UsedBy.Kind, a.Status.UsedBy.Name)
 	}
-	n.nameTaken(&a.Status.Conditions, kindAddress, a, func(g *grant) string {
-		if has := addressIn(g, a.Name); has != a.Status.Address {
-			return has
-		}
-		return ""
-	})
 	return n.say(ctx, before, a, &a.Status.Conditions, state)
-}
-
-// addressIn is the address that a grant has under the name of an IPAddress.
-func addressIn(g *grant, name string) string {
-	for _, x := range g.network.Addresses {
-		if x.Name == name {
-			return x.Address
-		}
-	}
-	return ""
 }
 
 // addressUser says whether who uses an address is there, by what is stored now.
@@ -92,25 +67,6 @@ func (n *network) addressUser(ctx context.Context, a *ovnv1alpha1.IPAddress) (bo
 	}
 	o, there, err := get(ctx, n.live, a.Namespace, u.Name, o)
 	return there && o.GetUID() == u.UID, err
-}
-
-// addressOfVM is the VM that has an address by its grant: also one whose NetworkInterface a restore
-// lost.
-func (n *network) addressOfVM(a *ovnv1alpha1.IPAddress) (string, error) {
-	address := a.Status.Address
-	if address == "" && a.Annotations[ovnv1alpha1.AnnotationMadeAgain] != "" {
-		address = a.Spec.Address // it gets it in a moment
-	}
-	if address == "" {
-		return "", nil
-	}
-	if !n.grants.known(central) {
-		return "", errNotYet
-	}
-	if g := find(n.grants.using(objectKey(kindAddress, client.ObjectKeyFromObject(a))), func(g *grant) bool { return addressIn(g, a.Name) == address }); g != nil {
-		return "the Machine " + (*g).user.Name, nil
-	}
-	return "", nil
 }
 
 // leftOver says whether an address was made for something that went before it had it.
@@ -183,15 +139,6 @@ func (n *network) address(ctx context.Context, a *ovnv1alpha1.IPAddress) error {
 	owner := string(a.UID)
 	if isGateway {
 		owner = object // also of one that is made anew: it is the address of the Subnet
-	} else if wanted != "" && a.Annotations[ovnv1alpha1.AnnotationMadeAgain] != "" {
-		// After a restore its claim was there before it was.
-		c := &recordv1alpha1.Claim{}
-		if err := n.live.Get(ctx, client.ObjectKey{Name: record.ClaimName(scope, wanted)}, c); client.IgnoreNotFound(err) != nil {
-			return err
-		}
-		if c.Spec.Owner == object && c.Spec.FreedAt == nil {
-			owner = object
-		}
 	}
 	got, err := n.claims.Take(ctx, scope, owner, object, wanted, claims.Addresses(r))
 	if err != nil {
@@ -204,8 +151,8 @@ func (n *network) address(ctx context.Context, a *ovnv1alpha1.IPAddress) error {
 	return nil
 }
 
-// claimUsed says whether the owner of a claim is there, by what is stored now, or whether a VM uses
-// the value whose object a restore lost (claims.Config.Used).
+// claimUsed says whether the owner of a claim is there, or what the hosts have of it, by what is stored
+// now (claims.Config.Used).
 func (n *network) claimUsed(ctx context.Context, c *recordv1alpha1.Claim) (bool, error) {
 	p := strings.SplitN(c.Spec.Object, "/", 3)
 	if len(p) != 3 {
@@ -241,20 +188,9 @@ func (n *network) claimUsed(ctx context.Context, c *recordv1alpha1.Claim) (bool,
 	if err != nil {
 		return true, err
 	}
-	// Only a VM can have it now, of which central knows, and what the hosts have of that.
-	if kind == kindAddress {
-		if !n.grants.known(central) {
-			return true, errNotYet
-		}
-		if find(n.grants.using(c.Spec.Object), func(g *grant) bool { return addressIn(g, name) == c.Spec.Value }) != nil {
-			return true, nil
-		}
-		return n.have(ctx, &dataplanev1alpha1.EndpointList{}, client.MatchingFields{byValue: strings.TrimPrefix(c.Spec.Scope, record.AddressScope("")) + "/" + c.Spec.Value})
-	}
-	if vm, err := n.usedByGrant(idKey(owner)); err != nil || vm != "" {
-		return true, err
-	}
 	switch kind {
+	case kindAddress:
+		return n.have(ctx, &dataplanev1alpha1.EndpointList{}, client.MatchingFields{byValue: strings.TrimPrefix(c.Spec.Scope, record.AddressScope("")) + "/" + c.Spec.Value})
 	case kindInterface:
 		_, there, err = get(ctx, n.live, "", string(owner), &dataplanev1alpha1.Endpoint{})
 		return there, err

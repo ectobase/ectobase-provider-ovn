@@ -768,8 +768,7 @@ func TestNodeBeginsAgain(t *testing.T) {
 	a.applies(th.ResourceVersion)
 }
 
-// While the store is not served, orders to close are carried out, and nothing else changes. After a
-// restore everything is read again.
+// While the store is not served, nothing changes. After a restore everything is read again.
 func TestNodeRestore(t *testing.T) {
 	create(t, vpcState("nr", 1000400), placed("nr-one", "nr", "10.0.1.5", "a.nr", "nr-1"))
 	a := newAgent(t, "a.nr", "nr")
@@ -785,14 +784,9 @@ func TestNodeRestore(t *testing.T) {
 	})
 	was := ""
 	history(func(h *recordv1alpha1.History) { was, h.Spec.ID, h.Spec.Served = h.Spec.ID, "after "+h.Spec.ID, false })
-	a.order("nr-1")
-	a.says("that it is closed", says("nr-1"))
-	hs := a.says("something", func(dataplanev1alpha1.HostState) bool { return true })
-	if v := hs.Status.Applied; v == nil || v.History != was {
-		t.Errorf("nothing of the new history was read, and it applied %+v", v)
-	}
-	if _, there := a.ovn.state().VPCs["nr"]; !there {
-		t.Error("the VPC is gone")
+	time.Sleep(2 * time.Second)
+	if vpc, there := a.ovn.state().VPCs["nr"]; !there || vpc.Endpoints["nr-one"].Place == nil {
+		t.Errorf("it changed something: %+v", a.ovn.state())
 	}
 	history(func(h *recordv1alpha1.History) { h.Spec.Served = true })
 	a.says("that the new history is in effect", func(hs dataplanev1alpha1.HostState) bool {

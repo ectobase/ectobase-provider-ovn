@@ -378,7 +378,7 @@ func TestAHostThatIsDeletedAndComesBack(t *testing.T) {
 	}
 	h1.apply()
 	h1.say()
-	if !in() || h1.port[v.id(2)] != "closed" {
+	if !in() || h1.port[v.id(2)] == "open" {
 		t.Fatalf("it takes part: %v, its old port is %s", in(), h1.port[v.id(2)])
 	}
 }

@@ -6,9 +6,8 @@
 // It never changes. What may change is in the state that the hosts follow.
 //
 // It has what a restore of the provider's store has to know of a running VM: the numbers and
-// addresses that it uses, and what the objects need that were made after the backup, to be made
-// again. No attachment is written again, so all of that is in it from the start. AttachResponse.binding stays empty, as the host that an attachment
-// is on is in the Commit itself.
+// addresses that it uses, by which one tells whether the backup has its network.
+// AttachResponse.binding stays empty, as the host that an attachment is on is in the Commit itself.
 package ovncontext
 
 import (
@@ -57,9 +56,6 @@ type Context struct {
 	Interface Numbered `json:"interface"`
 	// Addresses are its addresses, at most one of each family.
 	Addresses []Address `json:"addresses"`
-	// Groups are the names of its SecurityGroups at the time. They may change since: this is for an interface
-	// that a restore lost. An agent that does not know the field refuses the attachment, so it opens nothing.
-	Groups []string `json:"groups,omitempty"`
 }
 
 // IPs are the addresses alone.
@@ -101,11 +97,6 @@ func (c Context) validate() error {
 			return err == nil && r.Contains(ip)
 		}) {
 			errs = append(errs, field.Invalid(p.Index(i).Child("address"), a.Address, "is not in the subnet"))
-		}
-	}
-	for i, g := range c.Groups {
-		for _, msg := range validation.IsDNS1123Label(g) {
-			errs = append(errs, field.Invalid(field.NewPath("groups").Index(i), g, msg))
 		}
 	}
 	return errs.ToAggregate()

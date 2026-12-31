@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -117,7 +118,7 @@ func (x *wire) silence(ctx context.Context) {
 			}
 		}
 		for _, h := range x.all() {
-			h.link.set(silent[h.sim.Name()] || x.cells.Load() && silent[h.cell])
+			h.link.set(h.apart.Load() || silent[h.sim.Name()] || x.cells.Load() && silent[h.cell])
 		}
 	})
 }
@@ -170,9 +171,12 @@ func (x *wire) add(w *world, c *sim.Cell, h *sim.Host) {
 	x.hosts[name] = s
 }
 
-// ready says whether each host may get a VM.
+// ready says whether each host may get a VM, but for those that are apart.
 func (x *wire) ready(ctx context.Context) error {
 	for _, h := range x.all() {
+		if h.apart.Load() {
+			continue
+		}
 		hs, th := &dataplanev1alpha1.HostState{}, &dataplanev1alpha1.TunnelHost{}
 		if err := errors.Join(x.w.ours.Get(ctx, client.ObjectKey{Name: h.name}, hs), x.w.ours.Get(ctx, client.ObjectKey{Name: h.name}, th)); err != nil {
 			return err
@@ -185,10 +189,10 @@ func (x *wire) ready(ctx context.Context) error {
 }
 
 // connected says whether the port of the VM is open where it runs, and whether each host with a VM in its VPC
-// sends to it there, and only there.
+// sends to it there, and only there. Those that are apart do not count.
 func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error {
 	nic := &ovnv1alpha1.NetworkInterface{}
-	if err := x.w.central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: string(m.UID) + ".eth0"}, nic); err != nil {
+	if err := x.w.central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: nicOf(m)}, nic); err != nil {
 		return err
 	}
 	says := meta.IsStatusConditionTrue(nic.Status.Conditions, ovnv1alpha1.ConditionNoWayOut)
@@ -206,7 +210,7 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 	defer x.mu.Unlock()
 	open := ""
 	for _, h := range x.hosts {
-		if id := h.open[string(nic.Status.ID)]; id != "" {
+		if id := h.open[string(nic.Status.ID)]; id != "" && !h.apart.Load() {
 			if h.sim.Name() != m.Status.Host {
 				return fmt.Errorf("the port of %s is open on %s, and it runs on %s", m.Name, h.name, m.Status.Host)
 			}
@@ -217,6 +221,9 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 		return fmt.Errorf("the port of %s is closed", m.Name)
 	}
 	for _, h := range x.hosts {
+		if h.apart.Load() {
+			continue
+		}
 		for _, vpc := range h.sees.VPCs {
 			if e, there := vpc.Endpoints[string(nic.Status.ID)]; there && (e.Place == nil || e.Place.Host != open) {
 				return fmt.Errorf("%s takes %s to be at %v, and it is on %s", h.name, m.Name, e.Place, open)
@@ -244,6 +251,9 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 func (x *wire) placeLocked(name string, healthy bool) (int, error) {
 	place := -2
 	for _, h := range x.hosts {
+		if h.apart.Load() {
+			continue
+		}
 		for _, vpc := range h.sees.VPCs {
 			e, there := vpc.Endpoints[name]
 			if !there {
@@ -318,6 +328,7 @@ type host struct {
 	name, cell string
 	sim        *sim.Host
 	link       *link
+	apart      atomic.Bool // its agent has no way to us, and core does not know: nobody lets go of its VMs
 	ways       *ways
 	state      string
 	cfg        node.Config
@@ -441,13 +452,32 @@ func (h *host) Apply(_ context.Context, want ovnlocal.State) (ovnlocal.Mistakes,
 	defer x.mu.Unlock()
 	h.open, h.sees = open, want
 	for name, mine := range open {
+		addresses := h.addressesLocked(name)
 		for _, other := range x.hosts {
-			if theirs := other.open[name]; other != h && theirs != "" {
+			if other == h {
+				continue
+			}
+			if theirs := other.open[name]; theirs != "" {
 				x.asking.Go(func() { x.contested(name, h, other, mine, theirs) })
+			}
+			for name2, theirs := range other.open {
+				if name2 != name && slices.ContainsFunc(other.addressesLocked(name2), func(a string) bool { return slices.Contains(addresses, a) }) {
+					x.asking.Go(func() { x.shared(h, other, name, name2, mine, theirs) })
+				}
 			}
 		}
 	}
 	return ovnlocal.Mistakes{}, nil
+}
+
+// addressesLocked are those of an interface whose port is open here, with their VPC.
+func (h *host) addressesLocked(name string) (all []string) {
+	for id, vpc := range h.sees.VPCs {
+		for _, a := range vpc.Endpoints[name].Addresses {
+			all = append(all, string(id)+" "+a)
+		}
+	}
+	return all
 }
 
 // Health is what the checks of OVN find: a VM whose port is open passes them all, but for one that is ill.
@@ -497,6 +527,9 @@ func (x *wire) contested(name string, a, b *host, mine, theirs string) {
 		err := errors.Join(x.w.ours.Get(ctx, client.ObjectKey{Name: a.name}, ha), x.w.ours.Get(ctx, client.ObjectKey{Name: b.name}, hb),
 			client.IgnoreNotFound(x.w.ours.Get(ctx, client.ObjectKey{Name: name}, ep)))
 		cancel()
+		if apierrors.IsNotFound(err) {
+			return // after a restore, one of the two does not take part yet
+		}
 		late := time.Now().After(end)
 		if err != nil {
 			if late {
@@ -516,6 +549,36 @@ func (x *wire) contested(name string, a, b *host, mine, theirs string) {
 		}
 		if both {
 			x.wrong("the interface %s is open on two hosts, and neither is dropped: %s on %s, and %s on %s", name, mine, a.name, theirs, b.name)
+		}
+		return
+	}
+}
+
+// shared looks into two interfaces that have the same address, and are open on two hosts: as in contested,
+// one of the hosts has to be dropped, or it does not take part at all.
+func (x *wire) shared(a, b *host, name, name2, mine, theirs string) {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		apart := false
+		var errs []error
+		for _, h := range []*host{a, b} {
+			th := &dataplanev1alpha1.TunnelHost{}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := x.w.ours.Get(ctx, client.ObjectKey{Name: h.name}, th)
+			cancel()
+			errs = append(errs, client.IgnoreNotFound(err))
+			apart = apart || apierrors.IsNotFound(err) || len(th.Spec.DroppedFor) > 0
+		}
+		if apart {
+			return
+		}
+		if errors.Join(errs...) != nil {
+			continue // our API server is away
+		}
+		x.mu.Lock()
+		both := a.open[name] == mine && b.open[name2] == theirs
+		x.mu.Unlock()
+		if both {
+			x.wrong("two interfaces with the same address are open, and neither host is dropped: %s on %s, and %s on %s", mine, a.name, theirs, b.name)
 		}
 		return
 	}

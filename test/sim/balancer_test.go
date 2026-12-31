@@ -120,7 +120,8 @@ func TestBalancer(t *testing.T) {
 	same("one was no target")
 	t.Logf("something died %d times", calm())
 
-	// After the backup one goes and one comes. The others are where they were, before and after the restore.
+	// After the backup one goes and one comes. The others are where they were, before and after the restore. The
+	// one that the backup does not know is a target again once it has a new run.
 	backup := w.backup()
 	before := maps.Clone(are)
 	f.gone(f.machines[names[3]])
@@ -129,8 +130,12 @@ func TestBalancer(t *testing.T) {
 	come("new")
 	same("after the backup")
 	w.restore(backup)
-	f.connected("new", names[0], names[1], names[2])
+	f.connected(names[:3]...)
 	same("after the restore")
+	f.moveOffline("new")
+	f.connected("new")
+	ids["new"] = string(f.nic("new").Status.ID)
+	same("the new one is back")
 	if at := place("new", true); at < 0 {
 		t.Errorf("the VM that the backup does not know is at %d", at)
 	}

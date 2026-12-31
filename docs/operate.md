@@ -83,7 +83,7 @@ stays ready for VMs, as they still reach their VPC.
 | a host starts again | the same. All blocks that were in use or waited there wait anew, each for its own interface. Others get only those that were free | ten minutes from the start |
 | the agent stops | nothing that is open. New VMs, changes, and the repair of rules that somebody removed wait | until it runs again |
 | the provider is away | nothing that is open. A `NATGateway` that is made or deleted has no effect yet. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
-| [a restore](#restore) of the provider's etcd | nothing that is open, if the `NATGateway` [is in the backup](#restore). New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew, about half a minute in the simulator |
+| [a restore](#restore) of the provider's etcd | nothing that is open, if the network of the VM and the `NATGateway` [are in the backup](#restore). New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew |
 
 A block never goes to somebody else too early in any of these cases: a wait may only take longer.
 
@@ -105,9 +105,20 @@ old ports, and then the others take it in again by themselves.
 
 ## Restore the provider's etcd { #restore }
 
-A backup is older than what runs. So the provider asks central and all cells which VMs there are, before it serves anybody. It makes
-again what running VMs use and the backup lacks. **It has to know that it was restored**, so follow these steps. Running VMs keep their network
-meanwhile.
+**The backup is the truth.** After a restore there is what the backup has, and nothing is guessed: neither by the provider nor by you.
+
+| | After the restore |
+|---|---|
+| a VM whose network is in the backup | keeps it, wherever it runs by now, also if it moved or started again since |
+| a VM whose network is newer than the backup | runs on without a network. `NetworkReady` of the Machine says what is missing |
+| any object that is newer than the backup, such as a VPC, or an address that you only reserved | is lost. Its address may go to somebody else |
+| a VPC whose `NATGateway` is newer than the backup | is isolated, and its open connections to the outside end |
+| what you changed or deleted since the backup | is as it was. Look at the rules of your security groups, and for each `NATGateway` that you deleted: the way out is open again |
+| a VM that was cut off | stays cut off |
+
+So **a backup is only as good as it is recent**.
+
+If central is lost too, restore central first. If you restore central later, do all of this once more. The steps are the same in both cases.
 
 1. Stop the provider in central:
 
@@ -116,13 +127,15 @@ meanwhile.
     kubectl --context central -n ectobase-providers wait pod --for=delete -l 'app.kubernetes.io/instance=ovn,app.kubernetes.io/component in (controller,apiserver)' --timeout=2m
     ```
 
-2. Restore the etcd as [its documentation](https://etcd.io/docs/latest/op-guide/recovery/) says. An empty one counts as a restore too.
-3. Say that it was restored. **This has to come before the API server starts:**
+2. Restore the etcd as [its documentation](https://etcd.io/docs/latest/op-guide/recovery/) says.
+3. Say that it was restored. **This has to come before the API server starts.** It removes where the VMs ran and which hosts took part at the time of the backup:
 
     ```sh
     kubectl --context central -n ectobase-providers create job --from=cronjob/ovn-restored ovn-restored-1
     kubectl --context central -n ectobase-providers wait job/ovn-restored-1 --for=condition=Complete --timeout=2m
     ```
+
+    With an empty etcd there is nothing to say, and the job fails. Go on with step 4: all networks are lost.
 
 4. Start it again, with the numbers of your values:
 
@@ -130,30 +143,23 @@ meanwhile.
     kubectl --context central -n ectobase-providers scale deployment/ovn-controller deployment/ovn-apiserver --replicas=2
     ```
 
-5. Read the log of the controller. **It waits for every cell.** If one is gone for good, say so, [as the controller](#as-controller):
+5. Look for the VMs that lost their network:
 
     ```sh
-    ovn patch histories.record.ovn.ectobase.dev history --type=merge -p '{"spec":{"goneCells":["cell-b"]}}'
+    kubectl --context central get machines.compute.ectobase.dev -A -o json |
+      jq -r '.items[] | . as $m | .status.conditions[]? | select(.type == "NetworkReady" and .status == "False") | "\($m.metadata.namespace)/\($m.metadata.name): \(.message)"'
+    kubectl --context central get networkinterfaces.ovn.ectobase.dev -A -o json |
+      jq -r '.items[] | . as $i | .status.conditions[]? | select(.type == "OffNetwork") | "\($i.metadata.namespace)/\($i.metadata.name): \(.message)"'
     ```
 
-6. Look for what was made again, and for what could not be:
+    Make again what is missing. The provider makes its own interfaces again by itself. Then give each of these VMs a new run, with
+    [`ectoctl move`](https://ectobase.dev/reference/cli/ectoctl/#move). To switch it off and on is not enough: that is still the same run for ectobase, with the interface that is gone.
 
-    ```sh
-    kubectl --context central get vpcs.ovn.ectobase.dev,subnets.ovn.ectobase.dev,networkinterfaces.ovn.ectobase.dev,ipaddresses.ovn.ectobase.dev -A -o json |
-      jq -r '.items[] | select(.metadata.annotations["ovn.ectobase.dev/made-again"] or any(.status.conditions[]?; .type == "NameTaken" or .type == "OffNetwork"))
-        | "\(.kind) \(.metadata.namespace)/\(.metadata.name) \([.status.conditions[]? | select(.type != "Ready") | .message] | join(" "))"'
-    ```
+**What breaks meanwhile.** While the provider is stopped, all goes on as [without it](how-it-works/index.md#away). Then each host reads the state anew, and closes the ports of VMs that it does not name. Until it is done, the
+other hosts do not talk to it: **VMs on different hosts do not reach each other for about a minute** (59 and 61 seconds in the simulator). Those on one host do, and so do connections to the outside. The controller waits up to 10 seconds for the cells to say where their VMs run. The VMs of a cell that takes longer
+have no network until it does.
 
-    A `SecurityGroup` is not made again, and one of the backup has the rules of then. Until you make it again it allows nothing, and the `NetworkInterface`
-    that names it says `GroupNotFound` in `Ready`. Look at the rules that you changed since the backup.
-
-    A `LoadBalancer` is not made again either. One of the backup has its targets at the places that they had. If a VM has got its address since, the VM keeps it, and `Ready`
-    of the load balancer says so.
-
-    A `NATGateway` is not made again either. If the backup does not have it, the VPC is isolated once the hosts read the restored state, and its open connections to the outside end. Make it
-    again. One that was deleted after the backup is back, and opens the way out again: delete it.
-
-    An object that was made again has lost its labels, and stays until you delete it. A VM with `OffNetwork` runs without its network: start it anew.
+**A host that nobody can reach** needs nothing. No other host talks to it before it has closed what the state does not name. Its own VMs still reach each other until then.
 
 ## The provider's own objects { #as-controller }
 
@@ -172,7 +178,7 @@ ovn() {
 ovn get hoststates.dataplane.ovn.ectobase.dev cell-a.host-1 -o yaml
 ```
 
-Change nothing there but `goneCells`, and delete the files when you are done.
+Change nothing there, and delete the files when you are done.
 
 ## Remove it { #remove }
 

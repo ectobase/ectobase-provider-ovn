@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,22 +116,16 @@ func TestWhichGatewayCounts(t *testing.T) {
 // end the connections. One that is not in the backup is not made again.
 func TestNATGatewayAfterRestore(t *testing.T) {
 	w, v, s := tenant(t)
+	m := w.up("tenant", "vm", kindSubnet, "web", "a", "h1")
+	end := m.stays(2)
+	before := w.backup()
 	g := gateway("internet", "main")
 	w.create(g)
 	w.ready(reasonAvailable, g)
-	m := w.up("tenant", "vm", kindSubnet, "web", "a", "h1")
-	end := m.stays(2)
+	w.getsOut(v, dataplanev1alpha1.NATShared)
 	b := w.backup()
 
-	// The subnet has another number in the backup than its VM, so its VPCState is made anew.
 	w.restore(b)
-	state := &dataplanev1alpha1.VPCState{}
-	must(t, w.own.Get(t.Context(), client.ObjectKey{Name: string(v.Status.ID)}, state))
-	other := &dataplanev1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: state.Name}, Spec: *state.Spec.DeepCopy()}
-	other.Spec.Subnets[0].Number += 1000
-	must(t, w.own.Delete(t.Context(), state))
-	w.create(other)
-	var wrote atomic.Int32
 	look := func(_ int64, r *http.Request) error {
 		if !strings.Contains(r.URL.Path, "/vpcstates") || r.Method == http.MethodDelete {
 			return nil
@@ -142,7 +135,7 @@ func TestNATGatewayAfterRestore(t *testing.T) {
 			return err
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		if wrote.Add(1); !bytes.Contains(body, []byte(`"nat":"Shared"`)) {
+		if !bytes.Contains(body, []byte(`"nat":"Shared"`)) {
 			t.Errorf("the hosts are told %s", body)
 		}
 		return nil
@@ -152,12 +145,9 @@ func TestNATGatewayAfterRestore(t *testing.T) {
 	w.served()
 	w.ready(reasonAvailable, v, s, g)
 	w.getsOut(v, dataplanev1alpha1.NATShared)
-	if wrote.Load() == 0 {
-		t.Error("the VPCState was not made anew")
-	}
 	w.write.Store(nil)
 
-	w.restore(b.without("natgateways"))
+	w.restore(before)
 	w.lead()
 	w.served()
 	w.getsOut(v, "")

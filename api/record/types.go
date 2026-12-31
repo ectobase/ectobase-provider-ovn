@@ -117,15 +117,9 @@ const HistoryName = "history"
 type HistorySpec struct {
 	// ID names this life of the store (Version.history). A restore gives it another one.
 	ID string
-	// Served: the hosts get the state, and calls are answered. After a restore it is false
-	// until the cells said which VMs run.
+	// Served: the hosts get the state. After a restore it is false until what central says is on
+	// record, and the VMs that run had a moment to get their places again.
 	Served bool
-	// WaitsFor are the cells that did not yet say, after a restore, which VMs run there. Nothing
-	// is served before each of them did, or is in GoneCells.
-	WaitsFor []string
-	// GoneCells are cells that an operator says are gone, so that nobody waits for them. A VM
-	// there has no network until its cell is back and asks for it again.
-	GoneCells []string
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
