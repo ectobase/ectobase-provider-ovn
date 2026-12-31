@@ -30,6 +30,8 @@ in
   # The agent of a host does it, but here only the first network of the kernel may, and a host is another one.
   boot.kernel.sysctl."net.netfilter.nf_conntrack_max" = 1000000;
   networking.firewall.enable = false;
+  # The networks of the tests are not its own. It asked for an address there, and a test took that for a packet of a VM.
+  networking.dhcpcd.denyInterfaces = [ "wan*" ];
   documentation.enable = false;
 
   environment.systemPackages = [
