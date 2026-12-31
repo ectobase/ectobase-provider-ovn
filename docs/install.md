@@ -227,6 +227,7 @@ The agent uses these on the host. Leave them to it: the marks and routing tables
 | `controller.flags.metrics-bind-address` | "0", off | [how full the pools of public addresses are](operate.md#pools) |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |
+| `apiserver.forwarderCASecret` | none | the CAs of the forwarders for public addresses. Nothing uses them yet |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |
 
 ## Add a host or a cell later { #more }

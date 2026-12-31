@@ -172,3 +172,36 @@ func (o *BalancerState) GetSingularName() string { return "balancerstate" }
 func (o *BalancerState) GetGroupResource() schema.GroupResource {
 	return groupResource("balancerstates")
 }
+
+var (
+	_ resource.Object      = &HostPorts{}
+	_ rest.Validater       = &HostPorts{}
+	_ rest.ValidateUpdater = &HostPorts{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *HostPorts) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *HostPorts) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *HostPorts) New() runtime.Object { return &HostPorts{} }
+
+// NewList returns an empty list.
+func (o *HostPorts) NewList() runtime.Object { return &HostPortsList{} }
+
+// GetSingularName is the name of one.
+func (o *HostPorts) GetSingularName() string { return "hostports" }
+
+// GetGroupResource is its resource.
+func (o *HostPorts) GetGroupResource() schema.GroupResource { return groupResource("hostports") }
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *HostPorts) CopyStatusTo(obj runtime.Object) { obj.(*HostPorts).Status = o.Status }
+
+// SpecChanged counts metadata.generation: who looks only at the pieces can leave out what a host says of them.
+func (o *HostPorts) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*HostPorts)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
@@ -118,8 +119,8 @@ func (o *VPCState) Validate(context.Context) field.ErrorList {
 	errs := ValidateNumber(o.Spec.Number, specPath.Child("number"))
 	// IPv6 needs 1280 everywhere.
 	errs = append(errs, between(o.Spec.MTU, 1280, 9000, specPath.Child("mtu"))...)
-	if nat := o.Spec.NAT; nat != "" && nat != NATShared {
-		errs = append(errs, field.NotSupported(specPath.Child("nat"), nat, []NATType{NATShared}))
+	if nat := o.Spec.NAT; nat != "" && nat != NATShared && nat != NATDedicated {
+		errs = append(errs, field.NotSupported(specPath.Child("nat"), nat, []NATType{NATShared, NATDedicated}))
 	}
 	numbers, uids := map[int32]bool{o.Spec.Number: true}, map[types.UID]bool{}
 	for i, s := range o.Spec.Subnets {
@@ -279,7 +280,20 @@ func (o *BalancerState) ValidateUpdate(ctx context.Context, old runtime.Object) 
 
 // Validate checks a TunnelHost.
 func (o *TunnelHost) Validate(context.Context) field.ErrorList {
-	errs := ValidateHostName(o.Name, field.NewPath("metadata", "name"))
+	var errs field.ErrorList
+	if f := o.Spec.Forwarder; f != "" {
+		for _, msg := range validation.IsDNS1123Label(f) {
+			errs = append(errs, field.Invalid(specPath.Child("forwarder"), f, msg))
+		}
+	}
+	if o.Name != o.Spec.Forwarder {
+		if _, _, ok := SplitHostName(o.Name); !ok {
+			errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be <cell>.<host>, or spec.forwarder"))
+		}
+	}
+	if n := o.Spec.Number; n != 0 {
+		errs = append(errs, ValidatePort(n, specPath.Child("number"))...)
+	}
 	if _, _, err := ovn.ParseAddress(o.Spec.Address); err != nil {
 		errs = append(errs, field.Invalid(specPath.Child("address"), o.Spec.Address, err.Error()))
 	}
@@ -288,13 +302,15 @@ func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 
 // ValidateUpdate lets a host be dropped for more, or be taken back in. It cannot be taken
 // back for some of them: whoever clears the list has to know all that is in it. Its
-// address changes only while it takes part, or in the write that takes it back in.
+// address changes only while it takes part, or in the write that takes it back in. Its number never does.
 func (o *TunnelHost) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
-	errs := o.Validate(ctx)
+	errs, was := o.Validate(ctx), old.(*TunnelHost).Spec
+	if was.Number != 0 {
+		errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Number, was.Number, specPath.Child("number"))...)
+	}
 	if len(o.Spec.DroppedFor) == 0 {
 		return errs
 	}
-	was := old.(*TunnelHost).Spec
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Address, was.Address, specPath.Child("address"))...)
 	for _, a := range was.DroppedFor {
 		if !slices.Contains(o.Spec.DroppedFor, a) {
@@ -386,4 +402,124 @@ func validateLeftOut(all []LeftOut, path *field.Path) field.ErrorList {
 // ValidateUpdate checks the same.
 func (o *HostState) ValidateUpdate(ctx context.Context, _ runtime.Object) field.ErrorList {
 	return o.Validate(ctx)
+}
+
+// ValidatePiece checks the ports of a piece: a power of two, on the grid of its own size.
+func ValidatePiece(first, ports int32, path *field.Path) field.ErrorList {
+	if errs := between(ports, SmallestPiece, LargestPiece, path.Child("ports")); len(errs) > 0 {
+		return errs
+	}
+	if ports&(ports-1) != 0 {
+		return field.ErrorList{field.Invalid(path.Child("ports"), ports, "must be a power of two")}
+	}
+	p := path.Child("first")
+	if first%ports != 0 {
+		return field.ErrorList{field.Invalid(p, first, fmt.Sprintf("must be a multiple of the ports, %d", ports))}
+	}
+	return between(first, FirstPublicPort, 65536-ports, p)
+}
+
+func validateAddress(address string, path *field.Path) field.ErrorList {
+	if _, _, err := ovn.ParseAddress(address); err != nil {
+		return field.ErrorList{field.Invalid(path, address, err.Error())}
+	}
+	return nil
+}
+
+func validateGiving(n int64, path *field.Path) field.ErrorList {
+	if n < 1 {
+		return field.ErrorList{field.Invalid(path, n, "must be a number from 1 on")}
+	}
+	return nil
+}
+
+// Validate checks a HostPorts.
+func (o *HostPorts) Validate(context.Context) field.ErrorList {
+	errs := ValidateHostName(o.Name, field.NewPath("metadata", "name"))
+	states := []PieceState{PieceOpen, PieceResting, PieceClosing}
+	type cell struct {
+		address string
+		at      int32
+	}
+	taken := map[cell]bool{} // the grid, as a forwarder has it
+	for i, x := range o.Spec.Pieces {
+		p := specPath.Child("pieces").Index(i)
+		errs = append(errs, validateAddress(x.Address, p.Child("address"))...)
+		errs = append(errs, validateGiving(x.Giving, p.Child("giving"))...)
+		errs = append(errs, required(x.Endpoint, p.Child("endpoint"))...)
+		if !slices.Contains(states, x.State) {
+			errs = append(errs, field.NotSupported(p.Child("state"), x.State, states))
+		}
+		if wrong := ValidatePiece(x.First, x.Ports, p); len(wrong) > 0 {
+			errs = append(errs, wrong...)
+			continue
+		}
+		twice := false
+		for at := x.First; at < x.First+x.Ports; at += SmallestPiece {
+			twice = twice || taken[cell{x.Address, at}]
+			taken[cell{x.Address, at}] = true
+		}
+		if twice {
+			errs = append(errs, field.Invalid(p, x.First, "another piece has some of these ports"))
+		}
+	}
+	type need struct {
+		endpoint types.UID
+		family   string
+	}
+	needs := map[need]bool{}
+	for i, n := range o.Status.Needs {
+		p := statusPath.Child("needs").Index(i)
+		errs = append(errs, required(n.Endpoint, p.Child("endpoint"))...)
+		if n.Family != string(ovn.IPv4) && n.Family != string(ovn.IPv6) {
+			errs = append(errs, field.NotSupported(p.Child("family"), n.Family, []ovn.IPFamily{ovn.IPv4, ovn.IPv6}))
+		}
+		if n.Has < SmallestPiece {
+			errs = append(errs, field.Invalid(p.Child("has"), n.Has, "the first ports come by themselves"))
+		}
+		if k := (need{n.Endpoint, n.Family}); needs[k] {
+			errs = append(errs, field.Duplicate(p, n.Endpoint))
+		} else {
+			needs[k] = true
+		}
+	}
+	closed := map[ClosedPiece]bool{}
+	for i, c := range o.Status.Closed {
+		p := statusPath.Child("closed").Index(i)
+		errs = append(errs, validateAddress(c.Address, p.Child("address"))...)
+		errs = append(errs, validateGiving(c.Giving, p.Child("giving"))...)
+		if closed[c] {
+			errs = append(errs, field.Duplicate(p, c.First))
+		}
+		closed[c] = true
+	}
+	return errs
+}
+
+// ValidateUpdate lets pieces come and go, as they can be made again from the AddressPorts. What a giving is stays, and an order to
+// close too: the host may have done it.
+func (o *HostPorts) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs := o.Validate(ctx)
+	type giving struct {
+		address string
+		n       int64
+	}
+	was := map[giving]HostPiece{}
+	for _, x := range old.(*HostPorts).Spec.Pieces {
+		was[giving{x.Address, x.Giving}] = x
+	}
+	for i, x := range o.Spec.Pieces {
+		w, ok := was[giving{x.Address, x.Giving}]
+		if !ok {
+			continue
+		}
+		p := specPath.Child("pieces").Index(i)
+		if w.State == PieceClosing && x.State != PieceClosing {
+			errs = append(errs, field.Invalid(p.Child("state"), x.State, "it is Closing, and may be closed already"))
+		}
+		if w.State = x.State; w != x {
+			errs = append(errs, field.Invalid(p, x.Giving, "this giving was another piece"))
+		}
+	}
+	return errs
 }

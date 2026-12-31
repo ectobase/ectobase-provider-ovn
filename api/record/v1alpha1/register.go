@@ -35,6 +35,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&Claim{}, &ClaimList{},
 		&History{}, &HistoryList{},
 		&ClientCA{}, &ClientCAList{},
+		&AddressPorts{}, &AddressPortsList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

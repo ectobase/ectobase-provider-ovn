@@ -146,6 +146,9 @@ spec:
             - --tls-cert-file=/etc/ectobase/tls/tls.crt
             - --tls-private-key-file=/etc/ectobase/tls/tls.key
             - --controller-ca-file=/etc/ectobase/tls/ca.crt
+            {{- if $v.forwarderCASecret }}
+            - --forwarder-ca-file=/etc/ectobase/forwarders/ca.crt
+            {{- end }}
             {{- include "ectobase.flags" $v.flags | trim | nindent 12 }}
             {{- with $v.extraArgs }}
             {{- toYaml . | nindent 12 }}
@@ -166,6 +169,11 @@ spec:
             - name: tls
               mountPath: /etc/ectobase/tls
               readOnly: true
+            {{- if $v.forwarderCASecret }}
+            - name: forwarders
+              mountPath: /etc/ectobase/forwarders
+              readOnly: true
+            {{- end }}
             {{- if $etcd }}
             - name: etcd
               mountPath: /etc/ectobase/etcd
@@ -176,6 +184,16 @@ spec:
           secret:
             secretName: {{ $name }}-tls
             defaultMode: 0440
+        {{- if $v.forwarderCASecret }}
+        # Only the certificates: whoever made the Secret may have left the key of the CA in it.
+        - name: forwarders
+          secret:
+            secretName: {{ $v.forwarderCASecret }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- if $etcd }}
         - name: etcd
           secret:

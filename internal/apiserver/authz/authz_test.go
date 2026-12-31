@@ -31,6 +31,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		return &user.DefaultInfo{Name: "ovn.ectobase.dev:host:" + name, Groups: []string{authn.GroupHosts}}
 	}
 	h1, broken := host("a.h1"), host("a.broken")
+	edge := &user.DefaultInfo{Name: "ovn.ectobase.dev:forwarder:edge-1", Groups: []string{authn.GroupForwarders}}
 	may := New(func(_ context.Context, host string) ([]types.UID, error) {
 		switch host {
 		case "a.h1":
@@ -67,6 +68,9 @@ func TestWhoMayDoWhat(t *testing.T) {
 		"a user makes a way out":             {alice, do("create", users, "natgateways", "", ""), true},
 		"a user writes it":                   {alice, do("delete", plane, "endpoints", "x", ""), false},
 		"a user says how full a pool is":     {alice, status(do("update", users, "addresspools", "x", "")), false},
+		"the operator makes a forwarder":     {alice, do("create", users, "forwarders", "", ""), true},
+		"a user says that it forwards":       {alice, status(do("update", users, "forwarders", "x", "")), false},
+		"a user gives a host ports":          {alice, do("update", plane, "hostports", "a.h1", ""), false},
 		"a user writes the record":           {alice, do("create", records, "clientcas", "", ""), false},
 		"a user takes the Lease":             {alice, do("update", "coordination.k8s.io", "leases", "x", ""), false},
 		"a user asks for the kinds":          {alice, path("/openapi/v3"), true},
@@ -120,6 +124,46 @@ func TestWhoMayDoWhat(t *testing.T) {
 		"the pools of addresses":                 {h1, do("list", users, "addresspools", "", ""), false},
 		"a host without VMs":                     {host("a.h2"), do("watch", plane, "endpoints", "", "spec.vpc=v1"), false},
 		"its VPCs cannot be read":                {broken, do("watch", plane, "endpoints", "", "spec.vpc=v1"), false},
+		"its ports":                              {h1, do("get", plane, "hostports", "a.h1", ""), true},
+		"its ports, watched":                     {h1, do("watch", plane, "hostports", "", "metadata.name=a.h1"), true},
+		"those of another host":                  {h1, do("get", plane, "hostports", "a.h2", ""), false},
+		"those of another host, watched":         {h1, do("watch", plane, "hostports", "", "metadata.name=a.h2"), false},
+		"all ports":                              {h1, do("list", plane, "hostports", "", ""), false},
+		"what it says of its ports":              {h1, status(do("update", plane, "hostports", "a.h1", "")), true},
+		"what another one says":                  {h1, status(do("update", plane, "hostports", "a.h2", "")), false},
+		"ports for itself":                       {h1, do("update", plane, "hostports", "a.h1", ""), false},
+		"the record of an address":               {h1, do("get", records, "addressports", "198.51.100.7", ""), false},
+		"the forwarders":                         {h1, do("list", users, "forwarders", "", ""), false},
+
+		"a forwarder asks for the kinds":     {edge, path("/apis/" + plane + "/v1alpha1"), true},
+		"a forwarder reads the metrics":      {edge, path("/metrics"), false},
+		"a forwarder, the hosts":             {edge, do("watch", plane, "tunnelhosts", "", ""), true},
+		"a forwarder, all ports":             {edge, do("list", plane, "hostports", "", ""), true},
+		"a forwarder, all ports, watched":    {edge, do("watch", plane, "hostports", "", ""), true},
+		"a forwarder, the pools":             {edge, do("watch", users, "addresspools", "", ""), true},
+		"a forwarder, the history":           {edge, do("get", records, "histories", "history", ""), true},
+		"a forwarder, itself":                {edge, do("get", users, "forwarders", "edge-1", ""), true},
+		"a forwarder, itself, watched":       {edge, do("watch", users, "forwarders", "", "metadata.name=edge-1"), true},
+		"a forwarder says how it is":         {edge, status(do("update", users, "forwarders", "edge-1", "")), true},
+		"a forwarder says how it is, partly": {edge, status(do("patch", users, "forwarders", "edge-1", "")), true},
+		"a forwarder says how another is":    {edge, status(do("update", users, "forwarders", "edge-2", "")), false},
+		"a forwarder, another one":           {edge, do("get", users, "forwarders", "edge-2", ""), false},
+		"a forwarder, all of them":           {edge, do("list", users, "forwarders", "", ""), false},
+		"a forwarder moves":                  {edge, do("update", users, "forwarders", "edge-1", ""), false},
+		"a forwarder ends itself":            {edge, do("delete", users, "forwarders", "edge-1", ""), false},
+		"a forwarder makes another one":      {edge, do("create", users, "forwarders", "", ""), false},
+		"a forwarder gives a host ports":     {edge, do("update", plane, "hostports", "a.h1", ""), false},
+		"a forwarder says what is closed":    {edge, status(do("update", plane, "hostports", "a.h1", "")), false},
+		"a forwarder says how full":          {edge, status(do("update", users, "addresspools", "x", "")), false},
+		"a forwarder makes a pool":           {edge, do("create", users, "addresspools", "", ""), false},
+		"a forwarder drops a host":           {edge, do("update", plane, "tunnelhosts", "a.h1", ""), false},
+		"a forwarder, the VMs":               {edge, do("list", plane, "endpoints", "", "spec.vpc=v1"), false},
+		"a forwarder, a VPC":                 {edge, do("get", plane, "vpcstates", "v1", ""), false},
+		"a forwarder, a host's orders":       {edge, do("get", plane, "hoststates", "a.h1", ""), false},
+		"a forwarder, the record":            {edge, do("list", records, "addressports", "", ""), false},
+		"a forwarder, the claims":            {edge, do("list", records, "claims", "", ""), false},
+		"a forwarder, a user's address":      {edge, do("get", users, "ipaddresses", "x", ""), false},
+		"a forwarder takes the Lease":        {edge, do("update", "coordination.k8s.io", "leases", "x", ""), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c.what.User = c.who

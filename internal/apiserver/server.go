@@ -63,8 +63,8 @@ const (
 
 // server is what the parts of the API server share.
 type server struct {
-	controllerCA, centralKubeconfig string
-	adminGroups                     []string
+	controllerCA, forwarderCA, centralKubeconfig string
+	adminGroups                                  []string
 
 	stores map[string]*genericregistry.Store // by resource
 	cas    authn.CAs
@@ -98,14 +98,17 @@ func Main() int {
 		With(apiserver.Resource(&ovn.LoadBalancer{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&ovn.NATGateway{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&ovn.AddressPool{}, ovnv1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&ovn.Forwarder{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.VPCState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.Endpoint{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.GroupState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.BalancerState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.TunnelHost{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.HostState{}, dataplanev1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&dataplane.HostPorts{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&record.InterfaceRecord{}, recordv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&record.Claim{}, recordv1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&record.AddressPorts{}, recordv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&record.History{}, recordv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&record.ClientCA{}, recordv1alpha1.SchemeGroupVersion)).
 		WithAPIGroupFn(registry.Leases).
@@ -118,6 +121,7 @@ func Main() int {
 
 func (s *server) addFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&s.controllerCA, "controller-ca-file", "", "The CA (PEM) of the controller's certificate, whose name is "+authn.ControllerName+". Required.")
+	fs.StringVar(&s.forwarderCA, "forwarder-ca-file", "", "The CAs (PEM) of forwarders' certificates, whose name is forwarder:<name>. They may be from another PKI, and nothing else counts from them: so none of them may be that of the controller, of a cell or of central's front proxy. A changed file is read without a restart. Empty: there are no forwarders.")
 	fs.StringVar(&s.centralKubeconfig, "central-kubeconfig", "", "How to reach central's API, to look whether a namespace is there. Empty: as a pod of central's cluster. The server starts without central.")
 	fs.StringSliceVar(&s.adminGroups, "admin-groups", nil, "Groups of central's users who may do everything here, also while nothing is served after a restore. The group system:masters always may.")
 }
@@ -136,7 +140,16 @@ func (s *server) authentication(c *genericapiserver.RecommendedConfig) (authenti
 	if err != nil {
 		return nil, fmt.Errorf("--controller-ca-file: %w", err)
 	}
-	for _, ca := range []dynamiccertificates.CAContentProvider{controller, &s.cas} {
+	cas := []dynamiccertificates.CAContentProvider{controller, &s.cas}
+	var forwarders dynamiccertificates.CAContentProvider
+	if s.forwarderCA != "" {
+		f, err := dynamiccertificates.NewDynamicCAContentFromFile("forwarder-ca", s.forwarderCA)
+		if err != nil {
+			return nil, fmt.Errorf("--forwarder-ca-file: %w", err)
+		}
+		forwarders, cas = f, append(cas, f)
+	}
+	for _, ca := range cas {
 		if err := c.Authentication.ApplyClientCert(ca, c.SecureServing); err != nil {
 			return nil, err
 		}
@@ -153,7 +166,7 @@ func (s *server) authentication(c *genericapiserver.RecommendedConfig) (authenti
 		}
 		return nil
 	}), healthz.NamedCheck("watch-caches", s.cachesFilled))
-	return authn.New(authn.Options{Copies: &s.cas, Controller: controller, AdminGroups: s.adminGroups, ParseHost: authn.ParseHost}), nil
+	return authn.New(authn.Options{Copies: &s.cas, Controller: controller, Forwarders: forwarders, AdminGroups: s.adminGroups, ParseHost: authn.ParseHost}), nil
 }
 
 // cachesFilled keeps a server that just started from getting requests that it would have to turn

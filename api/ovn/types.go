@@ -420,8 +420,12 @@ type LoadBalancerList struct {
 // NATGatewayType says by which address VMs get out of their VPC.
 type NATGatewayType string
 
-// NATGatewayShared is by an address of their host, which VMs of other VPCs have too.
-const NATGatewayShared NATGatewayType = "Shared"
+const (
+	// NATGatewayShared is by an address of their host, which VMs of other VPCs have too.
+	NATGatewayShared NATGatewayType = "Shared"
+	// NATGatewayDedicated is by public addresses that no other VPC has. It cannot be used yet.
+	NATGatewayDedicated NATGatewayType = "Dedicated"
+)
 
 // NATGatewaySpec says which VPC gets a way out, and how.
 type NATGatewaySpec struct {
@@ -429,10 +433,36 @@ type NATGatewaySpec struct {
 	VPCRef LocalReference
 	// Type is Shared. It cannot be changed.
 	Type NATGatewayType
+	// Addresses are for the type Dedicated, which cannot be used yet: the names of IPAddresses of an AddressPool. They can be changed. A VM may get
+	// ports of any of them. When they are full, nothing is added by itself.
+	Addresses []string
+	// DrainSeconds is for the type Dedicated: how long the connections of an address go on after it was taken from addresses. New ones do
+	// not use it from then on. Default 300. 0: they end at once. At most 86400.
+	DrainSeconds *int32
+}
+
+// NATGatewayAddress is a public address of a NATGateway, with how many of its ports are where. Together they are 64512.
+type NATGatewayAddress struct {
+	// Name is that of the IPAddress.
+	Name string
+	// Address is the address. Empty: the IPAddress is not there, or not Ready.
+	Address string
+	// InUse is how many ports VMs have.
+	InUse int32
+	// Silent is how many of these are on hosts without contact. They come back once the host does, or is deleted.
+	Silent int32
+	// Waiting is how many are not in use any more, and that no other VM gets yet, as late answers may come.
+	Waiting int32
+	// Free is how many a VM can get.
+	Free int32
+	// Draining: it is not in spec.addresses any more, and stays until its last port has waited.
+	Draining bool
 }
 
 // NATGatewayStatus is what the provider says of a NATGateway.
 type NATGatewayStatus struct {
+	// Addresses are those of the type Dedicated: of spec, and those that are not out of use yet.
+	Addresses []NATGatewayAddress
 	// Conditions has Ready: the hosts are told that the VPC has a way out. Whether a VM has none all the same, and why, is in
 	// NoWayOut of its NetworkInterface.
 	Conditions []metav1.Condition
@@ -515,4 +545,61 @@ type AddressPoolList struct {
 	metav1.ListMeta
 
 	Items []AddressPool
+}
+
+// ForwarderSpec says where a forwarder is. It has an address or a host, and cannot be changed.
+type ForwarderSpec struct {
+	// Address is the one that it gets the tunnels at, for a machine that is no host of ectobase. All hosts have to reach it.
+	Address string
+	// Host is the name of a host of ectobase that is a forwarder too: <cell>.<host>.
+	Host string
+}
+
+// ForwarderTable is a state of the provider's store, as a forwarder goes by it.
+type ForwarderTable struct {
+	// History names the life of the store (spec.id of the one History). A restore gives it another one.
+	History string
+	// ResourceVersion is the store's, and says something only within that life.
+	ResourceVersion string
+}
+
+// ForwarderStatus is what a forwarder says of itself.
+type ForwarderStatus struct {
+	// Applied is the table that the forwarder goes by: up to this version, all that it reads is in effect, and nothing from before. It
+	// says so once that is true, also in the kernel. After a restore it reads everything anew, and goes by its old table until it
+	// has all of the new one: then it changes to that as a whole, and names the new life here. While one names another life, the
+	// controller gives no ports out, for 30 s at most. One that names none has no table yet, and nobody waits for it.
+	Applied *ForwarderTable
+	// Conditions has Ready: it passes packets on. Its reason and message say what is missing. If the machine is off, it still says
+	// what was so before.
+	Conditions []metav1.Condition
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// Forwarder is a machine between the hosts and the outside, for public addresses. It is the operator's, and in no namespace. All of them do
+// the same work at the same time, and none has an address of its own to pass on: so one more or one less needs no change elsewhere.
+//
+// Its name is a DNS label, and has to be in its certificate as forwarder:<name>, from the CA for forwarders. It reads its own Forwarder, every
+// TunnelHost, HostPorts and AddressPool, and the History, and writes only the status of its own Forwarder.
+//
+// The hosts know it by a TunnelHost of the same name, or by that of its host. It stops when this object is deleted: it takes its routes back at
+// once, passes packets on for 10 more seconds, and its TunnelHost goes after that.
+// If there is none for it after a restore, its table is an old one that nobody waits for: it passes nothing on from the moment it sees that.
+type Forwarder struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   ForwarderSpec
+	Status ForwarderStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// ForwarderList is a list of Forwarders.
+type ForwarderList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []Forwarder
 }

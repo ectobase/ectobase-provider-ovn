@@ -49,6 +49,11 @@ func (in Checked) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ClosedPiece) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.ClosedPiece"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in Endpoint) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.Endpoint"
 }
@@ -84,6 +89,31 @@ func (in GroupStateSpec) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostPiece) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.HostPiece"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostPorts) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.HostPorts"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostPortsList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.HostPortsList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostPortsSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.HostPortsSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in HostPortsStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.HostPortsStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HostState) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.HostState"
 }
@@ -116,6 +146,11 @@ func (in Place) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in PortRange) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.PortRange"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in PortsNeed) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.PortsNeed"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

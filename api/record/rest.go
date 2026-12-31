@@ -89,3 +89,27 @@ func (o *History) GetSingularName() string { return "history" }
 
 // GetGroupResource is its resource.
 func (o *History) GetGroupResource() schema.GroupResource { return groupResource("histories") }
+
+var (
+	_ resource.Object      = &AddressPorts{}
+	_ rest.Validater       = &AddressPorts{}
+	_ rest.ValidateUpdater = &AddressPorts{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *AddressPorts) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *AddressPorts) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *AddressPorts) New() runtime.Object { return &AddressPorts{} }
+
+// NewList returns an empty list.
+func (o *AddressPorts) NewList() runtime.Object { return &AddressPortsList{} }
+
+// GetSingularName is the name of one.
+func (o *AddressPorts) GetSingularName() string { return "addressports" }
+
+// GetGroupResource is its resource.
+func (o *AddressPorts) GetGroupResource() schema.GroupResource { return groupResource("addressports") }

@@ -7,19 +7,22 @@
 //   - central's API server says in headers who the user is, and has asked before it forwards
 //     whether they may;
 //   - a host is what its certificate says, of the cell whose CA it is of;
-//   - the controller has a certificate of the provider's own CA.
+//   - the controller has a certificate of the provider's own CA;
+//   - a forwarder has one of the CA for forwarders, which may be somebody else's. Without that CA there are none.
 //
 // None of them passes for another. Without a certificate only the health of the server can be
 // read.
 package authn
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	apiserverapis "k8s.io/apiserver/pkg/apis/apiserver"
 	"k8s.io/apiserver/pkg/authentication/authenticator"
 	"k8s.io/apiserver/pkg/authentication/request/anonymous"
@@ -36,6 +39,8 @@ const (
 	reserved = "ovn.ectobase.dev:"
 	// GroupHosts has the hosts, and nobody else.
 	GroupHosts = reserved + "hosts"
+	// GroupForwarders has the forwarders, and nobody else.
+	GroupForwarders = reserved + "forwarders"
 	// GroupController has the controller.
 	GroupController = reserved + "controller"
 	// GroupAdmins has the users who may do everything, also while nothing is served yet.
@@ -45,7 +50,12 @@ const (
 // ControllerName is the common name of the controller's certificate.
 const ControllerName = "ectobase-ovn-controller"
 
-const hostPrefix = reserved + "host:"
+const (
+	hostPrefix      = reserved + "host:"
+	forwarderPrefix = reserved + "forwarder:"
+	// certForwarder is before the name of a Forwarder in its certificate.
+	certForwarder = "forwarder:"
+)
 
 // HostName is the name of the TunnelHost and the HostState of u, if it is a host.
 func HostName(u user.Info) (string, bool) {
@@ -53,6 +63,14 @@ func HostName(u user.Info) (string, bool) {
 		return "", false
 	}
 	return strings.CutPrefix(u.GetName(), hostPrefix)
+}
+
+// ForwarderName is the name of the Forwarder of u, if it is one.
+func ForwarderName(u user.Info) (string, bool) {
+	if u == nil || !slices.Contains(u.GetGroups(), GroupForwarders) {
+		return "", false
+	}
+	return strings.CutPrefix(u.GetName(), forwarderPrefix)
 }
 
 // HealthPaths may be read by anybody.
@@ -64,6 +82,8 @@ type Options struct {
 	Copies *CAs
 	// Controller is the CA of the controller.
 	Controller dynamiccertificates.CAContentProvider
+	// Forwarders has the CAs of forwarders. Nil: there are no forwarders.
+	Forwarders dynamiccertificates.CAContentProvider
 	// AdminGroups are the groups of central's users who are GroupAdmins here.
 	AdminGroups []string
 	// ParseHost says which host of its cell a certificate is of, by its name and its groups.
@@ -85,6 +105,12 @@ func New(o Options) authenticator.Request {
 		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 			return nobody.AuthenticateRequest(r)
 		}
+		// First, so that nothing else ever counts from a CA for forwarders.
+		if o.Forwarders != nil {
+			if resp, ok, _ := of(o.Forwarders.VerifyOptions, r); ok {
+				return o.forwarder(resp, r)
+			}
+		}
 		if resp, ok, _ := front.AuthenticateRequest(r); ok {
 			return o.user(resp)
 		}
@@ -96,6 +122,30 @@ func New(o Options) authenticator.Request {
 		}
 		return o.host(r)
 	})
+}
+
+// of says who r is from by its certificate, if that is of one of the CAs.
+func of(cas x509request.VerifyOptionFunc, r *http.Request) (*authenticator.Response, bool, error) {
+	return x509request.NewDynamic(cas, x509request.CommonNameUserConversion).AuthenticateRequest(r)
+}
+
+// forwarder takes only the name from the certificate. A CA that is also one for something else counts for nothing: who runs it could
+// make both.
+func (o Options) forwarder(resp *authenticator.Response, r *http.Request) (*authenticator.Response, bool, error) {
+	others := map[string]x509request.VerifyOptionFunc{"the controller": o.Controller.VerifyOptions, "central's front proxy": o.Copies.frontProxy}
+	for cell, ca := range o.Copies.ofCells() {
+		others["the cell "+cell] = func() (x509.VerifyOptions, bool) { return ca.options, true }
+	}
+	for whose, cas := range others {
+		if _, too, _ := of(cas, r); too {
+			return nil, false, fmt.Errorf("the forwarders have the same CA as %s", whose)
+		}
+	}
+	name, ok := strings.CutPrefix(resp.User.GetName(), certForwarder)
+	if !ok || len(validation.IsDNS1123Label(name)) > 0 {
+		return nil, false, fmt.Errorf("a certificate of the CA for forwarders has the name %s<name>, and not %q", certForwarder, resp.User.GetName())
+	}
+	return as(forwarderPrefix+name, GroupForwarders), true, nil
 }
 
 func as(name string, groups ...string) *authenticator.Response {
