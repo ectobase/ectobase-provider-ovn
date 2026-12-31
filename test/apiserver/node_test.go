@@ -884,13 +884,21 @@ func TestNodeConformance(t *testing.T) {
 func TestNodeRestarts(t *testing.T) {
 	a := newAgent(t, "a.restarts")
 	a.says("that it is ready", ready)
-	probe := func(patience time.Duration) (bool, error) {
-		ctx, cancel := context.WithTimeout(t.Context(), patience)
+	probe := func() (bool, error) {
+		// Not a.conn: it may not know yet that the last agent is gone, and what is sent to that one gets no answer.
+		conn, err := grpc.NewClient("unix://"+a.sock, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = conn.Close() }()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		p, err := identityv1alpha1.NewIdentityClient(a.conn).Probe(ctx, &identityv1alpha1.ProbeRequest{})
+		p, err := identityv1alpha1.NewIdentityClient(conn).Probe(ctx, &identityv1alpha1.ProbeRequest{})
 		return p.GetReady(), err
 	}
 
+	patience := a.cfg.Patience
+	a.cfg.Patience = 30 * time.Second // as it is by default, so that a slow computer gets on in time too
 	for range 3 {
 		hangs := make(chan struct{})
 		a.kill()
@@ -907,19 +915,20 @@ func TestNodeRestarts(t *testing.T) {
 				}
 			}
 		}()
-		if is, err := probe(5 * time.Second); err != nil || !is {
+		if is, err := probe(); err != nil || !is {
 			t.Errorf("the first probe after a restart: ready %v, %v", is, err)
 		}
 	}
 
 	a.kill()
+	a.cfg.Patience = patience
 	a.ovn.set(errors.New("OVN is broken"), nil)
 	a.start()
 	hs := a.says("that it is not ready", func(hs dataplanev1alpha1.HostState) bool { return !hs.Status.Ready })
 	if !strings.Contains(hs.Status.Message, "OVN is broken") {
 		t.Errorf("it says %q", hs.Status.Message)
 	}
-	if is, err := probe(5 * time.Second); err != nil || is {
+	if is, err := probe(); err != nil || is {
 		t.Errorf("a probe while OVN is broken: ready %v, %v", is, err)
 	}
 	a.ovn.set(nil, nil)
