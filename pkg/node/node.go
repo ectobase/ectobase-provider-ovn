@@ -186,6 +186,7 @@ type Node struct {
 	checked []v1alpha1.Checked
 	// wayOut is what there is to say of the way out. waysKnown: what was translated before the agent started is in the record.
 	wayOut    *v1alpha1.WayOutStatus
+	counts    []wayCounts // the same in numbers, for each family
 	waysKnown bool
 	// blocks is for what follows, and is held while blocks of ports are given out, taken back and translated. It is not held while
 	// OVN is waited for: then VMs may need more too. Take it before mu.

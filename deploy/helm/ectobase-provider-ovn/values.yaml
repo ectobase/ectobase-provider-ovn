@@ -134,6 +134,8 @@ node:
     # Where the computelet looks for its plugins on the host: keep it there.
     endpoint: unix:///run/ectobase/plugins/ovn-node.sock
     log-level: info
+    # Of the agent: how much of the way out is in use (docs/operate.md). It binds on the host.
+    metrics-bind-address: "0"
     ovn-timeout: 30s
     # Well below controller.flags.contact-timeout.
     renew-interval: 4s

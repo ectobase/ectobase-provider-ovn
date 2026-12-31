@@ -282,8 +282,9 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 		n.unsure = w.err != nil
 	}
 	var says *v1alpha1.WayOutStatus
+	var counts []wayCounts
 	if on {
-		says = n.sayWays(r, w)
+		says, counts = n.sayWays(r, w)
 	} else if w.err != nil || len(w.leavers) > 0 {
 		says = &v1alpha1.WayOutStatus{Message: "it is switched off"}
 		if w.err != nil {
@@ -291,13 +292,14 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 		}
 		says.Without = w.without(func(*leaver, bool) v1alpha1.WayOutReason { return v1alpha1.WayOutNotOffered })
 	}
-	n.tellWays(says)
+	n.tellWays(says, counts)
 }
 
 // tellWays has the host say it, if it is new.
-func (n *Node) tellWays(says *v1alpha1.WayOutStatus) {
+func (n *Node) tellWays(says *v1alpha1.WayOutStatus, counts []wayCounts) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.counts = counts
 	if !equality.Semantic.DeepEqual(n.wayOut, says) {
 		if says != nil && (n.wayOut == nil || n.wayOut.Message != says.Message) {
 			n.cfg.Log.Info("the way out of VPCs", "message", cmp.Or(says.Message, "all is well"))
@@ -307,8 +309,8 @@ func (n *Node) tellWays(says *v1alpha1.WayOutStatus) {
 	}
 }
 
-func (n *Node) sayWays(r *nat.Record, w *ways) *v1alpha1.WayOutStatus {
-	says := &v1alpha1.WayOutStatus{}
+func (n *Node) sayWays(r *nat.Record, w *ways) (says *v1alpha1.WayOutStatus, counts []wayCounts) {
+	says = &v1alpha1.WayOutStatus{}
 	message := slices.Clone(w.host.Missing)
 	if w.why != "" {
 		message = append(message, w.why)
@@ -318,19 +320,28 @@ func (n *Node) sayWays(r *nat.Record, w *ways) *v1alpha1.WayOutStatus {
 	}
 	says.Message = strings.Join(message, "; ")
 	if r == nil {
-		return says
+		return says, nil
 	}
-	c := n.cfg.NAT
+	c, has := n.cfg.NAT, bySide(r)
 	for _, v4 := range []bool{true, false} {
 		if room := c.Room(w.host.Out, v4); len(room) > 0 {
 			total := 0
 			for _, b := range room {
 				total += b.Size() / c.StartPorts
 			}
-			says.Blocks = append(says.Blocks, v1alpha1.WayOutBlocks{Family: nat.Family(v4), Total: int32(total), Free: int32(r.Count(room, c.StartPorts).Fits)}) //nolint:gosec // few
+			of := wayCounts{family: nat.Family(v4), ports: r.Count(room, c.StartPorts)}
+			for s, blocks := range has {
+				if s.v4 == v4 {
+					of.interfaces++
+					if sizes(blocks) >= c.MaxPorts {
+						of.full++
+					}
+				}
+			}
+			counts = append(counts, of)
+			says.Blocks = append(says.Blocks, v1alpha1.WayOutBlocks{Family: of.family, Total: int32(total), Free: int32(of.ports.Fits)}) //nolint:gosec // few
 		}
 	}
-	has := bySide(r)
 	says.Without = w.without(func(l *leaver, v4 bool) v1alpha1.WayOutReason {
 		a, _ := l.address(v4)
 		s := side{l.attachment, v4}
@@ -346,7 +357,7 @@ func (n *Node) sayWays(r *nat.Record, w *ways) *v1alpha1.WayOutStatus {
 		}
 		return n.looked[s].lacks
 	})
-	return says
+	return says, counts
 }
 
 // without are those with an address of a family for which there is a reason.

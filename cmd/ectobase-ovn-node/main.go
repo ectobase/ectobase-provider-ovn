@@ -27,6 +27,8 @@ import (
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/ectobase/ectobase/eri/socket"
 
@@ -51,6 +53,7 @@ type options struct {
 	limits        node.Limits
 	nat           nat.Config
 	level         slog.Level
+	metrics       string
 }
 
 func parse(args []string) (*options, error) {
@@ -108,6 +111,7 @@ func parse(args []string) (*options, error) {
 	prefixes(&o.nat.AllowPrivate, "nat-allow-private", "Private ranges that VMs may reach by it: prefixes, separated by commas. Never the hosts themselves. Default: none.")
 	fs.DurationVar(&o.nat.Wait, "nat-wait", o.nat.Wait, "For how long nobody else gets the ports of a VM that is gone, as late answers may come for it.")
 	fs.DurationVar(&o.nat.Idle, "nat-idle", o.nat.Idle, "For how long a VM has not needed some of its ports before they go back to the host.")
+	fs.StringVar(&o.metrics, "metrics-bind-address", "0", "Address of the metrics; 0 turns them off.")
 	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -200,6 +204,18 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 		defer cancel()
 		ended <- srv.Serve(l)
 	}()
+	metrics.Registry.MustRegister(n)
+	m, err := metricsserver.NewServer(metricsserver.Options{BindAddress: o.metrics}, &o.api, nil)
+	if err != nil {
+		return err
+	}
+	if m != nil { // else they are off
+		go func() {
+			if err := m.Start(ctx); err != nil {
+				log.Error(err, "the metrics are not served")
+			}
+		}()
+	}
 	log.Info("serving the NetworkPlugin", "endpoint", o.endpoint, "host", o.host)
 	n.Run(ctx)
 	srv.Stop()

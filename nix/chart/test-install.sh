@@ -45,6 +45,13 @@ no_table || fail "there are rules for a way out, and nobody wants one"
 upgrade "${way_out[@]}"
 until_ok 60 "the host has no blocks for VMs" says ".wayOut | (.message // \"\") == \"\" and (.blocks | length == 2 and all(.total == 512 and .free == 512))"
 table | grep -q "chain translate"
+# The metrics are off until somebody wants them.
+metrics() { curl -sf --max-time 5 http://127.0.0.1:9464/metrics; }
+! metrics > /dev/null || fail "the agent serves metrics, and nobody asked for them"
+upgrade --set-string node.flags.metrics-bind-address=127.0.0.1:9464
+free() { metrics | grep "^ectobase_ovn_way_out_ports{family=\"IPv6\",state=\"free\"} 32768"; }
+until_ok 60 "the agent does not say in its metrics how many ports are free" free
+upgrade --set-string node.flags.metrics-bind-address=0
 upgrade --set nat.startPorts=1024 --set nat.vmsPerHost=40
 until_ok 60 "the host does not say which values would fit" says ".wayOut.message // \"\" | test(\"startPorts 512\")"
 upgrade --set nat.enabled=false
