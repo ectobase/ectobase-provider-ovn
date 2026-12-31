@@ -224,6 +224,7 @@ The agent uses these on the host. Leave them to it: the marks and routing tables
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
+| `controller.flags.metrics-bind-address` | "0", off | [how full the pools of public addresses are](operate.md#pools) |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |

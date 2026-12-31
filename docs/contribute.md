@@ -65,7 +65,7 @@ measures how many new flows a host manages, `RUN=TestMeasureGroups` what securit
 chart, `make chart-golden` writes down what it renders, so that the change is seen in a review.
 
 `make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
-Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
+Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, reserves a public address, waits until
 the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, gives the VPC a `NATGateway`, reads the metrics of the agent, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
 ## With VMs of customers on two hosts { #hosts }

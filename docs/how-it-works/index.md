@@ -7,7 +7,7 @@ description: "An OVN on every host, one control plane above them, and how a VM i
 
 !!! note "Not all of it is built"
 
-    VPCs, subnets, security groups, load balancers inside a VPC, the shared way out, moves and the cut-off are. Public addresses are planned. "Tried" means an experiment with OVN alone,
+    VPCs, subnets, security groups, load balancers inside a VPC, the shared way out, moves and the cut-off are. Public addresses can be reserved, and their use is planned. "Tried" means an experiment with OVN alone,
     in VMs on one laptop. [Status and order](../status.md) says what comes when.
 
 **Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of
@@ -36,7 +36,7 @@ flowchart TB
 | Part | What it does |
 |---|---|
 | API server | serves the VPCs, subnets, security groups, load balancers and NAT gateways to users through central's API, and the state of the network to the hosts directly |
-| controller | gives out addresses, records where each VM is, and which targets a load balancer has |
+| controller | gives out addresses, of subnets and of the operator's pools, records where each VM is, and which targets a load balancer has |
 | agent | watches the state of the VPCs of its host, and writes it into the local OVN |
 
 A host reads only what concerns it: the VPCs that it has a VM in, their peers, and the list of all hosts. It knows every VM of these
@@ -158,7 +158,7 @@ flowchart LR
 - **It is closed where nothing is said.** Whatever has no translation does not leave. A policy rule stops it even without our table, so there is no gap while the agent starts, or when somebody removes all rules. What comes from a
   VPC never reaches the host itself.
 
-**In, and out by an address of your own**, will go through a few hosts that forward: public addresses, addresses for a VPC, and load balancers for the outside. [Load balancers inside a VPC](#balancers) need none.
+**In, and out by an address of your own**, will go through a few hosts that forward: public addresses, addresses for a VPC, and load balancers for the outside. Today a public address can only be [reserved](../use.md#public). [Load balancers inside a VPC](#balancers) need none.
 
 ## Read on
 

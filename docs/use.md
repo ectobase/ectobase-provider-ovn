@@ -1,6 +1,6 @@
 ---
 title: "Use"
-description: "Make a VPC and a subnet, give a VM an interface, let a VPC out, keep an address, and spread connections over VMs"
+description: "Make a VPC and a subnet, give a VM an interface, let a VPC out, keep an address, reserve a public one, and spread connections over VMs"
 ---
 
 # Use
@@ -172,6 +172,42 @@ spec:
 
 One VM at a time can have an interface. Another one that names it waits.
 
+## Reserve a public address { #public }
+
+If the operator has a pool for your namespace, you can take single public addresses from it. The operator tells you its name.
+
+**You can reserve one, keep it and give it back. Nothing uses it so far**: no VM, no VPC and no load balancer. An interface or a load balancer that names one says so in `Ready`, and leaves
+it alone. That [comes later](status.md#order).
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata:
+  name: shop
+spec:
+  poolRef: {name: internet}   # in place of subnetRef
+  family: IPv4                # or address: 198.51.100.7 for that one
+```
+
+```sh
+kubectl wait ipaddresses.ovn.ectobase.dev/shop --for=condition=Ready --timeout=1m
+kubectl get ipaddresses.ovn.ectobase.dev/shop -o jsonpath='{.status.address}'
+```
+
+- **It is yours until you delete the `IPAddress`**, whatever the operator changes. If the pool no longer has it, the condition `NoRange` says so. Once you delete it, you do not get it again.
+- **`address` is a wish.** The first one who asks gets it.
+- Neither the pool, the family nor the address can be changed.
+
+`Ready` says why there is none yet. All but `Invalid` end by themselves once the reason is gone:
+
+| Reason | Why |
+|---|---|
+| `NotFound` | there is no such pool, it is not for your namespace, or it is being deleted |
+| `Full` | no address of the pool is free |
+| `Taken` | somebody else has the address that you asked for, or gave it back a moment ago |
+| `Invalid` | the pool has no range of this family, or not the address that you asked for |
+| `NotReady` | the provider does not know the labels of your namespace yet |
+
 ## One address for several VMs { #balancer }
 
 A **load balancer** has an address of a subnet, and spreads the connections to it over the interfaces with a label. It is for the VMs of its VPC.
@@ -194,7 +230,7 @@ kubectl wait loadbalancers.ovn.ectobase.dev/api --for=condition=Ready --timeout=
 kubectl get loadbalancers.ovn.ectobase.dev/api -o jsonpath='{.status}'       # its addresses, and which targets are ill
 ```
 
-- **It gets a free address of each family of the subnet.** To keep one, make an `IPAddress` as [above](#keep) and name it in
+- **It gets a free address of each family of the subnet.** To keep one, make an `IPAddress` of the subnet as [above](#keep) and name it in
   `addresses`. Then it has only those that you name.
 - **A target sees the address of the client**, as if there were no load balancer. Only a VM that reaches itself through it sees the load balancer's.
 - **Security groups judge the client and the target**, as without a load balancer. A target has to let in its clients at its `targetPort`, and a client with
