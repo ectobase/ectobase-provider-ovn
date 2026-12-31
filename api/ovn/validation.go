@@ -33,6 +33,9 @@ var (
 		netip.MustParsePrefix("169.254.0.0/16"),
 		netip.MustParsePrefix("224.0.0.0/3"),
 	}
+	// unroutable has the ranges that no address outside is from: unusable, and in IPv6 those of the host itself,
+	// of a single network and for multicast.
+	unroutable = append(slices.Clone(unusable), netip.MustParsePrefix("::/8"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("ff00::/8"))
 )
 
 // What there may be at most, so that one object stays small. How much of it a host takes is
@@ -41,6 +44,7 @@ const (
 	MaxGroups = 16  // of an interface
 	MaxRules  = 200 // of a group, in each direction
 	MaxPorts  = 50  // of a rule
+	MaxRanges = 100 // of a pool
 
 	MaxBalancerPorts = 16  // of a load balancer
 	MaxTargets       = 250 // of a load balancer. The rest of those that it selects get nothing
@@ -198,14 +202,28 @@ func (o *IPAddress) PrepareForCreate(context.Context) {
 	}
 }
 
-// SelectableFields lets the provider list the addresses of a subnet.
+// SelectableFields lets the provider list the addresses of a subnet or a pool.
 func (o *IPAddress) SelectableFields() fields.Set {
-	return fields.Set{"spec.subnetRef.name": o.Spec.SubnetRef.Name}
+	return fields.Set{"spec.subnetRef.name": o.Spec.SubnetRef.Name, "spec.poolRef.name": o.Spec.PoolRef.Name}
 }
 
-// Validate checks a new IPAddress alone, and not whether it is in the range of its subnet.
+// Validate checks a new IPAddress alone, and not whether it is in the range of its subnet or pool.
 func (o *IPAddress) Validate(context.Context) field.ErrorList {
-	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
+	var errs field.ErrorList
+	subnet, pool := specPath.Child("subnetRef"), specPath.Child("poolRef")
+	switch none := (LocalReference{}); {
+	case o.Spec.SubnetRef == none && o.Spec.PoolRef == none:
+		errs = append(errs, field.Required(subnet.Child("name"), "a subnetRef or a poolRef"))
+	case o.Spec.PoolRef == none:
+		errs = append(errs, validateRef(o.Spec.SubnetRef, subnet)...)
+	case o.Spec.SubnetRef != none:
+		errs = append(errs, field.Forbidden(pool, "a subnetRef or a poolRef, and not both"))
+	default:
+		errs = append(errs, validateRef(o.Spec.PoolRef, pool)...)
+		if o.Spec.Ephemeral {
+			errs = append(errs, field.Forbidden(specPath.Child("ephemeral"), "an address of a pool goes only when you delete it"))
+		}
+	}
 	familyPath, addressPath := specPath.Child("family"), specPath.Child("address")
 	var family IPFamily
 	if s := o.Spec.Address; s != "" {
@@ -557,4 +575,47 @@ func (o *NATGateway) ValidateUpdate(ctx context.Context, old runtime.Object) fie
 	errs, was := o.Validate(ctx), old.(*NATGateway).Spec
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPCRef, was.VPCRef, specPath.Child("vpcRef"))...)
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Type, was.Type, specPath.Child("type"))...)
+}
+
+// PrepareForCreate drops a status: only the provider writes one. The pool stays until every address was given back.
+func (o *AddressPool) PrepareForCreate(context.Context) { o.Status = AddressPoolStatus{}; inUse(o) }
+
+// Validate checks an AddressPool alone, and not whether another one has the same addresses.
+func (o *AddressPool) Validate(context.Context) field.ErrorList {
+	var errs field.ErrorList
+	p := specPath.Child("ranges")
+	switch n := len(o.Spec.Ranges); {
+	case n == 0:
+		errs = append(errs, field.Required(p, "a range of IPv4 or IPv6 addresses"))
+	case n > MaxRanges:
+		return field.ErrorList{field.TooMany(p, n, MaxRanges)}
+	}
+	var before []netip.Prefix
+	for i, s := range o.Spec.Ranges {
+		if wrong := ValidatePrefix(s, p.Index(i)); len(wrong) > 0 {
+			errs = append(errs, wrong...)
+			continue
+		}
+		r := netip.MustParsePrefix(s)
+		for _, u := range unroutable {
+			if r.Overlaps(u) {
+				errs = append(errs, field.Invalid(p.Index(i), s, fmt.Sprintf("%s cannot be used", u)))
+			}
+		}
+		if other := slices.IndexFunc(before, r.Overlaps); other >= 0 && before[other] == r {
+			errs = append(errs, field.Duplicate(p.Index(i), s))
+		} else if other >= 0 {
+			errs = append(errs, field.Invalid(p.Index(i), s, fmt.Sprintf("overlaps with %s", before[other])))
+		}
+		before = append(before, r)
+	}
+	if s := o.Spec.Namespaces; s != nil {
+		errs = append(errs, metav1validation.ValidateLabelSelector(s, metav1validation.LabelSelectorValidationOptions{}, specPath.Child("namespaces"))...)
+	}
+	return errs
+}
+
+// ValidateUpdate lets all of it change.
+func (o *AddressPool) ValidateUpdate(ctx context.Context, _ runtime.Object) field.ErrorList {
+	return o.Validate(ctx)
 }

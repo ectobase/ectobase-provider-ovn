@@ -33,6 +33,11 @@ func address(name, subnet string) *ovn.IPAddress {
 	return &ovn.IPAddress{ObjectMeta: named(name), Spec: ovn.IPAddressSpec{SubnetRef: ovn.LocalReference{Name: subnet}}}
 }
 
+// public is an address of a pool. Nobody asks for the pool here: an answer would tell that it is there.
+func public(name string) *ovn.IPAddress {
+	return &ovn.IPAddress{ObjectMeta: named(name), Spec: ovn.IPAddressSpec{PoolRef: ovn.LocalReference{Name: "internet"}}}
+}
+
 func tunnelHost(name, address string, dropped ...string) *dataplane.TunnelHost {
 	return &dataplane.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: dataplane.TunnelHostSpec{Address: address, DroppedFor: dropped}}
 }
@@ -74,7 +79,7 @@ func TestChecks(t *testing.T) {
 		return lists[res], nil
 	}
 	checks := &Checks{List: list, NamespaceActive: func(_ context.Context, name string) (bool, error) {
-		if name == "unknown" {
+		if name == "unknown" || name == "" {
 			return false, errors.New("central is away")
 		}
 		return name != "ending", nil
@@ -100,6 +105,8 @@ func TestChecks(t *testing.T) {
 		"an interface in a subnet that goes": {create, &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "going"}}}, nil, "the Subnet going is being deleted"},
 		"an interface before its subnet":     {create, &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "none"}}}, nil, ""},
 		"an address, the same":               {create, address("x", "web"), nil, ""},
+		"an address of a pool":               {create, public("x"), nil, ""},
+		"a pool, while central is away":      {create, &ovn.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "x"}}, nil, ""},
 		"a new host":                         {create, tunnelHost("a.h3", "192.0.2.3"), nil, ""},
 		"with the address of another":        {create, tunnelHost("a.h3", "192.0.2.2"), nil, ""},
 		"with that of a dropped one":         {create, tunnelHost("a.h3", "192.0.2.1"), nil, "a.h1, which is dropped"},

@@ -1,6 +1,6 @@
 ---
 title: "Operate"
-description: "Updates, restarts, a lost host, a restore of the provider's etcd, and the removal"
+description: "Updates, restarts, public addresses, a lost host, a restore of the provider's etcd, and the removal"
 ---
 
 # Operate
@@ -137,6 +137,59 @@ with its inner address, but **a VM may reach services of its host in this time**
 **You install a host anew, and it keeps its address:** wait ten minutes before a VM starts there. The new host does not know which ports the old one gave out, and a late answer to a VM of before could
 reach a new one.
 
+## Public addresses { #pools }
+
+An `AddressPool` has public addresses, of which customers [take single ones](use.md#public). They can only reserve them: **nothing uses one so far**, and the provider announces none.
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: AddressPool
+metadata:
+  name: internet
+spec:
+  ranges: [198.51.100.0/24, "2001:db8:a::/64"]
+  namespaces: {matchLabels: {public: "yes"}}
+```
+
+```sh
+kubectl --context central label namespace shop public=yes
+kubectl --context central get addresspools.ovn.ectobase.dev                   # how many of its addresses are in use
+kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # who has which
+```
+
+- **Every address of a range is given out**, also the first and the last. To keep some for yourself, such as that of a router, name smaller ranges. There can be 100.
+- **Who may take one is decided by the labels of the namespace in central.** Without `namespaces` nobody may, and `namespaces: {}` lets everybody. Whoever may not is told that there is no such pool.
+- **What was given out stays with its owner**, also if you change the labels, `namespaces` or `ranges`. To get it back, delete the `IPAddress`.
+
+| What you do | What happens |
+|---|---|
+| add a range | those that wait get an address at once |
+| take a range away | nothing more is given out from it. The `IPAddress`es that have one of its addresses keep it, and say `NoRange` |
+| delete the pool | it gives out nothing more, and goes once the last address was given back. Until then `Ready` says how many are left |
+| two pools have some of the same addresses | none is given out twice. The younger pool has the condition `Overlaps`. Both go on, and an address that is in both counts as in use in both |
+
+**Customers must not write pools.** A pool is in no namespace, so a `RoleBinding` gives nobody a right to it, whatever its role says. A `ClusterRoleBinding` to a role with
+`resources: ["*"]` in `ovn.ectobase.dev` does. So give customers their rights with a `RoleBinding` in each of their namespaces.
+
+**One namespace can take a whole pool**, and nothing stops it: see the [limits](how-it-works/limits.md#public). Make a pool of its own for customers whom you do not trust with yours.
+
+**Before a pool is full**, you want to know. `kubectl get` shows how many addresses are in use, and the controller has it as metrics. They are off until you set
+`controller.flags.metrics-bind-address`, for example to `":8080"`. Then `/metrics` of its pods has them there, without a password. Only the replica that leads has these two:
+
+| Metric | Labels | What it says |
+|---|---|---|
+| `ectobase_ovn_address_pool_addresses` | `pool`, `family` | how many addresses the ranges have |
+| `ectobase_ovn_address_pool_addresses_in_use` | `pool`, `family` | how many of them nobody can get now |
+
+```yaml
+# a rule of Prometheus
+- alert: AddressPoolNearlyFull
+  expr: ectobase_ovn_address_pool_addresses_in_use / ectobase_ovn_address_pool_addresses > 0.9
+  for: 10m
+  annotations:
+    summary: "The AddressPool {{ $labels.pool }} has few {{ $labels.family }} addresses left. Add a range."
+```
+
 ## A lost host { #lost-host }
 
 **There is nothing to do.** ectobase orders a [Fence](https://ectobase.dev/operate/fences/) for each VM of the host. If the host does not confirm within
@@ -156,6 +209,7 @@ old ports, and then the others take it in again by themselves.
 | a VM whose network is in the backup | keeps it, wherever it runs by now, also if it moved or started again since |
 | a VM whose network is newer than the backup | runs on without a network. `NetworkReady` of the Machine says what is missing |
 | any object that is newer than the backup, such as a VPC, or an address that you only reserved | is lost. Its address may go to somebody else |
+| a public address that is newer than the backup | is lost too, and nobody has it. Its owner can ask for it again with `spec.address`, and gets it if nobody was faster |
 | a VPC whose `NATGateway` is newer than the backup | is isolated, and its open connections to the outside end |
 | what you changed or deleted since the backup | is as it was. Look at the rules of your security groups, and for each `NATGateway` that you deleted: the way out is open again |
 | a VM that was cut off | stays cut off |
@@ -226,7 +280,7 @@ Change nothing there, and delete the files when you are done.
 
 ## Remove it { #remove }
 
-1. Delete the Machines with an interface here, then the VPCs, subnets, interfaces and addresses. Only the controller can let go of them.
+1. Delete the Machines with an interface here, then the VPCs, subnets, interfaces and addresses, and last the pools. Only the controller can let go of them.
 2. Uninstall the release in each cell, then in central.
 3. Delete what no uninstall does, because every grant names it: `kubectl --context central delete networkplugin ovn.ectobase.dev`. Then the class.
 4. On each host, the database and the switches stay:

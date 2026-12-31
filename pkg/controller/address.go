@@ -104,6 +104,9 @@ func forChecks(a *ovnv1alpha1.IPAddress) bool {
 
 // address claims the address. The gateway's comes before all others of a Subnet.
 func (n *network) address(ctx context.Context, a *ovnv1alpha1.IPAddress) error {
+	if a.Spec.PoolRef.Name != "" {
+		return n.poolAddress(ctx, a)
+	}
 	s, there, err := get(ctx, n.c, a.Namespace, a.Spec.SubnetRef.Name, &ovnv1alpha1.Subnet{})
 	switch {
 	case err != nil:

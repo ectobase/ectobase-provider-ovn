@@ -21,7 +21,15 @@ const ConditionOffNetwork = "OffNetwork"
 // host has the same address). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
 const ConditionNoWayOut = "NoWayOut"
 
-// Finalizer is on each VPC, Subnet, NetworkInterface and IPAddress from the start. One that is
+// ConditionNoRange is on an IPAddress while its AddressPool has no range with it any more, or is gone. It
+// still belongs to its owner alone.
+const ConditionNoRange = "NoRange"
+
+// ConditionOverlaps is on an AddressPool while an older one has some of the same addresses. No address is
+// given out twice all the same.
+const ConditionOverlaps = "Overlaps"
+
+// Finalizer is on each VPC, Subnet, NetworkInterface, IPAddress and AddressPool from the start. One that is
 // deleted stays until nobody uses it, and its condition Ready says who does. So none is ever
 // missing below a running VM, but after a restore from a backup that does not have it.
 const Finalizer = "ovn.ectobase.dev/in-use"
@@ -136,10 +144,15 @@ const (
 	IPv6 IPFamily = "IPv6"
 )
 
-// IPAddressSpec says which address it is.
+// IPAddressSpec says which address it is. It has a subnetRef or a poolRef.
 type IPAddressSpec struct {
 	// SubnetRef names the Subnet that the address is from. It cannot be changed.
-	SubnetRef LocalReference `json:"subnetRef"`
+	// +optional
+	SubnetRef LocalReference `json:"subnetRef,omitzero"`
+	// PoolRef names the AddressPool that the address is from: a public address, which nothing uses
+	// yet. It cannot be changed.
+	// +optional
+	PoolRef LocalReference `json:"poolRef,omitzero"`
 	// Family is IPv4 or IPv6. It can be left out if address is given. It cannot be changed.
 	// +optional
 	Family IPFamily `json:"family,omitempty"`
@@ -173,7 +186,8 @@ type IPAddressStatus struct {
 	// +optional
 	UsedBy *AddressUser `json:"usedBy,omitempty"`
 	// Conditions has Ready: the address is yours. Its reason says why not, for example that
-	// somebody else has it, or that the subnet is full.
+	// somebody else has it, or that the subnet or the pool is full. NoRange is there while the pool
+	// has no range with it any more.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -182,9 +196,10 @@ type IPAddressStatus struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// IPAddress is one address of a Subnet that is in use or reserved. Everything that has an
-// address has one. Make one yourself to choose an address, or to keep it when its user goes:
-// a NetworkInterface or a LoadBalancer then names it. One that is deleted goes once nobody uses it.
+// IPAddress is one address of a Subnet or an AddressPool that is in use or reserved. Everything that
+// has an address has one. Make one yourself to choose an address, or to keep it when its user goes:
+// a NetworkInterface or a LoadBalancer then names it, if it is of a Subnet. One that is deleted goes
+// once nobody uses it.
 type IPAddress struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -533,4 +548,68 @@ type NATGatewayList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []NATGateway `json:"items"`
+}
+
+// AddressPoolSpec says which addresses there are, and who may take them. All of it can be changed.
+// What was given out stays with its owner.
+type AddressPoolSpec struct {
+	// Ranges are ranges of IPv4 and IPv6 addresses, such as 198.51.100.0/24. They do not overlap.
+	// Every address in them is given out, also the first and the last: to leave some out, name smaller
+	// ranges.
+	// +listType=atomic
+	Ranges []string `json:"ranges"`
+	// Namespaces selects those that may take addresses, by the labels that they have in central.
+	// Without it none may, and with an empty selector all.
+	// +optional
+	Namespaces *metav1.LabelSelector `json:"namespaces,omitempty"`
+}
+
+// AddressPoolUsage says how full a pool is in one family.
+type AddressPoolUsage struct {
+	// InUse is how many addresses of its ranges nobody can get now: they were given out, also by
+	// another pool with the same range, or given back a moment ago.
+	InUse int64 `json:"inUse"`
+	// Total is how many addresses its ranges have. It is a string, as a /64 has more than a number
+	// in JSON holds.
+	Total string `json:"total"`
+}
+
+// AddressPoolStatus is what the provider says of an AddressPool.
+type AddressPoolStatus struct {
+	// IPv4 says how full it is, if it has a range of IPv4.
+	// +optional
+	IPv4 *AddressPoolUsage `json:"ipv4,omitempty"`
+	// IPv6 says the same of IPv6.
+	// +optional
+	IPv6 *AddressPoolUsage `json:"ipv6,omitempty"`
+	// Conditions has Ready: addresses are given out. It also has Overlaps while an older pool has some
+	// of the same addresses.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddressPool has public addresses, of which users take single ones as an IPAddress. It belongs to
+// the operator, and is in no namespace. One that is deleted gives out nothing more, and goes once every
+// address was given back.
+type AddressPool struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec AddressPoolSpec `json:"spec"`
+	// +optional
+	Status AddressPoolStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddressPoolList is a list of AddressPools.
+type AddressPoolList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []AddressPool `json:"items"`
 }

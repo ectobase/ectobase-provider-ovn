@@ -38,7 +38,7 @@ Not tried: network cards that offload, an update from one version of OVN to anot
    end-to-end tests pass, those of the live move among them.**
 3. Security groups, with a limit for the connections of a VM. **Built.** Not tried: network cards that track connections themselves.
 4. Load balancers inside a VPC. **Built.** The [shared way out](install.md#way-out), by an address of the host, for VPCs with a `NATGateway`. **Built.** Not tried: real network cards, and a host with real
-   traffic. Then addresses outside for a VPC or a VM, and load balancers for the outside. **This is the first release.**
+   traffic. Public addresses can be [reserved](use.md#public), and nothing uses one yet. Then addresses outside for a VPC or a VM, and load balancers for the outside. **This is the first release.**
 5. Private service connect.
 6. Peering.
 7. Multicast, and offloading to network cards.

@@ -38,6 +38,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&SecurityGroup{}, &SecurityGroupList{},
 		&LoadBalancer{}, &LoadBalancerList{},
 		&NATGateway{}, &NATGatewayList{},
+		&AddressPool{}, &AddressPoolList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

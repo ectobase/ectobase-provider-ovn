@@ -105,6 +105,8 @@ func shown(o client.Object) (w what) {
 	case *ovnv1alpha1.Subnet:
 		w.id = o.Status.ID
 		c(o.Status.Conditions)
+	case *ovnv1alpha1.AddressPool:
+		c(o.Status.Conditions)
 	case *ovnv1alpha1.IPAddress:
 		w.addresses = o.Status.Address
 		if o.Status.UsedBy != nil {
@@ -229,6 +231,19 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}
 		}
 	}
+	// count has the pools with an address counted again. A second later: many that come at once are one write.
+	count := func(ctx context.Context, o client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		spec, l := o.(*recordv1alpha1.Claim).Spec, &ovnv1alpha1.AddressPoolList{}
+		if spec.Scope != record.ScopePublic {
+			return
+		}
+		_ = list(ctx, l)
+		for i := range l.Items {
+			if p := &l.Items[i]; inRanges(append(rangesOf(p, ovnv1alpha1.IPv4), rangesOf(p, ovnv1alpha1.IPv6)...), spec.Value) {
+				q.AddAfter(named("", p.Name)[0], time.Second)
+			}
+		}
+	}
 	return errors.Join(
 		run(add("vpcs").For(&ovnv1alpha1.VPC{}).
 			Watches(&ovnv1alpha1.Subnet{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
@@ -265,21 +280,52 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}), builder.WithPredicates(deletions())).
 			// Somebody waits for an address that is free now.
 			Watches(&recordv1alpha1.Claim{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
-				subnet, ok := strings.CutPrefix(o.(*recordv1alpha1.Claim).Spec.Scope, record.AddressScope(""))
-				if !ok {
-					return nil
-				}
-				for _, s := range list(ctx, &ovnv1alpha1.SubnetList{}, client.MatchingFields{byID: subnet}) {
+				wait := func(in ...client.ListOption) {
 					l := &ovnv1alpha1.IPAddressList{}
-					_ = list(ctx, l, client.InNamespace(s.Namespace), client.MatchingFields{bySubnet: s.Name})
+					_ = list(ctx, l, in...)
 					for i := range l.Items {
 						if r := shown(&l.Items[i]).reason; r == reasonTaken || r == reasonFull {
-							rs = append(rs, named(s.Namespace, l.Items[i].Name)...)
+							rs = append(rs, named(l.Items[i].Namespace, l.Items[i].Name)...)
 						}
 					}
 				}
+				scope := o.(*recordv1alpha1.Claim).Spec.Scope
+				if scope == record.ScopePublic {
+					wait(client.MatchingFields{waiting: "true"})
+				} else if subnet, ok := strings.CutPrefix(scope, record.AddressScope("")); ok {
+					for _, s := range list(ctx, &ovnv1alpha1.SubnetList{}, client.MatchingFields{byID: subnet}) {
+						wait(client.InNamespace(s.Namespace), client.MatchingFields{bySubnet: s.Name})
+					}
+				}
 				return rs
-			}), builder.WithPredicates(deletions())), 8, plain(n.reconcileAddress)),
+			}), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.AddressPool{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.IPAddressList{}, client.MatchingFields{byPool: o.GetName()})
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			WatchesRawSource(n.namespaces.events(n.namespaces.names, func(name string) []reconcile.Request {
+				return list(context.Background(), &ovnv1alpha1.IPAddressList{}, client.InNamespace(name), client.MatchingFields{waiting: "true"})
+			})), 8, plain(n.reconcileAddress)),
+
+		run(add("addresspools").For(&ovnv1alpha1.AddressPool{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// The oldest one with a range has no Overlaps.
+			Watches(&ovnv1alpha1.AddressPool{}, of(func(ctx context.Context, _ client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.AddressPoolList{})
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				p := &ovnv1alpha1.AddressPool{}
+				if name := o.(*ovnv1alpha1.IPAddress).Spec.PoolRef.Name; name == "" || c.Get(ctx, client.ObjectKey{Name: name}, p) != nil || !gone(p) {
+					return nil // the claims say how full it is
+				}
+				return named("", p.Name)
+			}), builder.WithPredicates(shows())).
+			Watches(&recordv1alpha1.Claim{}, handler.Funcs{
+				CreateFunc: func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					count(ctx, e.Object, q)
+				},
+				DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					count(ctx, e.Object, q)
+				},
+			}), 1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcilePool(ctx, k.Name) })),
 
 		run(add("interfaces").For(&ovnv1alpha1.NetworkInterface{}).
 			Watches(&ovnv1alpha1.Subnet{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
@@ -414,7 +460,10 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 		run(add("claims").For(&recordv1alpha1.Claim{}).
 			Watches(&ovnv1alpha1.VPC{}, of(claimsOf(list, kindVPC)), builder.WithPredicates(deletions())).
 			Watches(&ovnv1alpha1.Subnet{}, of(claimsOf(list, kindSubnet)), builder.WithPredicates(deletions())).
-			Watches(&ovnv1alpha1.IPAddress{}, of(claimsOf(list, kindAddress)), builder.WithPredicates(deletions())).
+			// Also one that got its address: of two leaders each may have claimed one for it.
+			Watches(&ovnv1alpha1.IPAddress{}, of(claimsOf(list, kindAddress)), builder.WithPredicates(predicate.Funcs{CreateFunc: func(event.CreateEvent) bool { return false }, UpdateFunc: func(e event.UpdateEvent) bool {
+				return shown(e.ObjectOld).addresses != shown(e.ObjectNew).addresses
+			}})).
 			Watches(&ovnv1alpha1.NetworkInterface{}, of(claimsOf(list, kindInterface)), builder.WithPredicates(deletions())).
 			// Also one that lost a Subnet: the Subnet may be gone before that is seen here. An update asks for the old one too.
 			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {

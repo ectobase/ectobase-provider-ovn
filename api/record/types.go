@@ -73,8 +73,8 @@ type InterfaceRecordList struct {
 
 // ClaimSpec is one address or number, and who has it.
 type ClaimSpec struct {
-	// Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, or
-	// one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector
+	// Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePublic
+	// for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector
 	// spec.scope).
 	Scope string
 	// Value is the address or the number.

@@ -65,7 +65,7 @@ func (o *IPAddress) ConvertToTable(context.Context, runtime.Object) (*metav1.Tab
 		user = u.Kind + "/" + u.Name
 	}
 	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"Address", "The address.", o.Status.Address},
-		column{"Subnet", "The Subnet that it is of.", o.Spec.SubnetRef.Name}, column{"Used by", usedBy, user})
+		column{"Subnet", "The Subnet that it is of.", o.Spec.SubnetRef.Name}, column{"Pool", "Or the AddressPool.", o.Spec.PoolRef.Name}, column{"Used by", usedBy, user})
 }
 
 // ConvertToTable is what kubectl get shows.
@@ -98,4 +98,17 @@ func (o *LoadBalancer) ConvertToTable(context.Context, runtime.Object) (*metav1.
 	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"Addresses", "Its addresses.", strings.Join(o.Status.Addresses, ",")},
 		column{"Ports", "The ports that it takes connections at.", strings.Join(ports, ",")},
 		column{"Healthy", "How many of its targets passed every check.", fmt.Sprintf("%d/%d", n-len(o.Status.Unhealthy), n)})
+}
+
+// ConvertToTable is what kubectl get shows.
+func (o *AddressPool) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
+	of := func(u *AddressPoolUsage) string {
+		if u == nil {
+			return ""
+		}
+		return fmt.Sprintf("%d/%s", u.InUse, u.Total)
+	}
+	const what = "How many of its %s addresses are in use, and how many there are."
+	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"Ranges", "Its ranges.", strings.Join(o.Spec.Ranges, ",")},
+		column{"IPv4", fmt.Sprintf(what, IPv4), of(o.Status.IPv4)}, column{"IPv6", fmt.Sprintf(what, IPv6), of(o.Status.IPv6)})
 }

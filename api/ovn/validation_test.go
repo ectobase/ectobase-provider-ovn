@@ -5,7 +5,9 @@ package ovn
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +136,83 @@ func TestIPAddress(t *testing.T) {
 			a := &IPAddress{Spec: IPAddressSpec{SubnetRef: LocalReference{Name: c.subnet}, Family: c.family, Address: c.addr}}
 			wants(t, a.Validate(context.Background()), c.want)
 		})
+	}
+}
+
+func TestIPAddressOfAPool(t *testing.T) {
+	subnet, pool := LocalReference{Name: "web"}, LocalReference{Name: "internet"}
+	for name, c := range map[string]struct {
+		spec IPAddressSpec
+		want string
+	}{
+		"any":        {IPAddressSpec{PoolRef: pool, Family: IPv4}, ""},
+		"any IPv6":   {IPAddressSpec{PoolRef: pool, Family: IPv6}, ""},
+		"a wish":     {IPAddressSpec{PoolRef: pool, Family: IPv4, Address: "198.51.100.7"}, ""},
+		"both":       {IPAddressSpec{SubnetRef: subnet, PoolRef: pool, Family: IPv4}, "spec.poolRef: Forbidden"},
+		"none":       {IPAddressSpec{Family: IPv4}, "a subnetRef or a poolRef"},
+		"a bad name": {IPAddressSpec{PoolRef: LocalReference{Name: "a/b"}, Family: IPv4}, "spec.poolRef.name"},
+		"ephemeral":  {IPAddressSpec{PoolRef: pool, Family: IPv4, Ephemeral: true}, "spec.ephemeral: Forbidden"},
+	} {
+		t.Run(name, func(t *testing.T) { wants(t, (&IPAddress{Spec: c.spec}).Validate(context.Background()), c.want) })
+	}
+	old := &IPAddress{Spec: IPAddressSpec{PoolRef: pool, Family: IPv4}}
+	for name, spec := range map[string]IPAddressSpec{"another pool": {PoolRef: LocalReference{Name: "other"}, Family: IPv4}, "a subnet": {SubnetRef: subnet, Family: IPv4}} {
+		t.Run(name, func(t *testing.T) {
+			wants(t, (&IPAddress{Spec: spec}).ValidateUpdate(context.Background(), old), "immutable")
+			wants(t, old.ValidateUpdate(context.Background(), &IPAddress{Spec: spec}), "immutable")
+		})
+	}
+	if fs := old.SelectableFields(); fs.Get("spec.poolRef.name") != "internet" || fs.Get("spec.subnetRef.name") != "" {
+		t.Errorf("%v", fs)
+	}
+}
+
+func TestAddressPool(t *testing.T) {
+	ctx := context.Background()
+	many := make([]string, MaxRanges+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("10.0.%d.0/24", i)
+	}
+	for name, c := range map[string]struct {
+		ranges []string
+		want   string
+	}{
+		"both families":        {[]string{"198.51.100.0/24", "2001:db8:a::/64"}, ""},
+		"one address":          {[]string{"198.51.100.7/32"}, ""},
+		"side by side":         {[]string{"198.51.100.0/25", "198.51.100.128/25"}, ""},
+		"private ones":         {[]string{"10.0.0.0/8", "fd00::/64"}, ""},
+		"as many as there may": {many[:MaxRanges], ""},
+		"none":                 {nil, "spec.ranges: Required"},
+		"too many":             {many, "spec.ranges: Too many"},
+		"no range":             {[]string{"198.51.100.7"}, "spec.ranges[0]"},
+		"not canonical":        {[]string{"198.51.100.7/24"}, "198.51.100.0/24"},
+		"another form":         {[]string{"2001:DB8::/64"}, "2001:db8::/64"},
+		"twice":                {[]string{"198.51.100.0/24", "198.51.100.0/24"}, "spec.ranges[1]: Duplicate"},
+		"one in another":       {[]string{"198.51.100.0/24", "198.51.100.8/29"}, "overlaps with 198.51.100.0/24"},
+		"one around another":   {[]string{"198.51.100.8/29", "198.51.100.0/24"}, "overlaps with 198.51.100.8/29"},
+		"loopback":             {[]string{"127.0.0.0/24"}, "127.0.0.0/8 cannot be used"},
+		"link-local":           {[]string{"169.254.1.0/24"}, "169.254.0.0/16 cannot be used"},
+		"multicast":            {[]string{"233.252.0.0/24"}, "224.0.0.0/3 cannot be used"},
+		"unspecified":          {[]string{"0.0.0.0/32"}, "0.0.0.0/8 cannot be used"},
+		"all of IPv4":          {[]string{"0.0.0.0/0"}, "cannot be used"},
+		"IPv6 loopback":        {[]string{"::1/128"}, "::/8 cannot be used"},
+		"IPv6 unspecified":     {[]string{"::/128"}, "::/8 cannot be used"},
+		"IPv6 link-local":      {[]string{"fe80::/64"}, "fe80::/10 cannot be used"},
+		"IPv6 multicast":       {[]string{"ff0e::/64"}, "ff00::/8 cannot be used"},
+		"all of IPv6":          {[]string{"::/0"}, "cannot be used"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &AddressPool{Spec: AddressPoolSpec{Ranges: c.ranges}}
+			wants(t, p.Validate(ctx), c.want)
+			wants(t, p.ValidateUpdate(ctx, &AddressPool{Spec: AddressPoolSpec{Ranges: []string{"203.0.113.0/24"}}}), c.want)
+		})
+	}
+	p := &AddressPool{Spec: AddressPoolSpec{Ranges: []string{"198.51.100.0/24"}, Namespaces: &metav1.LabelSelector{}}, Status: AddressPoolStatus{IPv4: &AddressPoolUsage{}}}
+	wants(t, p.Validate(ctx), "")
+	p.Spec.Namespaces = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "public", Operator: "Is"}}}
+	wants(t, p.Validate(ctx), "spec.namespaces.matchExpressions[0].operator")
+	if p.PrepareForCreate(ctx); p.Status.IPv4 != nil || !slices.Contains(p.Finalizers, Finalizer) {
+		t.Errorf("%+v", p)
 	}
 }
 

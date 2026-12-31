@@ -95,3 +95,24 @@ spec:
   vpcRef:
     name: shop
   type: Shared
+---
+# Public addresses. This one is the operator's, and in no namespace: users only name it.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: AddressPool
+metadata:
+  name: internet
+spec:
+  ranges: [198.51.100.0/24, "2001:db8:a::/64"]
+  namespaces:
+    matchLabels:
+      public: "yes"
+---
+# A public address that stays yours until you delete it. Nothing uses one yet.
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata:
+  name: shop
+spec:
+  poolRef:
+    name: internet
+  family: IPv4

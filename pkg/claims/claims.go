@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -36,15 +37,15 @@ var (
 	ErrFull  = errors.New("none is free")
 )
 
-// The indexes that Config.Client needs.
+// The indexes that Config.Client needs. ByScope has the claims of a scope.
 const (
-	byScope = "spec.scope"
+	ByScope = "spec.scope"
 	byFreed = "freed"
 )
 
 // Index adds the indexes of the claims to a cache.
 func Index(ctx context.Context, i client.FieldIndexer) error {
-	return errors.Join(i.IndexField(ctx, &recordv1alpha1.Claim{}, byScope, scopeOf), i.IndexField(ctx, &recordv1alpha1.Claim{}, byFreed, freedOf))
+	return errors.Join(i.IndexField(ctx, &recordv1alpha1.Claim{}, ByScope, scopeOf), i.IndexField(ctx, &recordv1alpha1.Claim{}, byFreed, freedOf))
 }
 
 func scopeOf(o client.Object) []string { return []string{o.(*recordv1alpha1.Claim).Spec.Scope} }
@@ -74,8 +75,8 @@ type Claims struct {
 	mu sync.Mutex
 	// given are the claims made by this process that the cache may not have yet, by their name.
 	given map[string]*recordv1alpha1.Claim
-	// last is the value that was given out last, by scope: the next is the one after it, so that
-	// one that was just freed comes last.
+	// last is the value that was given out last, by scope and range: the next is the one after it, so
+	// that one that was just freed comes last.
 	last map[string]string
 }
 
@@ -88,17 +89,22 @@ func New(cfg Config) *Claims {
 type Range struct {
 	first string
 	next  func(string) string // "" after the last one
+	has   func(string) bool
 }
 
 // Numbers are those from first to last.
 func Numbers(first, last int32) Range {
-	return Range{strconv.Itoa(int(first)), func(s string) string {
+	has := func(s string) (int64, bool) {
 		n, err := strconv.ParseInt(s, 10, 32)
-		if err != nil || int32(n) < first || int32(n) >= last {
+		return n, err == nil && int32(n) >= first && int32(n) <= last
+	}
+	return Range{strconv.Itoa(int(first)), func(s string) string {
+		n, ok := has(s)
+		if !ok || int32(n) == last {
 			return ""
 		}
 		return strconv.FormatInt(n+1, 10)
-	}}
+	}, func(s string) bool { _, ok := has(s); return ok }}
 }
 
 // The numbers of routers and switches, and those of the interfaces of a subnet.
@@ -115,7 +121,34 @@ func Addresses(r netip.Prefix) Range {
 			return ""
 		}
 		return a.Next().String()
-	}}
+	}, func(s string) bool { a, err := netip.ParseAddr(s); return err == nil && r.Contains(a) }}
+}
+
+// Pool has all addresses of some ranges, one range after the other.
+func Pool(ranges []netip.Prefix) Range {
+	first := func(i int) string {
+		if i == len(ranges) {
+			return ""
+		}
+		return ranges[i].Addr().String()
+	}
+	in := func(s string) (netip.Addr, int) {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return a, -1
+		}
+		return a, slices.IndexFunc(ranges, func(r netip.Prefix) bool { return r.Contains(a) })
+	}
+	return Range{first(0), func(s string) string {
+		a, i := in(s)
+		switch {
+		case i < 0:
+			return ""
+		case ranges[i].Contains(a.Next()):
+			return a.Next().String()
+		}
+		return first(i + 1)
+	}, func(s string) bool { _, i := in(s); return i >= 0 }}
 }
 
 // Take gives a value of a scope to an owner, who is at object: wanted if it is set, and else a
@@ -123,36 +156,45 @@ func Addresses(r netip.Prefix) Range {
 func (c *Claims) Take(ctx context.Context, scope, owner, object, wanted string, r Range) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if wanted != "" {
+		switch o, err := c.claim(ctx, record.ClaimName(scope, wanted)); {
+		case err != nil:
+			return "", err
+		case o == nil:
+			return wanted, c.create(ctx, scope, owner, object, wanted)
+		case o.Spec.FreedAt != nil:
+			return "", fmt.Errorf("%s: %w until every host knows that it was given back", wanted, ErrTaken)
+		case o.Spec.Owner != owner:
+			return "", fmt.Errorf("%s: %w: %s", wanted, ErrTaken, o.Spec.Object)
+		}
+		return wanted, nil
+	}
 	taken, err := c.scope(ctx, scope)
 	if err != nil {
 		return "", err
 	}
 	// Two leaders at once may have given it two: the older one is the one that is used.
-	var mine, newest *recordv1alpha1.Claim
+	var mine *recordv1alpha1.Claim
 	for _, o := range taken {
-		if o.Spec.Owner == owner && o.Spec.FreedAt == nil && (wanted == "" || o.Spec.Value == wanted) && (mine == nil || o.CreationTimestamp.Before(&mine.CreationTimestamp) || o.CreationTimestamp.Equal(&mine.CreationTimestamp) && o.Name < mine.Name) {
+		if o.Spec.Owner == owner && o.Spec.FreedAt == nil && (mine == nil || o.CreationTimestamp.Before(&mine.CreationTimestamp) || o.CreationTimestamp.Equal(&mine.CreationTimestamp) && o.Name < mine.Name) {
 			mine = o
-		}
-		if newest == nil || later(o.ResourceVersion, newest.ResourceVersion) {
-			newest = o
 		}
 	}
 	if mine != nil {
 		return mine.Spec.Value, nil
 	}
-	if wanted != "" {
-		switch o := taken[record.ClaimName(scope, wanted)]; {
-		case o == nil:
-			return wanted, c.create(ctx, scope, owner, object, wanted)
-		case o.Spec.FreedAt != nil:
-			return "", fmt.Errorf("%s: %w until every host knows that it was given back", wanted, ErrTaken)
-		default:
-			return "", fmt.Errorf("%s: %w: %s", wanted, ErrTaken, o.Spec.Object)
+	at := scope + "/" + r.first
+	last := c.last[at]
+	if last == "" { // the newest one that another leader gave out
+		var newest *recordv1alpha1.Claim
+		for _, o := range taken {
+			if (newest == nil || later(o.ResourceVersion, newest.ResourceVersion)) && r.has(o.Spec.Value) {
+				newest = o
+			}
 		}
-	}
-	last := c.last[scope]
-	if last == "" && newest != nil {
-		last = newest.Spec.Value
+		if newest != nil {
+			last = newest.Spec.Value
+		}
 	}
 	value, freed := r.next(last), false
 	// Each one that is taken is passed once at most, so one of so many is free.
@@ -166,7 +208,7 @@ func (c *Claims) Take(ctx context.Context, scope, owner, object, wanted string, 
 			continue
 		}
 		// Whatever comes of it, the next call goes on after it: it may be taken, and not yet seen.
-		c.last[scope] = value
+		c.last[at] = value
 		if err := c.create(ctx, scope, owner, object, value); err != nil {
 			return "", err
 		}
@@ -178,10 +220,22 @@ func (c *Claims) Take(ctx context.Context, scope, owner, object, wanted string, 
 	return "", ErrFull
 }
 
+// claim is the one with a name, nil if there is none.
+func (c *Claims) claim(ctx context.Context, name string) (*recordv1alpha1.Claim, error) {
+	o := &recordv1alpha1.Claim{}
+	if err := c.cfg.Client.Get(ctx, client.ObjectKey{Name: name}, o); apierrors.IsNotFound(err) {
+		return c.given[name], nil
+	} else if err != nil {
+		return nil, err
+	}
+	delete(c.given, name)
+	return o, nil
+}
+
 // scope has the claims of a scope by name.
 func (c *Claims) scope(ctx context.Context, scope string) (map[string]*recordv1alpha1.Claim, error) {
 	l := &recordv1alpha1.ClaimList{}
-	if err := c.cfg.Client.List(ctx, l, client.MatchingFields{byScope: scope}, client.UnsafeDisableDeepCopy); err != nil {
+	if err := c.cfg.Client.List(ctx, l, client.MatchingFields{ByScope: scope}, client.UnsafeDisableDeepCopy); err != nil {
 		return nil, err
 	}
 	all := make(map[string]*recordv1alpha1.Claim, len(l.Items)+1)
@@ -247,12 +301,13 @@ func (c *Claims) Look(ctx context.Context, name string) error {
 	return c.free(ctx, o)
 }
 
-// seen updates what this process still has of a claim that the cache may not have yet.
+// seen updates what this process still has of a claim that the cache may not have yet. It keeps a copy, as the
+// caller goes on with its own.
 func (c *Claims) seen(o *recordv1alpha1.Claim) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.given[o.Name] != nil {
-		c.given[o.Name] = o
+		c.given[o.Name] = o.DeepCopy()
 	}
 }
 
@@ -263,7 +318,11 @@ func (c *Claims) free(ctx context.Context, o *recordv1alpha1.Claim) error {
 		return err
 	}
 	o.Spec.FreedAt = &v
-	return c.cfg.Client.Update(ctx, o)
+	if err := c.cfg.Client.Update(ctx, o); err != nil {
+		return err
+	}
+	c.seen(o)
+	return nil
 }
 
 // Collect deletes the claims that were given back, once each host with contact applied the state

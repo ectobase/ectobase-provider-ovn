@@ -218,6 +218,15 @@ The agent spends a sixth of the time on that at most: if it takes long, it looks
 with a slower clock in the VM, showed no difference.
 - **Memory:** 60 to 80 MB for 100,000 connections to the outside.
 
+## Public addresses { #public }
+
+- **Nothing uses one so far.** They can be [reserved, kept and given back](../use.md#public).
+- **There is no limit for a namespace.** Whoever may use a [pool](../operate.md#pools) can take all of it. A `ResourceQuota` for
+  `count/ipaddresses.ovn.ectobase.dev` does not help: central passes these requests on to the provider's API server, which knows no quotas. With a limit of 1, we got a second address.
+- **A free address may go to anybody who may use the pool**, once every host has read that it was given back. That takes seconds. Whoever still sends to it from outside then
+  reaches the next owner.
+- **Nobody checks that the ranges are yours**, or that they are used nowhere else.
+
 ## Inside a subnet { #subnet }
 
 **VMs in one subnet trust each other's IPv6 router and neighbour messages.** A VM can say that it is the router, or that another VM's
