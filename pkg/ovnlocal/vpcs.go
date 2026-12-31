@@ -34,6 +34,7 @@ const vpcID, subnetID, groupID = "ovn.ectobase.dev/vpc", "ovn.ectobase.dev/subne
 type vpcRows struct {
 	router      *logicalRouter
 	routerPorts map[string]*logicalRouterPort
+	routes      map[string]*staticRoute // by prefix
 	switches    map[string]*switchRows
 	dhcp        map[string]*dhcpOptions // by dhcpKey
 	groups      groupRows
@@ -62,7 +63,10 @@ func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRow
 			Name: string(uid), ExternalIDs: ids,
 			Options: map[string]string{"requested-tnl-key": strconv.Itoa(int(v.Number)), "mac_binding_age_threshold": learnedFor},
 		},
-		routerPorts: map[string]*logicalRouterPort{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
+		routerPorts: map[string]*logicalRouterPort{}, routes: map[string]*staticRoute{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
+	}
+	if v.WayOut != 0 {
+		r.addWay(uid)
 	}
 	for _, s := range v.Subnets {
 		if err := r.addSubnet(uid, v.MTU, s); err != nil {
@@ -482,6 +486,9 @@ func (t *changes) cut(host string, have *vpcRows, v VPC, groups groupRows, balan
 	stay, switches := map[string]string{}, map[*logicalSwitch][]string{}
 	for _, id := range slices.Sorted(maps.Keys(have.switches)) {
 		s := have.switches[id]
+		if id == waySwitch(types.UID(s.row.ExternalIDs[vpcID])) && v.WayOut != 0 {
+			continue
+		}
 		i := slices.IndexFunc(v.Subnets, func(n subnet) bool {
 			return string(n.UID) == id && s.row.OtherConfig["requested-tnl-key"] == strconv.Itoa(int(n.Number))
 		})
@@ -553,6 +560,7 @@ func (t *changes) vpc(have, want *vpcRows) {
 		}
 		diff(t, want.router, &want.router.Ports, have.routerPorts, want.routerPorts,
 			func(p *logicalRouterPort) *string { return &p.UUID })
+		diff(t, want.router, &want.router.Routes, have.routes, want.routes, func(r *staticRoute) *string { return &r.UUID })
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(have.switches)) {
@@ -570,9 +578,11 @@ func (t *changes) vpc(have, want *vpcRows) {
 		} else if s.row.UUID = old.row.UUID; s.row.key() != old.row.key() {
 			t.update(s.row, s.row.columns()...)
 		}
-		balanced[s.row] = nil
-		if old.row != nil {
-			balanced[s.row] = old.row.LoadBalancerGroup
+		if s.row.ExternalIDs[subnetID] != "" {
+			balanced[s.row] = nil
+			if old.row != nil {
+				balanced[s.row] = old.row.LoadBalancerGroup
+			}
 		}
 		for name, p := range s.ports {
 			if was := old.ports[name]; was != nil && was.Type == "" && p.Type == "remote" {
@@ -654,7 +664,8 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 	sets, err9 := list[addressSet](ctx, l.nb)
 	balancers, err10 := list[loadBalancer](ctx, l.nb)
 	balancerGroups, err11 := list[loadBalancerGroup](ctx, l.nb)
-	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11); err != nil {
+	routes, err12 := byUUID(ctx, l.nb, func(r staticRoute) string { return r.UUID })
+	if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9, err10, err11, err12); err != nil {
 		return nil, err
 	}
 	out := map[types.UID]*vpcRows{}
@@ -664,7 +675,7 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 			return nil
 		}
 		if out[uid] == nil {
-			out[uid] = &vpcRows{routerPorts: map[string]*logicalRouterPort{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
+			out[uid] = &vpcRows{routerPorts: map[string]*logicalRouterPort{}, routes: map[string]*staticRoute{}, switches: map[string]*switchRows{}, dhcp: map[string]*dhcpOptions{},
 				groups:    groupRows{ports: map[string]*portGroupRows{}, sets: map[string]*addressSet{}},
 				balancers: balancerRows{all: map[string]*loadBalancer{}, checks: map[string]*loadBalancer{}}}
 		}
@@ -676,6 +687,10 @@ func (l *Local) readVPCs(ctx context.Context) (map[types.UID]*vpcRows, error) {
 			for _, id := range r.Ports {
 				p := routerPorts[id]
 				v.routerPorts[p.Name] = &p
+			}
+			for _, id := range r.Routes {
+				route := routes[id]
+				v.routes[route.Prefix] = &route
 			}
 		}
 	}
