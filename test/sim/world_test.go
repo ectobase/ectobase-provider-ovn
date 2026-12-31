@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,6 +62,7 @@ type world struct {
 	controllers []*program
 	wire        *wire
 	dropped     *dropped
+	networks    atomic.Int32
 }
 
 // start starts the simulator and the provider, with this many replicas of the controller, and flags for each.
@@ -341,8 +343,30 @@ func (w *world) controller(i int, flags ...string) *program {
 // notATarget is the label of an interface that the load balancer of its network leaves out.
 const notATarget = "not-a-target"
 
-// network makes a VPC with a subnet and a load balancer for all its VMs, and says how an interface attaches to it.
+// network is that of a namespace of core's scenarios. Every second one is isolated.
 func (w *world) network(ctx context.Context, _ *sim.Env, namespace string) (computev1alpha1.NetworkAttachmentSource, error) {
+	if w.networks.Add(1)%2 == 1 {
+		if err := w.open(ctx, namespace); err != nil {
+			return computev1alpha1.NetworkAttachmentSource{}, err
+		}
+	}
+	return w.networkIn(ctx, namespace)
+}
+
+func gateway(namespace string) *ovnv1alpha1.NATGateway {
+	return &ovnv1alpha1.NATGateway{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "internet"},
+		Spec: ovnv1alpha1.NATGatewaySpec{VPCRef: ovnv1alpha1.LocalReference{Name: "vpc"}, Type: ovnv1alpha1.NATGatewayShared}}
+}
+
+// open gives the VPC of a namespace its way out.
+func (w *world) open(ctx context.Context, namespace string) error {
+	return within(ctx, time.Minute, "making the NATGateway", func(ctx context.Context) error {
+		return client.IgnoreAlreadyExists(w.central.Create(ctx, gateway(namespace)))
+	})
+}
+
+// networkIn makes a VPC with a subnet and a load balancer for all its VMs, and says how an interface attaches to it.
+func (w *world) networkIn(ctx context.Context, namespace string) (computev1alpha1.NetworkAttachmentSource, error) {
 	source := computev1alpha1.NetworkAttachmentSource{ClassName: class, Ref: &computev1alpha1.TypedObjectReference{APIGroup: ovnv1alpha1.GroupName, Kind: ovnv1alpha1.KindSubnet, Name: "subnet"}}
 	n := &ovnv1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "subnet"},
 		Spec: ovnv1alpha1.SubnetSpec{VPCRef: ovnv1alpha1.LocalReference{Name: "vpc"}, IPv4: "10.0.0.0/20", IPv6: "fd00:0:0:1::/64"}}

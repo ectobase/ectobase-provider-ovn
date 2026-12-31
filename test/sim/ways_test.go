@@ -17,12 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase/pkg/sim"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
@@ -94,6 +96,9 @@ func (k *ways) talkLocked() (wrong []string) {
 				b, goes := k.ruleLocked(uid, netip.MustParseAddr(s))
 				if !goes {
 					continue
+				}
+				if vpc.NAT != dataplanev1alpha1.NATShared {
+					wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and its VPC is isolated", k.h.name, name, b))
 				}
 				if other := by[b]; other != "" {
 					wrong = append(wrong, fmt.Sprintf("%s: %s and %s both have %s", k.h.name, name, other, b))
@@ -265,6 +270,8 @@ func TestWaysOut(t *testing.T) {
 	w := start(t, sim.Options{Cells: 1, HostsPerCell: 2}, 1, "--leader-elect=false")
 	calm := w.unrest()
 	restless, quiet := w.fleet("restless-"), w.fleet("quiet-")
+	restless.open()
+	quiet.open()
 	round := 0
 	others := func(goes, comes *fleet) {
 		round++
@@ -361,4 +368,76 @@ func (f *fleet) getsOut(name string) {
 		}
 		return errors.New("it runs nowhere")
 	})
+}
+
+// TestIsolated: two VPCs have VMs on the same hosts. One gets out all the time. The other one is isolated, gets a way out, and
+// loses it, again and again, while programs of the provider die. Its VMs run on.
+func TestIsolated(t *testing.T) {
+	w := start(t, sim.Options{Cells: 1, HostsPerCell: 2}, 1, "--leader-elect=false")
+	calm := w.unrest()
+	always, now := w.fleet("always-"), w.fleet("now-and-then-")
+	always.open()
+	for _, f := range []*fleet{always, now} {
+		f.start("a", "b")
+		f.connected("a", "b") // of the second one it says that nobody gets out
+	}
+	round := 0
+	for began := time.Now(); time.Since(began) < 2*time.Minute; round++ {
+		always.getsOut("a")
+		always.getsOut("b")
+		now.open()
+		now.getsOut("a")
+		now.getsOut("b")
+		w.ok(w.central.Delete(t.Context(), gateway(now.ns.Name)))
+		now.shut("a", "b")
+		now.connected("a", "b")
+		always.connected("a", "b")
+	}
+	t.Logf("%d times it was open, and something died %d times", round, calm())
+	// Of two, one goes: nothing changes for the VMs.
+	now.open()
+	now.getsOut("a")
+	second := gateway(now.ns.Name)
+	second.Name = "second"
+	w.ok(w.central.Create(t.Context(), second))
+	w.ok(w.central.Delete(t.Context(), gateway(now.ns.Name)))
+	w.until("the second one counts", func(ctx context.Context) error {
+		if err := w.central.Get(ctx, client.ObjectKeyFromObject(second), second); err != nil || !meta.IsStatusConditionTrue(second.Status.Conditions, ovnv1alpha1.ConditionReady) {
+			return fmt.Errorf("it says %+v: %w", second.Status, err)
+		}
+		return nil
+	})
+	now.getsOut("a")
+	now.gone(second)
+	now.shut("a", "b")
+	for _, m := range now.machines {
+		now.gone(m)
+	}
+	now.gone(now.ns)
+	always.end()
+}
+
+// shut waits until these VMs have no way out and no connection to the outside any more.
+func (f *fleet) shut(names ...string) {
+	f.w.t.Helper()
+	for _, name := range names {
+		id := string(f.w.interfaceOf(f.machines[name]).Status.ID)
+		f.w.until(name+" is isolated", func(context.Context) error {
+			f.w.wire.mu.Lock()
+			defer f.w.wire.mu.Unlock()
+			for _, h := range f.w.wire.hosts {
+				for uid, vpc := range h.sees.VPCs {
+					if _, there := vpc.Endpoints[id]; there && (vpc.NAT != "" || vpc.WayOut != 0) {
+						return fmt.Errorf("%s: %s has %q, and the port %d", h.name, uid, vpc.NAT, vpc.WayOut)
+					}
+				}
+				for b, who := range h.ways.open {
+					if who == id {
+						return fmt.Errorf("%s: %s is open", h.name, b)
+					}
+				}
+			}
+			return nil
+		})
+	}
 }

@@ -192,6 +192,12 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 		return err
 	}
 	says := meta.IsStatusConditionTrue(nic.Status.Conditions, ovnv1alpha1.ConditionNoWayOut)
+	gateway := gateway(m.Namespace)
+	err := x.w.central.Get(ctx, client.ObjectKeyFromObject(gateway), gateway)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	isolated := err != nil
 	lacks, err := x.lacks(ctx, m.Status.Host, string(nic.Status.ID))
 	if err != nil {
 		return err
@@ -220,8 +226,13 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 			return fmt.Errorf("%s does not talk to %s", h.name, open)
 		}
 	}
-	// Its host has a block for it, or says that it has none, and then the interface says so too.
-	if err := x.hosts[open].ways.getsOutLocked(string(nic.Status.ID)); (err != nil) != (lacks && says) {
+	// Its host has a block for it, or says that it has none, and then the interface says so too. That an isolated one has
+	// none is no fault, and nobody says so.
+	err = x.hosts[open].ways.getsOutLocked(string(nic.Status.ID))
+	if isolated && (err == nil || lacks || says) {
+		return fmt.Errorf("%s is isolated. It gets out: %v. The host says that it does not: %v, the interface: %v", m.Name, err == nil, lacks, says)
+	}
+	if !isolated && (err != nil) != (lacks && says) {
 		return fmt.Errorf("the way out of %s: %w. The host says that there is none: %v, the interface: %v", m.Name, err, lacks, says)
 	}
 	_, err = x.placeLocked(string(nic.Status.ID), !x.ill[string(nic.Status.ID)])
