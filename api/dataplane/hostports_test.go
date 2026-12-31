@@ -102,24 +102,52 @@ func TestHostPortsStatus(t *testing.T) {
 
 func TestForwardersTunnelHost(t *testing.T) {
 	ctx := context.Background()
-	host := func(name, forwarder string, number int32) *TunnelHost {
-		h := &TunnelHost{Spec: TunnelHostSpec{Address: "192.0.2.1", Number: number, Forwarder: forwarder}}
+	host := func(name, forwarder string, number, edge int32) *TunnelHost {
+		h := &TunnelHost{Spec: TunnelHostSpec{Address: "192.0.2.1", Number: number, Forwarder: forwarder, ForwarderNumber: edge}}
 		h.Name = name
 		return h
 	}
-	wants(t, host("edge-1", "edge-1", 2).Validate(ctx), "")
-	wants(t, host("c.h", "", LastPort).Validate(ctx), "")
-	wants(t, host("c.h", "edge-1", 2).Validate(ctx), "") // a host that is one too
-	wants(t, host("edge-1", "", 2).Validate(ctx), "metadata.name")
-	wants(t, host("edge-1", "edge-2", 2).Validate(ctx), "metadata.name")
-	wants(t, host("c.h", "c.h", 2).Validate(ctx), "spec.forwarder")
-	wants(t, host("c.h", "", 1).Validate(ctx), "spec.number")
-	wants(t, host("c.h", "", LastPort+1).Validate(ctx), "spec.number")
-	// Everybody has its MAC from the number.
-	wants(t, host("c.h", "", 2).ValidateUpdate(ctx, host("c.h", "", 0)), "")
-	wants(t, host("c.h", "", 3).ValidateUpdate(ctx, host("c.h", "", 2)), "spec.number")
-	wants(t, host("c.h", "", 0).ValidateUpdate(ctx, host("c.h", "", 2)), "spec.number")
-	wants(t, host("c.h", "", 2).ValidateUpdate(ctx, host("c.h", "edge-1", 2)), "")
+	for _, c := range []struct {
+		host *TunnelHost
+		want string
+	}{
+		{host("c.h", "", 0, 0), ""}, // it gets its number soon
+		{host("c.h", "", LastPort, 0), ""},
+		{host("edge-1", "edge-1", 0, 2), ""},
+		{host("c.h", "edge-1", 2, 3), ""},
+		{host("c.h", "edge-1", 0, 3), ""},
+		{host("edge-1", "", 2, 0), "metadata.name"},
+		{host("edge-1", "edge-2", 0, 2), "metadata.name"},
+		{host("c.h", "c.h", 2, 3), "spec.forwarder"},
+		{host("c.h", "", 1, 0), "spec.number"},
+		{host("c.h", "", LastPort+1, 0), "spec.number"},
+		{host("edge-1", "edge-1", 2, 3), "spec.number: Forbidden"}, // nobody sends anything for a VM to it
+		{host("c.h", "", 2, 3), "spec.forwarderNumber: Forbidden"},
+		{host("c.h", "edge-1", 2, 0), "spec.forwarderNumber"},
+		{host("c.h", "edge-1", 2, 1), "spec.forwarderNumber"},
+		{host("c.h", "edge-1", 2, LastPort+1), "spec.forwarderNumber"},
+		{host("c.h", "edge-1", 2, 2), "spec.forwarderNumber: Duplicate"},
+	} {
+		wants(t, c.host.Validate(ctx), c.want)
+	}
+	// Everybody has its MACs from the numbers.
+	for _, c := range []struct {
+		was, now *TunnelHost
+		want     string
+	}{
+		{host("c.h", "", 0, 0), host("c.h", "", 2, 0), ""},
+		{host("c.h", "", 2, 0), host("c.h", "", 3, 0), "spec.number"},
+		{host("c.h", "", 2, 0), host("c.h", "", 0, 0), "spec.number"},
+		// A host becomes a forwarder, and stops to be one. It stays the host that it was.
+		{host("c.h", "", 2, 0), host("c.h", "edge-1", 2, 3), ""},
+		{host("c.h", "edge-1", 2, 3), host("c.h", "edge-1", 2, 4), "spec.forwarderNumber"},
+		{host("c.h", "edge-1", 2, 3), host("c.h", "edge-2", 2, 4), "spec.forwarderNumber"},
+		{host("c.h", "edge-1", 2, 3), host("c.h", "edge-2", 2, 3), ""},
+		{host("c.h", "edge-1", 2, 3), host("c.h", "", 2, 0), ""},
+		{host("c.h", "edge-1", 2, 3), host("c.h", "", 0, 0), "spec.number"},
+	} {
+		wants(t, c.now.ValidateUpdate(ctx, c.was), c.want)
+	}
 }
 
 // No VPC gets the number of the switch public, so no VM has the MAC of a host there.

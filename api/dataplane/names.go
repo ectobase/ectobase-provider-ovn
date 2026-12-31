@@ -43,7 +43,7 @@ func HolderName(machineID, iface string) string { return machineID + "." + iface
 // HostName is the name of a host: of its cell, a DNS label, and its name there.
 func HostName(cell, host string) string { return cell + "." + host }
 
-// PublicMAC is the MAC of a TunnelHost at the switch public, by its number.
+// PublicMAC is the MAC of a port of the switch public, by its number: of a host, or of a forwarder.
 func PublicMAC(number int32) string { return MAC(PublicNumber, number) }
 
 // SplitHostName takes a HostName apart, and says whether it is one.

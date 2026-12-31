@@ -305,19 +305,24 @@ type TunnelHostSpec struct {
 	// +optional
 	// +listType=set
 	DroppedFor []string `json:"droppedFor,omitempty"`
-	// Number is that of its port in the switch public (PublicNumber), from FirstPort to LastPort: another one for each
-	// TunnelHost. Its MAC there is MAC(PublicNumber, number), and its link-local address follows from that. 0: it has none
-	// yet, and takes no part there. Once it is there it stays.
+	// Number is that of the host's port in the switch public (PublicNumber), pub0, from FirstPort to LastPort. Its MAC there is
+	// PublicMAC(number), and its link-local address follows from that. Forwarders send there what is for a VM of the host. 0: it has none
+	// yet, or is a forwarder alone, and gets nothing from them. Once it is there it stays.
 	//
-	// It goes to another machine once this one is deleted and every host with contact knows. A forwarder that does not
-	// know then sends to the new one what is for the old one, and the new one drops it: a host takes from a forwarder only what
-	// belongs to a connection that it knows.
+	// No two ports of the switch have the same one, whether it is here or in forwarderNumber. It goes to another machine once this one is
+	// deleted and every host with contact knows. A forwarder that does not know then sends to the new one what is for the old one,
+	// and the new one drops it: a host takes from a forwarder only what belongs to a connection that it knows.
 	// +optional
 	Number int32 `json:"number,omitempty"`
 	// Forwarder is the name of the Forwarder that this is. Empty: it is none. Hosts send what goes to the outside by a public address to all that
 	// are, and take what comes from there only from them.
 	// +optional
 	Forwarder string `json:"forwarder,omitempty"`
+	// ForwarderNumber is as Number that of the forwarder's port there, edge0, and it is there if forwarder is. Hosts send there, and take
+	// what comes from outside only from there. A machine that is both has two ports, as OVN never sends a packet out of the port that it
+	// came from: with one, the host would not reach its own forwarder. If the host is no forwarder any more, only this number goes back.
+	// +optional
+	ForwarderNumber int32 `json:"forwarderNumber,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -614,7 +619,7 @@ type HostPortsStatus struct {
 //   - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.
 //
 // A forwarder follows all of them, and goes by nothing else to find a host:
-//   - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this. All else is dropped.
+//   - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.
 //   - From a host, it lets out only what has an address and a port of a piece of that host as its source.
 //   - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that
 //     has not yet closed what it had before.

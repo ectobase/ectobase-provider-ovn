@@ -291,8 +291,21 @@ func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 			errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, "must be <cell>.<host>, or spec.forwarder"))
 		}
 	}
-	if n := o.Spec.Number; n != 0 {
+	n, f := o.Spec.Number, o.Spec.ForwarderNumber
+	if n != 0 {
 		errs = append(errs, ValidatePort(n, specPath.Child("number"))...)
+		if o.Name == o.Spec.Forwarder {
+			errs = append(errs, field.Forbidden(specPath.Child("number"), "that is for a host, and a forwarder alone has only forwarderNumber"))
+		}
+	}
+	switch p := specPath.Child("forwarderNumber"); {
+	case o.Spec.Forwarder == "" && f != 0:
+		errs = append(errs, field.Forbidden(p, "it is no forwarder"))
+	case o.Spec.Forwarder != "":
+		errs = append(errs, ValidatePort(f, p)...)
+		if f == n {
+			errs = append(errs, field.Duplicate(p, f))
+		}
 	}
 	if _, _, err := ovn.ParseAddress(o.Spec.Address); err != nil {
 		errs = append(errs, field.Invalid(specPath.Child("address"), o.Spec.Address, err.Error()))
@@ -302,11 +315,15 @@ func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 
 // ValidateUpdate lets a host be dropped for more, or be taken back in. It cannot be taken
 // back for some of them: whoever clears the list has to know all that is in it. Its
-// address changes only while it takes part, or in the write that takes it back in. Its number never does.
+// address changes only while it takes part, or in the write that takes it back in. Its number never does, and that of
+// its forwarder only with the forwarder.
 func (o *TunnelHost) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	errs, was := o.Validate(ctx), old.(*TunnelHost).Spec
 	if was.Number != 0 {
 		errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Number, was.Number, specPath.Child("number"))...)
+	}
+	if was.ForwarderNumber != 0 && o.Spec.Forwarder != "" {
+		errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.ForwarderNumber, was.ForwarderNumber, specPath.Child("forwarderNumber"))...)
 	}
 	if len(o.Spec.DroppedFor) == 0 {
 		return errs
