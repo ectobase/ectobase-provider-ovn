@@ -1,7 +1,7 @@
 # Protocol models (TLA+)
 
 They answer two questions about the design of this provider, before there is code: when is a run of a VM cut off from the
-network, and when may an address go to somebody else? Both are hard for the same reason. Each host has a complete OVN of its own and
+network, and when may an address go to somebody else, inside a VPC or outside? Both are hard for the same reason. Each host has a complete OVN of its own and
 follows the provider's state at its own pace, and **a receiver believes whatever host a packet comes from, as long as that host is in
 its list**.
 
@@ -9,6 +9,7 @@ its list**.
 |---|---|
 | `CutOff.tla` | one or two VMs, their runs, and the hosts: attach, commit, live move, withdraw, Fence; the old host closes the port (step 1), or the state for all others no longer has that host (step 2), and it is taken back in later; a network interface that passes to another VM; a host whose object is deleted, and that comes back; a restore of the provider's etcd. `MCCutOff.tla` has the runs that are checked |
 | `AddressReuse.tla` | one address, or one tunnel number, with owners without an end: when it may be given out again |
+| `Translate.tla` | a piece of a public address, or all of it, to which the VMs' hosts translate: when may another VM have it, with forwarders that never hear of a change, hosts that are silent or deleted, and a restore? |
 
 ## When a Fence is answered
 
@@ -23,6 +24,28 @@ applied the drop. That is what the contract asks for: in effect at the backend, 
 
 **Why nobody waits for the others:** one host that fails at that moment would hold up the Fence. Without a limit for that, it would never be
 answered (`waitsForAll`), and with one, every Fence of a lost rack would take that long.
+
+## When a public address or its ports may go to somebody else
+
+The VMs' hosts translate, and forwarders in front of them only pass packets on. **The hosts are who counts, not the forwarders.** In `Translate`
+a forwarder may have a table as old as it likes, for ever, and still nothing reaches a wrong VM. The model has one piece. It stands for some ports of
+an address (`piece`), or for all of it (`whole`: a VM's own address, or a load balancer). A VM of the same VPC is a stranger like any other.
+
+- **Another interface gets it once every host that had it said that it is closed, and a waiting time after that** (`byTime`, `noHold`,
+  `wholeNoHold`). Nobody asks the forwarders. That would not even help (`forwardersWord`).
+- **A piece is with one interface at a time, also on one host.** If VMs share it, an answer for one reaches another one (`shared`). Only the
+  interface that had it last gets it back at once.
+- **An own address goes with its interface at once**, also away from a host that is lost.
+- **A host that started again has none of what it was given before.** That goes back, and waits (`goesOnAfterStart`).
+- **To delete a host means: it is off, or was started again.** What it had waits then (`deletedIsClean`). If it still runs, and one forwarder did not hear
+  of the deletion, it reaches others (`deletesRunning`). If all heard of it, they keep it out (`TranslateWrongDelete`). There, and for a
+  host that is silent after a restore, it matters that they look at the sender (`deletesRunningNoCheck`). Else it is a second guard (`TranslateNoCheck`).
+- **After a restore the backup is the truth**, but somebody may have got the piece since. So each host does what the record says (`keepsAll`), and
+  nobody opens anything new before all hosts with contact did so and the waiting time after that is over (`restsNot`, `wholeRestsNot`, `restsAtOnce`).
+  What a host has and the record gives it goes on (`closesAll`).
+- **Nobody waits for a host that is silent then.** Forwarders know only hosts that did what the record says (`listsAll`, `silentNoCheck`). So a silent host
+  that goes on reaches nobody (`TranslateSilent`), unless a forwarder did not hear of the restore either: `TranslateTwoFaults` shows it, and has to
+  fail. Before a second restore such a host has to be off (`skipsRestore`).
 
 ## Running
 
@@ -53,6 +76,11 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
 | `SilentAtLast`, `ServesAgain` | the gap ends at each receiver that works; the state is served again after a restore |
 | `NoOldRights` | a host that counts never has the old owner of an address when there is a new one, also not a VM that a restored state does not know |
 | `FreeAgain`, `CountsAgain` | an address that was given back becomes free; a host that is back counts again, however much changes meanwhile |
+| `SaysTrue` | the provider knows each host that has a public piece open, or that it has to hear from it after a restore |
+| `OneUser` | a piece is never on two hosts; an address of one user is never open for another one too |
+| `NoForeignData` | what comes from outside for an old connection reaches nobody, or whom it is for, by whatever forwarder |
+| `Quiet` | a host with power closes only what the record does not give it, also after a restore |
+| `Handed` | a public piece gets a new user in the end, if each silent host that the record names comes back or is deleted |
 
 ## The rules that this needs
 
@@ -89,7 +117,7 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
 
 ## Results
 
-TLC 2.18, 4 workers, on a laptop that did other work too. "States" are distinct ones.
+TLC 2.18, 4 workers (6 for `Translate`), on a laptop that did other work too. "States" are distinct ones.
 
 | Configuration | Set | What it has | Gives | States | Time |
 |---|---|---|---|---|---|
@@ -104,6 +132,12 @@ TLC 2.18, 4 workers, on a laptop that did other work too. "States" are distinct 
 | `CutOffLiveFaults` | quick | the same: every fault | pass | 4,127 | 3 s |
 | `CutOffLiveLeave` | quick | the same: a host is deleted and comes back | pass | 3,872 | 2 s |
 | `AddressReuse`, `AddressReuseLive` | quick | 2 hosts, a restore | pass | 24,592 | 1 s, 16 s |
+| `Translate` | quick | a piece of ports: hosts that are cut off, without power or deleted, restores | pass | 63,480 | 2 s |
+| `TranslateWhole` | quick | the same for an own address or a load balancer | pass | 121,150 | 4 s |
+| `TranslateNoCheck` | quick | a piece, and the forwarders let out everything | pass | 66,312 | 3 s |
+| `TranslateWrongDelete` | quick | a host is deleted that still runs, and all forwarders hear of it | pass | 25,248 | 1 s |
+| `TranslateSilent`, `TranslateWholeSilent` | quick | hosts go on without contact while a restore ends, and all forwarders hear of it | pass | 58,104, 108,026 | 2 s, 4 s |
+| `TranslateTwoFaults` | quick | the same, and a forwarder does not hear of it | **`NoForeignData` breaks** | 25,211 | 1 s |
 | `CutOffMoveLarge` | full | a live move, 3 hosts, a lost host | pass | 609,107 | 16 s |
 | `CutOffNextRunLarge` | full | the next run, 3 hosts, a lost host | pass | 202,109 | 7 s |
 | `CutOffAllRuns` | full | a live move beside another VM, a lost host | pass | 2,046,291 | 52 s |
@@ -117,6 +151,11 @@ TLC 2.18, 4 workers, on a laptop that did other work too. "States" are distinct 
 | `CutOffLiveNextRun` | full | the same: the next run | pass | 15,228 | 7 s |
 | `CutOffLiveRestore` | full | the same: a restore | pass | 5,492 | 2 s |
 | `AddressReuseLarge` | full | 3 hosts, a restore | pass | 1,662,912 | 11 s |
+| `TranslateLarge` | full | a piece, 3 hosts | pass | 2,077,488 | 37 s |
+| `TranslateSilentLarge` | full | hosts without contact, 3 hosts | pass | 1,863,936 | 30 s |
+| `TranslateWholeLarge` | full | an own address, 3 hosts, beside other heavy runs | pass | 12,817,778 | 567 s |
+| `TranslateLive` | full | nothing waits for ever | pass | 52,906 | 31 s |
+| `TranslateWholeLive` | full | the same for an own address | pass | 74,454 | 37 s |
 
 
 The mutations take two to three minutes together. `check.sh` has the property that each must break:
@@ -136,6 +175,12 @@ The mutations take two to three minutes together. `check.sh` has the property th
 | `keepsHosts` | rule 5: the hosts of the backup count at once, and an address that is free there is given out | `NoOldRights` |
 | `neverGivesUp` | rule 7 | `FreeAgain` |
 | `chasesNewest` | rule 8 | `CountsAgain` |
+| of `Translate`: `byTime`, `forwardersWord`, `restsNot`, `restsAtOnce` | who has to say that it is closed | `OneUser` |
+| `noHold`, `wholeNoHold`, `shared`, `goesOnAfterStart`, `deletedIsClean`, `wholeRestsNot` | the time in which the outside forgets | `NoForeignData` |
+| `deletesRunning`, `deletesRunningNoCheck`, `skipsRestore` | a host that is deleted, or silent since the restore before, is off | `NoForeignData` |
+| `silentNoCheck`, `listsAll` | after a restore, forwarders keep out hosts that are not done | `NoForeignData` |
+| `saysFirst`, `keepsAll` | closed first, then said, and nothing kept that the backup does not give | `SaysTrue` |
+| `closesAll` | what the backup gives a host goes on there | `Quiet` |
 
 One breaks nothing: with `forgetsClosed` the host does not remember that it closed a port, and everything still holds, as the state that it
 reads never names a closed run again. The note on the host stays as a second guard.
@@ -162,5 +207,7 @@ reads never names a closed run again. The note on the host stays as a second gua
 - Who may commit after a restore: central's delegations say it, and a VM whose network the backup does not have gets no Commit through. Here any run may
   stay away, and one that commits has its network. The tests of `pkg/fabric` and `pkg/controller` have the others.
 - `Detach`, security groups, load balancers and gateways.
+- Of `Translate`: more than one piece. No rule for one looks at another.
+  Which connections the outside has, only that it has some of a user. That a deleted host is really off. A forwarder's own memory of connections.
 - Hosts or agents that lie. Hosts are trusted.
 - Small numbers only: three hosts, three runs of two VMs and one restore at most, and not all of these at once.
