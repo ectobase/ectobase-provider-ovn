@@ -26,7 +26,7 @@ import (
 //
 // No error here keeps the host from being ready: its VMs run, and reach each other. The HostState says what is wrong.
 
-// leaver is an interface that runs here and wants a way out.
+// leaver is an interface that runs here, of a VPC that has a way out.
 type leaver struct {
 	vpc, endpoint types.UID
 	attachment    string
@@ -34,9 +34,16 @@ type leaver struct {
 	lacks         map[string]v1alpha1.WayOutReason // by family
 }
 
-// leavers are the interfaces whose ports are open here.
+// getsOut says whether the provider lets a VPC out this way. Any other one is isolated: it has no block, and no port to the
+// host.
+func getsOut(v ovnlocal.VPC) bool { return v.NAT == v1alpha1.NATShared }
+
+// leavers are the interfaces of such VPCs whose ports are open here.
 func (n *Node) leavers(want ovnlocal.State) (all []*leaver) {
 	for uid, v := range want.VPCs {
+		if !getsOut(v) {
+			continue
+		}
 		for name, e := range v.Endpoints {
 			if e.Place == nil || e.Place.Host != n.cfg.Host || want.Taps[e.Place.Attachment] == "" {
 				continue
@@ -59,6 +66,7 @@ func (n *Node) leavers(want ovnlocal.State) (all []*leaver) {
 type ways struct {
 	leavers []*leaver
 	host    nat.Host
+	asked   bool // host is what it says
 	never   []netip.Addr
 	err     error
 	why     string // no new blocks are given out
@@ -72,12 +80,12 @@ func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State) *ways {
 	n.mu.Lock()
 	r := n.rec.NAT
 	n.mu.Unlock()
+	w := &ways{leavers: n.leavers(*want)}
 	if t == nil || !on && r == nil {
-		return nil
+		return w
 	}
-	w := &ways{}
 	w.err = n.giveWays(ctx, *want, w, on)
-	// Also after an error: what was given out goes on.
+	// Also after an error: what was given out goes on, but not for a VPC that is isolated by now.
 	n.mu.Lock()
 	r = n.rec.NAT
 	n.mu.Unlock()
@@ -86,7 +94,7 @@ func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State) *ways {
 	}
 	want.VPCs = maps.Clone(want.VPCs)
 	for _, l := range r.Taken() {
-		if v, there := want.VPCs[l.VPC]; there {
+		if v, there := want.VPCs[l.VPC]; there && getsOut(v) {
 			v.WayOut = r.Numbers[l.VPC]
 			want.VPCs[l.VPC] = v
 		}
@@ -136,12 +144,12 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, w *ways, on bo
 	if w.host, err = t.Host(ctx); err != nil {
 		return err
 	}
+	w.asked = true
 	for _, h := range want.Hosts {
 		if a, err := netip.ParseAddr(h.Address); err == nil {
 			w.never = append(w.never, a)
 		}
 	}
-	w.leavers = n.leavers(want)
 
 	// First what goes: those that have no port here any more, or whose block or own address is one that the host lost or got.
 	mine := map[string]*leaver{}
@@ -189,7 +197,7 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, w *ways, on bo
 				continue
 			}
 			if _, has := r.Of(l.attachment, v4); has || len(blocks) == 0 {
-				continue // without an address for a family, the host says so, and not each of its VMs
+				continue
 			}
 			if w.why != "" || !r.Number(l.vpc) || !r.Give(blocks, nat.Owner{VPC: l.vpc, Interface: l.endpoint, Attachment: l.attachment}) {
 				l.lacks[nat.Family(v4)] = v1alpha1.WayOutNoBlock
@@ -253,7 +261,7 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 	n.mu.Lock()
 	r := n.rec.NAT.Clone()
 	n.mu.Unlock()
-	on := n.cfg.NAT.On()
+	on := n.cfg.Translator != nil && n.cfg.NAT.On()
 	if w.err == nil && on {
 		s := n.translation(r, w)
 		w.err = n.cfg.Translator.Apply(ctx, s)
@@ -269,8 +277,14 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 	var says *v1alpha1.WayOutStatus
 	if on {
 		says = n.sayWays(r, w, full)
-	} else if w.err != nil {
-		says = &v1alpha1.WayOutStatus{Message: "it is switched off, and what is left of it does not go: " + w.err.Error()}
+	} else if w.err != nil || len(w.leavers) > 0 {
+		says = &v1alpha1.WayOutStatus{Message: "it is switched off"}
+		if w.err != nil {
+			says.Message += ", and what is left of it does not go: " + w.err.Error()
+		}
+		w.lack(true, v1alpha1.WayOutNotOffered)
+		w.lack(false, v1alpha1.WayOutNotOffered)
+		says.Without = w.without()
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -299,6 +313,9 @@ func (n *Node) sayWays(r *nat.Record, w *ways, full []nat.Mapping) *v1alpha1.Way
 	for _, v4 := range []bool{true, false} {
 		blocks := n.cfg.NAT.Blocks(w.host.Out, v4)
 		if len(blocks) == 0 {
+			if w.asked { // else the host may have an address for them
+				w.lack(v4, v1alpha1.WayOutNotOffered)
+			}
 			continue
 		}
 		says.Blocks = append(says.Blocks, v1alpha1.WayOutBlocks{Family: nat.Family(v4), Total: int32(len(blocks)), Free: int32(r.Free(blocks))}) //nolint:gosec // few
@@ -317,10 +334,24 @@ func (n *Node) sayWays(r *nat.Record, w *ways, full []nat.Mapping) *v1alpha1.Way
 			}
 		}
 	}
+	says.Without = w.without()
+	return says
+}
+
+// lack notes why the interfaces with an address of a family have no way out there. What was noted before stays.
+func (w *ways) lack(v4 bool, why v1alpha1.WayOutReason) {
 	for _, l := range w.leavers {
-		for _, family := range slices.Sorted(maps.Keys(l.lacks)) {
-			says.Without = append(says.Without, v1alpha1.WithoutWayOut{Endpoint: l.endpoint, Family: family, Attachment: l.attachment, Reason: l.lacks[family]})
+		if _, has := l.address(v4); has && l.lacks[nat.Family(v4)] == "" {
+			l.lacks[nat.Family(v4)] = why
 		}
 	}
-	return says
+}
+
+func (w *ways) without() (all []v1alpha1.WithoutWayOut) {
+	for _, l := range w.leavers {
+		for _, family := range slices.Sorted(maps.Keys(l.lacks)) {
+			all = append(all, v1alpha1.WithoutWayOut{Endpoint: l.endpoint, Family: family, Attachment: l.attachment, Reason: l.lacks[family]})
+		}
+	}
+	return all
 }
