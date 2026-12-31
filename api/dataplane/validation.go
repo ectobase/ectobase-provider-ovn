@@ -118,7 +118,7 @@ func required(s types.UID, path *field.Path) field.ErrorList {
 func (o *VPCState) Validate(context.Context) field.ErrorList {
 	errs := ValidateNumber(o.Spec.Number, specPath.Child("number"))
 	// IPv6 needs 1280 everywhere.
-	errs = append(errs, between(o.Spec.MTU, 1280, 9000, specPath.Child("mtu"))...)
+	errs = append(errs, between(o.Spec.MTU, minMTU, maxMTU, specPath.Child("mtu"))...)
 	if nat := o.Spec.NAT; nat != "" && nat != NATShared && nat != NATDedicated {
 		errs = append(errs, field.NotSupported(specPath.Child("nat"), nat, []NATType{NATShared, NATDedicated}))
 	}
@@ -278,6 +278,9 @@ func (o *BalancerState) ValidateUpdate(ctx context.Context, old runtime.Object) 
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Addresses, was.Addresses, specPath.Child("addresses"))...)
 }
 
+// The MTUs that a VPC and a forwarder can have. IPv6 needs the least one.
+const minMTU, maxMTU = 1280, 9000
+
 // Validate checks a TunnelHost.
 func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 	var errs field.ErrorList
@@ -306,6 +309,12 @@ func (o *TunnelHost) Validate(context.Context) field.ErrorList {
 		if f == n {
 			errs = append(errs, field.Duplicate(p, f))
 		}
+	}
+	switch p := specPath.Child("forwarderMTU"); {
+	case o.Spec.Forwarder != "":
+		errs = append(errs, between(o.Spec.ForwarderMTU, minMTU, maxMTU, p)...)
+	case o.Spec.ForwarderMTU != 0:
+		errs = append(errs, field.Forbidden(p, "it is no forwarder"))
 	}
 	if _, _, err := ovn.ParseAddress(o.Spec.Address); err != nil {
 		errs = append(errs, field.Invalid(specPath.Child("address"), o.Spec.Address, err.Error()))

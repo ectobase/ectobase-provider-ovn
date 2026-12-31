@@ -323,6 +323,10 @@ type TunnelHostSpec struct {
 	// came from: with one, the host would not reach its own forwarder. If the host is no forwarder any more, only this number goes back.
 	// +optional
 	ForwarderNumber int32 `json:"forwarderNumber,omitempty"`
+	// ForwarderMTU is that of edge0, and is there if forwarder is: the largest packet that fits into the tunnels to the hosts, as VPCState.spec.mtu. A
+	// forwarder reads no VPC, so it learns it here. It can change.
+	// +optional
+	ForwarderMTU int32 `json:"forwarderMTU,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

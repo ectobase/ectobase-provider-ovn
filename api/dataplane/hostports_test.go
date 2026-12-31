@@ -104,6 +104,9 @@ func TestForwardersTunnelHost(t *testing.T) {
 	ctx := context.Background()
 	host := func(name, forwarder string, number, edge int32) *TunnelHost {
 		h := &TunnelHost{Spec: TunnelHostSpec{Address: "192.0.2.1", Number: number, Forwarder: forwarder, ForwarderNumber: edge}}
+		if forwarder != "" {
+			h.Spec.ForwarderMTU = 1422
+		}
 		h.Name = name
 		return h
 	}
@@ -130,6 +133,14 @@ func TestForwardersTunnelHost(t *testing.T) {
 	} {
 		wants(t, c.host.Validate(ctx), c.want)
 	}
+	for mtu, want := range map[int32]string{0: "spec.forwarderMTU", 1279: "spec.forwarderMTU", 1280: "", 9000: "", 9001: "spec.forwarderMTU"} {
+		h := host("edge-1", "edge-1", 0, 2)
+		h.Spec.ForwarderMTU = mtu
+		wants(t, h.Validate(ctx), want)
+	}
+	none := host("c.h", "", 2, 0)
+	none.Spec.ForwarderMTU = 1422
+	wants(t, none.Validate(ctx), "spec.forwarderMTU: Forbidden")
 	// Everybody has its MACs from the numbers.
 	for _, c := range []struct {
 		was, now *TunnelHost

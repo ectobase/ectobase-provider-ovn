@@ -283,6 +283,9 @@ type TunnelHostSpec struct {
 	// what comes from outside only from there. A machine that is both has two ports, as OVN never sends a packet out of the port that it
 	// came from: with one, the host would not reach its own forwarder. If the host is no forwarder any more, only this number goes back.
 	ForwarderNumber int32
+	// ForwarderMTU is that of edge0, and is there if forwarder is: the largest packet that fits into the tunnels to the hosts, as VPCState.spec.mtu. A
+	// forwarder reads no VPC, so it learns it here. It can change.
+	ForwarderMTU int32
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

@@ -1917,6 +1917,13 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostSpec(ref comm
 							Format:      "int32",
 						},
 					},
+					"forwarderMTU": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ForwarderMTU is that of edge0, and is there if forwarder is: the largest packet that fits into the tunnels to the hosts, as VPCState.spec.mtu. A forwarder reads no VPC, so it learns it here. It can change.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 				Required: []string{"address"},
 			},
