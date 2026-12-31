@@ -5,6 +5,7 @@ package dataplane
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 )
 
@@ -45,6 +46,12 @@ func HostName(cell, host string) string { return cell + "." + host }
 
 // PublicMAC is the MAC of a port of the switch public, by its number: of a host, or of a forwarder.
 func PublicMAC(number int32) string { return MAC(PublicNumber, number) }
+
+// PublicAddress is its link-local address there: what the kernel makes of that MAC by default (EUI-64).
+func PublicAddress(number int32) netip.Addr {
+	public := PublicNumber
+	return netip.AddrFrom16([16]byte{0xfe, 0x80, 9: byte(public >> 16), byte(public >> 8), 0xff, 0xfe, byte(public), byte(number >> 8), byte(number)})
+}
 
 // SplitHostName takes a HostName apart, and says whether it is one.
 func SplitHostName(name string) (cell, host string, ok bool) {

@@ -613,6 +613,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 			want.VPCs[uid] = v
 		}
 	}
+	want.Public.Host = publicPort(n.cfg.Host, want)
 	for id, a := range n.rec.Attachments {
 		// The order may be here before the agent began with it, and an Endpoint that still names the
 		// attachment comes from another watch.

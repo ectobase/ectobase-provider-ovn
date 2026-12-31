@@ -52,8 +52,8 @@ func wayRow(vpc types.UID, v VPC) ovsInterface {
 	return ovsInterface{Name: nat.Port(v.WayOut), Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": wayHostPort(vpc)}}
 }
 
-// way is what of a row is ours.
-func (i ovsInterface) way() string {
+// device is what of a row is ours.
+func (i ovsInterface) device() string {
 	mtu := 0
 	if i.MTU != nil {
 		mtu = *i.MTU
@@ -61,69 +61,24 @@ func (i ovsInterface) way() string {
 	return fmt.Sprintf("%s %s %d %s", i.Type, text(i.MAC), mtu, i.ExternalIDs["iface-id"])
 }
 
-// wrongWays are the VPCs whose port is missing, and the ports that nobody wants, or not as they are.
-func (l *Local) wrongWays(ctx context.Context, want map[types.UID]VPC) (missing []types.UID, wrong []string, err error) {
-	ports, err1 := list[ovsPort](ctx, l.ovs)
-	interfaces, err2 := byUUID(ctx, l.ovs, func(i ovsInterface) string { return i.UUID })
-	if err := errors.Join(err1, err2); err != nil {
-		return nil, nil, err
-	}
-	right := map[types.UID]bool{}
-	for _, p := range ports {
-		vpc := types.UID(p.ExternalIDs[wayID])
-		if vpc == "" {
-			continue
-		}
-		v := want[vpc]
-		if v.WayOut != 0 && p.Name == nat.Port(v.WayOut) && len(p.Interfaces) == 1 && interfaces[p.Interfaces[0]].way() == wayRow(vpc, v).way() {
-			right[vpc] = true
-		} else {
-			wrong = append(wrong, p.UUID)
+// waysOf are the devices of the ways out, by VPC.
+func waysOf(vpcs map[types.UID]VPC) map[string]ovsInterface {
+	ways := map[string]ovsInterface{}
+	for vpc, v := range vpcs {
+		if v.WayOut != 0 {
+			ways[string(vpc)] = wayRow(vpc, v)
 		}
 	}
-	for vpc, v := range want {
-		if v.WayOut != 0 && !right[vpc] {
-			missing = append(missing, vpc)
-		}
-	}
-	return missing, wrong, nil
+	return ways
 }
 
-// applyWays brings the ports of the ways out to want. Those that go are gone before new ones come, as another VPC may
-// have got the number.
 func (l *Local) applyWays(ctx context.Context, want map[types.UID]VPC) error {
 	if goesOut(want) {
 		if err := l.keepZones(ctx); err != nil {
 			return err
 		}
 	}
-	missing, wrong, err := l.wrongWays(ctx, want)
-	if err != nil {
-		return err
-	}
-	if len(wrong) > 0 {
-		if err := l.changePorts(ctx, func(t *changes, br *ovsBridge) { t.refer(br, &br.Ports, ovsdb.MutateOperationDelete, wrong) }); err != nil {
-			return err
-		}
-		if err := l.vswitchdFollowed(ctx); err != nil {
-			return err
-		}
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	return l.changePorts(ctx, func(t *changes, br *ovsBridge) {
-		var added []string
-		for _, vpc := range missing {
-			i := wayRow(vpc, want[vpc])
-			i.UUID = t.name()
-			row := &ovsPort{UUID: t.name(), Name: i.Name, Interfaces: []string{i.UUID}, ExternalIDs: map[string]string{wayID: string(vpc)}}
-			t.create(&i)
-			t.create(row)
-			added = append(added, row.UUID)
-		}
-		t.refer(br, &br.Ports, ovsdb.MutateOperationInsert, added)
-	})
+	return l.applyDevices(ctx, wayID, waysOf(want))
 }
 
 func (l *Local) changePorts(ctx context.Context, f func(*changes, *ovsBridge)) error {

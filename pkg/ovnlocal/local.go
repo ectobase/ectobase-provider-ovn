@@ -42,6 +42,8 @@ type State struct {
 	Limits map[string]Limit
 	// Moved are the attachments that came with a live move, and whether their open connections get help.
 	Moved map[string]Help
+	// Public are the ports of this machine at the switch that hosts and forwarders share.
+	Public Public
 	// Over are attachments that Close was called for, and that neither this State nor a later one has in
 	// Taps. So Apply need not remember them.
 	Over []string
@@ -174,6 +176,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 		l.applyHosts(ctx, want.Hosts),
 		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &mistakes),
 		l.applyWays(ctx, want.VPCs),
+		l.applyPublic(ctx, want),
 		l.open(ctx, open),
 	)
 	if err == nil {
@@ -277,7 +280,11 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	missing, wrong, err := l.wrongWays(ctx, l.want.VPCs)
+	missing, wrong, err := l.wrongDevices(ctx, wayID, waysOf(l.want.VPCs))
+	if err != nil {
+		return err
+	}
+	public, err := l.publicWrong(ctx, *l.want)
 	if err != nil {
 		return err
 	}
@@ -289,7 +296,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have)+len(limits)+len(missing)+len(wrong) > 0 || limit == nil {
+	if len(hosts)+len(vpcs)+len(have)+len(limits)+len(missing)+len(wrong) > 0 || public || limit == nil {
 		return errors.New("the databases were changed since")
 	}
 	return nil

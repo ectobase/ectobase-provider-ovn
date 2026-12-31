@@ -45,6 +45,7 @@ type world struct {
 	locals     map[string]*ovnlocal.Local
 	links      map[string]*netlink.Handle
 	ways       map[string]map[types.UID]int // of each host, the numbers of the VPCs that have a way out
+	shared     map[string]ovnlocal.Public   // of each host, its ports at the switch public
 }
 
 var patience = 20 * time.Second
@@ -167,7 +168,7 @@ func (w *world) connect(h string) {
 
 // state is what the provider says to a host now: a copy.
 func (w *world) state(h string) ovnlocal.State {
-	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved)}
+	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved), Public: w.shared[h]}
 	for uid, v := range w.vpcs {
 		v.Endpoints = maps.Clone(v.Endpoints)
 		v.WayOut = w.ways[h][uid]
