@@ -6,6 +6,7 @@ package apiserver_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -117,6 +118,35 @@ func TestForwarderCAsChange(t *testing.T) {
 	}
 	env.write("forwarder-ca.pem", env.edge.PEM)
 	expect("the first again", 200, 401)
+}
+
+// A CA that is also a cell's shuts out all hosts of that cell. Whoever does that by mistake finds it in the log of the server, with the name of the cell.
+func TestForwarderCAOfACell(t *testing.T) {
+	newHost(t, "a.shut", "shut")
+	pair := hostPair(t, env.a, "shut")
+	host := env.http(t, &pair)
+	expect := func(what string, want int) {
+		t.Helper()
+		poll(t, what, func() error {
+			if code, body := host.do("GET", env.server.url+plane+"/hoststates/a.shut", "", nil); code != want {
+				return fmt.Errorf("%d, want %d: %.300s", code, want, body)
+			}
+			return nil
+		})
+	}
+	expect("the host gets in", 200)
+	env.write("forwarder-ca.pem", slices.Concat(env.edge.PEM, env.a.PEM))
+	defer env.write("forwarder-ca.pem", env.edge.PEM)
+	expect("the host is shut out", 401)
+	poll(t, "the log says why", func() error {
+		b, err := os.ReadFile(env.server.log.Name())
+		if !strings.Contains(string(b), "the forwarders have the same CA as the cell a") {
+			return fmt.Errorf("%w: %s", err, tail(b))
+		}
+		return nil
+	})
+	env.write("forwarder-ca.pem", env.edge.PEM)
+	expect("the host gets in again", 200)
 }
 
 // The server itself keeps the ports of a piece from others until it has waited, whoever writes the record.

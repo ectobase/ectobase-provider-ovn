@@ -52,8 +52,9 @@ apiserver:
   etcdSecret: ""
   # The CAs of forwarders, the machines that pass on packets for public addresses: a Secret of ectobase-providers with
   # ca.crt. It may have several certificates, also of a PKI that is not yours, and a change counts without a restart. Nothing else
-  # counts from these CAs, so none of them may be the CA for providers, that of a cell, or that of central's front proxy. Empty:
-  # there are no forwarders. Nothing uses them yet.
+  # counts from these CAs, so none of them may be the CA for providers, that of a cell, or that of central's front proxy. With that of
+  # a cell, all hosts of the cell are shut out, and the log of the API server says so, with the name of the cell. Empty: there are
+  # no forwarders. Nothing uses them yet.
   forwarderCASecret: ""
   # The flags of ectobase-ovn-apiserver, by name.
   flags:
