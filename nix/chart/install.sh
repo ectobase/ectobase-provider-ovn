@@ -40,6 +40,9 @@ ns=ectobase-cell-a
 # Of what runs on every host: a machine that is only a host has this taint.
 on_hosts='tolerations=[{"key":"ectobase.dev/host","operator":"Exists"}]'
 etcd=(--set etcd.persistence.enabled=false --set etcd.image=registry.k8s.io/etcd:v3.7.5)
+# The way out of VMs: the machines have public addresses on eth2, beside a private one that is the first.
+# shellcheck disable=SC2034 # the tests use it
+way_out=(--set nat.enabled=true --set nat.interface=eth2 --set-json 'nat.addressRanges=["203.0.113.0/24","2001:db8:5::/64"]')
 core() { # RELEASE NAMESPACE FLAG...
   helm install "$1" "$CORE/deploy/helm/ectobase" -n "$2" --create-namespace --set image.tag="$CORE_TAG" \
     --set certManager.enabled=true "${etcd[@]}" "${@:3}" > /dev/null
@@ -88,6 +91,9 @@ controller_lives() {
   done
 }
 
+# More for the chart of this provider in a cell.
+nat=()
+
 # install_cell HOST=NODE... -- FLAG...: the cell-a and this provider in it. The flags are for the chart of core.
 install_cell() {
   local hosts='[]' h
@@ -113,7 +119,7 @@ install_cell() {
   # NixOS has its modules at a place of its own.
   ovn $ns --set apiserver.enabled=false --set etcd.enabled=false --set controller.enabled=false \
     --set node.enabled=true --set-json "node.$on_hosts" --set node.cell=cell-a --set-json "node.hosts=$(jq -c 'map({name, node})' <<< "$hosts")" \
-    --set node.modulesPath=/run/booted-system/kernel-modules/lib/modules --set node.hostNixStore=true
+    --set node.modulesPath=/run/booted-system/kernel-modules/lib/modules --set node.hostNixStore=true "${nat[@]}"
 }
 
 # pem SECRET DIR: the files of a certificate, with which kubectl can ask as its owner.

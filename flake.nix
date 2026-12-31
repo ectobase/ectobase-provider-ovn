@@ -104,6 +104,7 @@
             machines = {
               kube.imports = with machines; [ kube guests hosts ];
               hostb.imports = with machines; [ node guests ];
+              inherit (machines) outside;
             };
             needsVMs = "a host loses its power, and its kernel with it";
             testScript = builtins.readFile ./nix/chart/test-hosts.py;

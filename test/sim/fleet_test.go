@@ -170,9 +170,14 @@ func (w *world) restore(backup string) {
 // addresses are those of the only interface of m.
 func (w *world) addresses(m *computev1alpha1.Machine) []string {
 	w.t.Helper()
+	return w.interfaceOf(m).Status.Addresses
+}
+
+func (w *world) interfaceOf(m *computev1alpha1.Machine) *ovnv1alpha1.NetworkInterface {
+	w.t.Helper()
 	nic := &ovnv1alpha1.NetworkInterface{}
 	w.until("the interface of "+m.Name, func(ctx context.Context) error {
 		return w.central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: string(m.UID) + ".eth0"}, nic)
 	})
-	return nic.Status.Addresses
+	return nic
 }

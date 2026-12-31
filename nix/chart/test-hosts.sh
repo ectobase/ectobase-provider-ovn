@@ -10,6 +10,8 @@
 #   moves    a VM on host-2 has the network of its subnet, moves to host-1 and back
 #   groups   who reaches web, as its security group says: a rule comes while the VMs run, and one of them moves
 #   restarts Open vSwitch and OVN start again under open connections
+#   way-out  VMs of both VPCs and hosts reach the outside, each by the address of its host, and nothing else. A connection
+#            ends when its VM is on the other host, as after a live move
 #   closed   host-2 is lost for core, but its agent hears of it: the VM starts again, and the old one is off the net
 #   dropped  the same, but the agent and OVN of host-2 are dead too
 #   balancer a load balancer with targets on both hosts: whom a client gets from each host, and what becomes of open
@@ -132,6 +134,7 @@ Y
     --set-json 'volumeprovider.flags.plain-http-registry=["kube:5000"]' \
     --set volumeplugin.enabled=true --set-json "volumeplugin.$on_hosts" --set-json 'volumeplugin.flags.plain-http-registry=["kube:5000"]' > /dev/null
 
+  nat=("${way_out[@]}")
   # A lost host is given up sooner than by the defaults.
   install_cell host-1="$(hostname)" host-2=hostb -- --set computelet.consolePort=9444 \
     --set-string computelet.flags.cpu=2 --set computelet.flags.memory=2Gi --set computelet.flags.lease-duration=20s \
@@ -312,6 +315,75 @@ restarts() {
   # shellcheck disable=SC2016 # for the guest
   guest one/web '[ $(($(date +%s) - $(tail -n 1 /tmp/stream))) -lt 10 ]' || fail "the open connection is gone"
   say "a TCP connection stayed open over all of it"
+  gone one/app
+}
+
+# way VM: what the outside sees of 4 connections and 4 packets of a VM to each of its addresses.
+way() {
+  local at
+  for at in 203.0.113.100 2001:db8:5::100; do guest "$1" "/carry who $at 7000 20000 4"; done
+}
+# public HOST: the addresses of a host on the network outside.
+public() { sed -n "s/^$1 //p" /etc/ways; }
+# gets_out VM HOST: the outside answers it, and knows it by the addresses of the host. It prints the ports.
+gets_out() {
+  local seen v4 v6
+  read -r v4 v6 < <(public "$2")
+  seen=$(way "$1" | tr " " "\n" | grep -v "^\(TCP\|UDP\)$")
+  [ "$(grep -c "^$v4:" <<< "$seen")" = 8 ] && [ "$(grep -cF "[$v6]:" <<< "$seen")" = 8 ] || return 1
+  grep -o "[0-9]*$" <<< "$seen" | sort -un
+}
+blocks_of() { gets_out "$1" "$2" | awk "{print int((\$1 - 32768) / 1024)}" | sort -un | xargs; }
+# taken HOST: how many of its blocks are in use or wait, for IPv4.
+taken() { host "$1" | jq ".status.wayOut.blocks[] | select(.family == \"IPv4\") | .total - .free"; }
+
+way-out() {
+  local vm a b at before
+  boot one/app Subnet/back host-2
+  until_ok 30 "one/web does not get out" gets_out one/web host-1
+  until_ok 30 "two/other does not get out" gets_out two/other host-1
+  until_ok 30 "one/app does not get out" gets_out one/app host-2
+  # web and other have the same addresses. Each has a block of its own.
+  a=$(blocks_of one/web host-1) b=$(blocks_of two/other host-1)
+  [ "$(wc -w <<< "$a")" = 1 ] && [ "$(wc -w <<< "$b")" = 1 ] && [ "$a" != "$b" ] || fail "one/web has the block $a, and two/other $b"
+  [ "$(taken host-1)" -ge 2 ] || fail "$(taken host-1) blocks are taken on host-1" # those of VMs that ended before wait
+  # Not the host, by any of its addresses, nor another one, nor its Kubernetes.
+  for at in $ip:6443 $(public host-1 | cut -d" " -f1):6443 $(kubectl get node hostb -o json | jq -r ".status.addresses[0].address"):10250 10.43.0.1:443; do
+    ! guest one/web "nc -w 2 ${at%:*} ${at#*:} < /dev/null" || fail "one/web reaches $at"
+  done
+  say "the VMs get out, and only there"
+
+  # The interface goes to the other host with its open connections, as in a live move.
+  kubectl -n one apply -f - <<'Y'
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NetworkInterface
+metadata: {name: mover}
+spec: {subnetRef: {name: front}}
+Y
+  boot one/mover NetworkInterface/mover host-2 External
+  until_ok 30 "one/mover does not get out" gets_out one/mover host-2
+  b=$(blocks_of one/mover host-2)
+  guest one/mover "(/carry open 203.0.113.100 7000 22000 4 > /tmp/carry.log 2>&1) &"
+  sleep 2
+  before=$(guest one/mover "/carry ask")
+  [ "$(tr " " "\n" <<< "$before" | awk -F= "NF == 2 && \$1 == \$2" | wc -l)" = 4 ] || fail "the connections do not work: $before"
+  a=$(frozen one/mover)
+  elsewhere one/mover host-1
+  give one/mover "$a"
+  guest one/mover "(/carry thaw /tmp/state > /tmp/carry.log 2>&1) &"
+  sleep 1
+  before=$(guest one/mover "/carry ask")
+  [ "$(grep -o "=closed" <<< "$before" | wc -l)" = 4 ] || fail "the VM is on another host, and its connections do not end at once: $before"
+  until_ok 30 "one/mover does not get out of host-1" gets_out one/mover host-1
+  say "after the move the old connections got a reset, and new ones get out by the other host"
+  # Its block on host-2 waits for it, and for nobody else.
+  elsewhere one/mover host-2
+  until_ok 30 "one/mover does not get out of host-2 again" gets_out one/mover host-2
+  a=$(blocks_of one/mover host-2)
+  [ "$a" = "$b" ] || fail "one/mover is back on host-2, and has the block $a and not $b"
+  say "back on the first host it has the block that waited for it"
+  gone one/mover
+  kubectl -n one delete networkinterfaces.ovn.ectobase.dev/mover --timeout=60s
   gone one/app
 }
 
@@ -526,12 +598,22 @@ before-lost() {
 }
 lost() { replaced one/lost "$(cat /run/lost.name)" "$(cat /run/lost.epoch)" 0; }
 back() {
+  local before
   until_ok 300 "host-2 does not come back" in_service host-2
   say "host-2 is back"
   gone one/lost
+  # The host has a new kernel. Its record still has the block of the lost run, which waits.
+  [ "$(taken host-2)" -ge 1 ] || fail "host-2 forgot who had its blocks"
   boot one/app Subnet/back host-2
   reaches one/web one/app "$(name one/app)"
   reaches one/app one/web "$(name one/web)"
+  until_ok 30 "one/app does not get out" gets_out one/app host-2
+  before=$(blocks_of one/app host-2)
+  boot two/late Subnet/back host-2
+  until_ok 30 "two/late does not get out" gets_out two/late host-2
+  [ "$(blocks_of two/late host-2)" != "$before" ] || fail "two VMs have one block"
+  say "both VPCs get out of the host that was lost"
+  gone two/late
   gone one/app
 }
 

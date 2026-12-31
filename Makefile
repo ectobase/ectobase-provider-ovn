@@ -104,11 +104,11 @@ test-install: ## Install core and the provider from their charts in the Kubernet
 	@nix/lab/dev.sh install
 
 .PHONY: test-hosts
-test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own: moves, security groups, restarts, a load balancer, and three ways to lose a host. RUN="moves power" for some of it (32 minutes, 9 GB of memory; needs /dev/kvm with nested virtualization, no root)
+test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own: moves, security groups, restarts, a load balancer, and three ways to lose a host. RUN="moves power" for some of it (33 minutes, 9 GB of memory; needs /dev/kvm with nested virtualization, no root)
 	@RUN='$(RUN)' nix/lab/dev.sh hosts
 
 .PHONY: test-sim
-test-sim: ## Run test/sim: core's simulator with our programs, and with agents without a kernel. RUN=TestScenarios SCENARIO='host-loss cell-loss' for some of it (31 minutes, 8 GB of memory; needs Nix, no root, no VM)
+test-sim: ## Run test/sim: core's simulator with our programs, and with agents without a kernel. RUN=TestScenarios SCENARIO='host-loss cell-loss' for some of it (40 minutes, 8 GB of memory; needs Nix, no root, no VM)
 	sim="$$(nix build --no-link --print-out-paths .#sim)" && ECTOBASE_SIM_BINARY="$$sim/ectoctl-sim" ECTOBASE_SIM_KUBERNETES_BINARIES="$$sim" SCENARIO='$(SCENARIO)' \
 		$(GO) test -timeout 60m -count=1 -parallel 4 -v $(if $(RUN),-run '$(RUN)') ./test/sim $(testargs)
 

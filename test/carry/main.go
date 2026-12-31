@@ -6,6 +6,7 @@
 // of a socket out, and takes it in again (TCP_REPAIR, made for CRIU). Neither side sends anything for that.
 //
 //	carry serve PORT NAME             answers with NAME: to each connection at once and to each line, and to each UDP packet
+//	                                  with - for NAME: with the address and port of who asks
 //	carry who ADDRESS PORT FIRST N    says who answers N connections and N packets, from the ports FIRST and following
 //	carry open ADDRESS PORT FIRST N   opens N connections, and keeps them
 //	carry freeze                      has the process of serve or open end, and prints its connections: none of them is closed
@@ -235,9 +236,15 @@ func keep(all []*conn) error {
 func serve(port int, name string, all []*conn) error {
 	var mu sync.Mutex
 	thawed := all
+	to := func(a net.Addr) string {
+		if name == "-" {
+			return a.String()
+		}
+		return name
+	}
 	answer := func(c *conn) {
 		for range c.lines {
-			_, _ = fmt.Fprintln(c, name)
+			_, _ = fmt.Fprintln(c, to(c.RemoteAddr()))
 		}
 		_ = c.Close()
 	}
@@ -257,7 +264,7 @@ func serve(port int, name string, all []*conn) error {
 		b := make([]byte, 100)
 		for {
 			if _, from, err := u.ReadFrom(b); err == nil {
-				_, _ = u.WriteTo([]byte(name), from)
+				_, _ = u.WriteTo([]byte(to(from)), from)
 			}
 		}
 	}()
@@ -268,7 +275,7 @@ func serve(port int, name string, all []*conn) error {
 				continue // a health check that is over already
 			}
 			c := &conn{TCPConn: k.(*net.TCPConn), lines: make(chan string, 16)}
-			if _, err := fmt.Fprintln(c, name); err != nil {
+			if _, err := fmt.Fprintln(c, to(c.RemoteAddr())); err != nil {
 				_ = c.Close()
 				continue
 			}

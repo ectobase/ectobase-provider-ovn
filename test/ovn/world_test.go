@@ -44,6 +44,7 @@ type world struct {
 	moved      map[string]ovnlocal.Help     // by attachment
 	locals     map[string]*ovnlocal.Local
 	links      map[string]*netlink.Handle
+	ways       map[string]map[types.UID]int // of each host, the numbers of the VPCs that have a way out
 }
 
 var patience = 20 * time.Second
@@ -56,7 +57,7 @@ func newWorld(t *testing.T) *world {
 	}
 	w := &world{
 		t: t, vpcs: map[types.UID]ovnlocal.VPC{}, hosts: map[string]v1alpha1.TunnelHostSpec{},
-		taps: map[string]map[string]string{}, limits: map[string]ovnlocal.Limit{}, locals: map[string]*ovnlocal.Local{}, links: map[string]*netlink.Handle{},
+		taps: map[string]map[string]string{}, limits: map[string]ovnlocal.Limit{}, locals: map[string]*ovnlocal.Local{}, links: map[string]*netlink.Handle{}, ways: map[string]map[types.UID]int{},
 	}
 	for i, vpc := range []types.UID{"a", "b"} {
 		n := int32(1_000_000 + 10*i)
@@ -169,6 +170,7 @@ func (w *world) state(h string) ovnlocal.State {
 	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved)}
 	for uid, v := range w.vpcs {
 		v.Endpoints = maps.Clone(v.Endpoints)
+		v.WayOut = w.ways[h][uid]
 		s.VPCs[uid] = v
 	}
 	return s

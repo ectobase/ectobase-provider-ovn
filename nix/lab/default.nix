@@ -46,6 +46,7 @@ in
     iproute2
     iputils
     jq
+    nftables
     openvswitch
     ovn
     tcpdump
