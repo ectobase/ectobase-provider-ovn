@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -58,15 +59,27 @@ func Mapper() meta.RESTMapper {
 // feed is a list and a watch, kept up by client-go. It begins with the present state, from the store:
 // the API server refuses a host anything that may be older.
 type feed struct {
-	what  string
+	what string
+	ctx  context.Context
+	stop context.CancelFunc
+	// read begins another copy.
+	read func() copied
+	copied
+	// asked is the last catchUp for which this was read again, and reading says that it still is.
+	asked   string
+	reading bool
+}
+
+// copied is a copy that a feed goes by, and what keeps it up.
+type copied struct {
 	items cache.Store
 	r     *cache.Reflector
-	stop  context.CancelFunc
+	end   context.CancelFunc
 }
 
 // version is up to where the copy is, or "" if it is not there yet. Read it before the items: they are at
 // least as new.
-func (f *feed) version() string { return f.r.LastSyncResourceVersion() }
+func (c copied) version() string { return c.r.LastSyncResourceVersion() }
 
 // counted says when something in a store changes.
 type counted struct {
@@ -117,14 +130,18 @@ func (f *follower) feed(ctx context.Context, what string, one client.Object, lis
 			return f.api.Watch(ctx, list.DeepCopyObject().(client.ObjectList), options(o))
 		},
 	}
-	items := cache.NewStore(cache.MetaNamespaceKeyFunc)
-	r := cache.NewReflectorWithOptions(from, one, counted{items, func() {
-		f.changes.Add(1)
-		also()
-		f.changed()
-	}}, cache.ReflectorOptions{Name: what})
-	go r.RunWithContext(ctx)
-	return &feed{what, items, r, stop}
+	read := func() copied {
+		ctx, end := context.WithCancel(ctx)
+		items := cache.NewStore(cache.MetaNamespaceKeyFunc)
+		r := cache.NewReflectorWithOptions(from, one, counted{items, func() {
+			f.changes.Add(1)
+			also()
+			f.changed()
+		}}, cache.ReflectorOptions{Name: what})
+		go r.RunWithContext(ctx)
+		return copied{items, r, end}
+	}
+	return &feed{what: what, ctx: ctx, stop: stop, read: read, copied: read()}
 }
 
 func named(name string) fields.Selector { return fields.OneTermEqualSelector("metadata.name", name) }
@@ -215,6 +232,43 @@ func (f *follower) tend(ctx context.Context) {
 	}
 }
 
+// catchUpLocked reads again what is older than up. A watch on which nothing happens says only about once a minute how far it is, and
+// until then the host would get no VM.
+func (f *follower) catchUpLocked(up *v1alpha1.Version) {
+	if up == nil || up.History != f.history {
+		return
+	}
+	for _, d := range f.feedsLocked() {
+		if d.version() != "" && older(d.version(), up.ResourceVersion) && d.asked != up.ResourceVersion && !d.reading {
+			d.asked, d.reading = up.ResourceVersion, true
+			go f.readAgain(d)
+		}
+	}
+}
+
+// readAgain begins a new copy, and goes by it once it is there. The old one counts until then. That the store is at some version does
+// not say that our old watch is: it may still bring what came before that. The new one begins where its list ends.
+func (f *follower) readAgain(d *feed) {
+	c := d.read()
+	for c.version() == "" {
+		if !wait(d.ctx, 20*time.Millisecond) {
+			return
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d.reading = false
+	defer f.changed()                    // what was asked for meanwhile is looked at then
+	if older(c.version(), d.version()) { // it got further by itself meanwhile
+		c.end()
+		return
+	}
+	d.end()
+	d.copied = c
+	f.changes.Add(1) // so that nothing counts as applied before it is
+	f.orders()
+}
+
 // seen is what the provider says, all of it.
 type seen struct {
 	changes uint64
@@ -265,6 +319,7 @@ func (f *follower) see() (*seen, error) {
 	if hs == nil {
 		return nil, fmt.Errorf("there is no HostState %s yet", f.host)
 	}
+	f.catchUpLocked(hs.Spec.CatchUp)
 	s.close, s.uid = hs.Spec.Close, hs.UID
 	for _, uid := range hs.Spec.VPCs {
 		if _, there := f.vpcs[uid]; !there {
