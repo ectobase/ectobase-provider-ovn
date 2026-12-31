@@ -394,29 +394,46 @@ func (n *Node) close(ctx context.Context, local Local, id string) {
 
 // applyAlways brings OVN to what the provider says: after each change, and every now and then.
 func (n *Node) applyAlways(ctx context.Context) {
-	pause := n.cfg.Repair
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-n.work:
-		case <-time.After(pause):
+	repeat(ctx, n.work, n.cfg.Repair, func(due bool) error {
+		if due {
 			n.mu.Lock()
 			n.taps++ // compare everything, also if nothing changed
 			n.mu.Unlock()
 		}
-		if err := n.apply(ctx); ctx.Err() != nil {
-			return
-		} else if err != nil {
+		err := n.apply(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
 			n.say(err.Error())
-			pause = min(time.Second, n.cfg.Repair)
+		} else {
+			n.say("")
+		}
+		return err
+	})
+}
+
+// repeat calls f after each ring, and when it is due: every so often, and a second after an error. Rings do not put that
+// off: core repeats its calls, and each of them rings, also if nothing changed.
+func repeat(ctx context.Context, b bell, every time.Duration, f func(due bool) error) {
+	next := time.Now().Add(every)
+	for {
+		due := false
+		select {
+		case <-ctx.Done():
+			return
+		case <-b:
+		case <-time.After(time.Until(next)):
+			due, next = true, time.Now().Add(every)
+		}
+		if err := f(due); err != nil {
+			if soon := time.Now().Add(min(time.Second, every)); soon.Before(next) {
+				next = soon
+			}
 			// It will not get better within the same moment.
 			if !wait(ctx, 100*time.Millisecond) {
 				return
 			}
-		} else {
-			n.say("")
-			pause = n.cfg.Repair
 		}
 	}
 }
