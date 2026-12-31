@@ -46,7 +46,7 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 	ctx = request.WithNamespace(ctx, a.GetNamespace())
 	switch a.GetOperation() {
 	case admission.Create:
-		if a.GetResource().Group == ovn.GroupName {
+		if a.GetResource().Group == ovn.GroupName && a.GetNamespace() != "" {
 			switch ok, err := c.NamespaceActive(ctx, a.GetNamespace()); {
 			case err != nil:
 				return apierrors.NewServiceUnavailable(fmt.Sprintf("central does not say whether the namespace %s is there: %v", a.GetNamespace(), err))
@@ -63,6 +63,9 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 		case *ovn.NetworkInterface:
 			return c.stays(ctx, a, "subnets", ovn.KindSubnet, o.Spec.SubnetRef.Name)
 		case *ovn.IPAddress:
+			if o.Spec.SubnetRef.Name == "" {
+				return nil // whatever is wrong with the pool, a refusal would tell everybody that it is there
+			}
 			return c.stays(ctx, a, "subnets", ovn.KindSubnet, o.Spec.SubnetRef.Name)
 		case *dataplane.TunnelHost:
 			return c.dropped(ctx, a, o)

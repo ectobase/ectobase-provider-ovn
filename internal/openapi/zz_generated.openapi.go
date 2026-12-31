@@ -56,6 +56,11 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.WayOutBlocks{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutBlocks(ref),
 		v1alpha1.WayOutStatus{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutStatus(ref),
 		v1alpha1.WithoutWayOut{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WithoutWayOut(ref),
+		ovnv1alpha1.AddressPool{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPool(ref),
+		ovnv1alpha1.AddressPoolList{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolList(ref),
+		ovnv1alpha1.AddressPoolSpec{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolSpec(ref),
+		ovnv1alpha1.AddressPoolStatus{}.OpenAPIModelName():      schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolStatus(ref),
+		ovnv1alpha1.AddressPoolUsage{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolUsage(ref),
 		ovnv1alpha1.AddressUser{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref),
 		ovnv1alpha1.EgressRule{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref),
 		ovnv1alpha1.HealthCheck{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_HealthCheck(ref),
@@ -1883,6 +1888,221 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WithoutWayOut(ref commo
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPool(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPool has public addresses, of which users take single ones as an IPAddress. It belongs to the operator, and is in no namespace. One that is deleted gives out nothing more, and goes once every address was given back.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.AddressPoolSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.AddressPoolStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.AddressPoolSpec{}.OpenAPIModelName(), ovnv1alpha1.AddressPoolStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPoolList is a list of AddressPools.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.AddressPool{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.AddressPool{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPoolSpec says which addresses there are, and who may take them. All of it can be changed. What was given out stays with its owner.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"ranges": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Ranges are ranges of IPv4 and IPv6 addresses, such as 198.51.100.0/24. They do not overlap. Every address in them is given out, also the first and the last: to leave some out, name smaller ranges.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"namespaces": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Namespaces selects those that may take addresses, by the labels that they have in central. Without it none may, and with an empty selector all.",
+							Ref:         ref(metav1.LabelSelector{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"ranges"},
+			},
+		},
+		Dependencies: []string{
+			metav1.LabelSelector{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPoolStatus is what the provider says of an AddressPool.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"ipv4": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IPv4 says how full it is, if it has a range of IPv4.",
+							Ref:         ref(ovnv1alpha1.AddressPoolUsage{}.OpenAPIModelName()),
+						},
+					},
+					"ipv6": {
+						SchemaProps: spec.SchemaProps{
+							Description: "IPv6 says the same of IPv6.",
+							Ref:         ref(ovnv1alpha1.AddressPoolUsage{}.OpenAPIModelName()),
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions has Ready: addresses are given out. It also has Overlaps while an older pool has some of the same addresses.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.AddressPoolUsage{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolUsage(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPoolUsage says how full a pool is in one family.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"inUse": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InUse is how many addresses of its ranges nobody can get now: they were given out, also by another pool with the same range, or given back a moment ago.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"total": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Total is how many addresses its ranges have. It is a string, as a /64 has more than a number in JSON holds.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"inUse", "total"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1988,7 +2208,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref common.Referenc
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IPAddress is one address of a Subnet that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface or a LoadBalancer then names it. One that is deleted goes once nobody uses it.",
+				Description: "IPAddress is one address of a Subnet or an AddressPool that is in use or reserved. Everything that has an address has one. Make one yourself to choose an address, or to keep it when its user goes: a NetworkInterface or a LoadBalancer then names it, if it is of a Subnet. One that is deleted goes once nobody uses it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2084,12 +2304,19 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref common.Refe
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "IPAddressSpec says which address it is.",
+				Description: "IPAddressSpec says which address it is. It has a subnetRef or a poolRef.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"subnetRef": {
 						SchemaProps: spec.SchemaProps{
 							Description: "SubnetRef names the Subnet that the address is from. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
+					"poolRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PoolRef names the AddressPool that the address is from: a public address, which nothing uses yet. It cannot be changed.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
 						},
@@ -2116,7 +2343,6 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref common.Refe
 						},
 					},
 				},
-				Required: []string{"subnetRef"},
 			},
 		},
 		Dependencies: []string{
@@ -2154,7 +2380,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressStatus(ref common.Re
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Conditions has Ready: the address is yours. Its reason says why not, for example that somebody else has it, or that the subnet is full.",
+							Description: "Conditions has Ready: the address is yours. Its reason says why not, for example that somebody else has it, or that the subnet or the pool is full. NoRange is there while the pool has no range with it any more.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3639,7 +3865,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector spec.scope).",
+							Description: "Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePublic for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector spec.scope).",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",

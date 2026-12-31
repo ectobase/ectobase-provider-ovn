@@ -15,6 +15,7 @@ import (
 
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/discovery"
@@ -82,7 +83,9 @@ func TestUserThroughCentral(t *testing.T) {
 		if err := yaml.UnmarshalStrict(doc, o); err != nil {
 			t.Fatal(err)
 		}
-		o.(client.Object).SetNamespace("shop")
+		if kind.Kind != "AddressPool" { // it is in none
+			o.(client.Object).SetNamespace("shop")
+		}
 		if err := alice.Create(ctx, o.(client.Object)); err != nil {
 			t.Fatalf("%v\n%s", err, doc)
 		}
@@ -137,7 +140,7 @@ func TestUserThroughCentral(t *testing.T) {
 
 	// Whoever deletes what is in use is not refused: it stays until the controller lets it go, as in
 	// a namespace that is deleted.
-	all := []client.Object{object[v1alpha1.VPC]("shop"), object[v1alpha1.Subnet]("web"), address, nic}
+	all := []client.Object{object[v1alpha1.VPC]("shop"), object[v1alpha1.Subnet]("web"), address, nic, object[v1alpha1.IPAddress]("shop"), &v1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}}}
 	for _, o := range all {
 		if err := alice.Delete(ctx, o); err != nil {
 			t.Fatal(err)
@@ -181,6 +184,48 @@ func TestNamespaces(t *testing.T) {
 	refused(t, "a namespace that ends", alice.Create(ctx, vpc("ending")), "being deleted")
 }
 
+// A customer whose rights are for a namespace takes a public address there, and neither makes nor reads a pool.
+func TestPoolsAreTheOperators(t *testing.T) {
+	ctx := context.Background()
+	for _, ns := range []string{"customer", "neighbour"} {
+		namespace(t, ns)
+	}
+	if err := clientOf(t, env.admin).Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "customer", Name: "erin"},
+		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "dev"}, Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "erin"}}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := env.user(t, "erin")
+	erin := clientOf(t, cfg)
+	if err := erin.Create(ctx, &v1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "mine"}, Spec: v1alpha1.AddressPoolSpec{Ranges: []string{"203.0.113.0/24"}}}); !apierrors.IsForbidden(err) {
+		t.Errorf("a customer makes a pool: %v", err)
+	}
+	if err := erin.List(ctx, &v1alpha1.AddressPoolList{}); !apierrors.IsForbidden(err) {
+		t.Errorf("a customer reads the pools: %v", err)
+	}
+	address := func(ns string) *v1alpha1.IPAddress {
+		return &v1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "x"}, Spec: v1alpha1.IPAddressSpec{PoolRef: v1alpha1.LocalReference{Name: "none"}, Family: v1alpha1.IPv4}}
+	}
+	if err := erin.Create(ctx, address("neighbour")); !apierrors.IsForbidden(err) {
+		t.Errorf("a customer takes an address in the namespace of another: %v", err)
+	}
+	// It is not refused for the pool that is not there: that is for the controller to say. Server-side apply
+	// owns only what was given.
+	hc, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(map[string]any{"apiVersion": "ovn.ectobase.dev/v1alpha1", "kind": "IPAddress", "metadata": map[string]any{"name": "x"}, "spec": map[string]any{"poolRef": map[string]any{"name": "none"}, "family": "IPv4"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		code, body := caller{hc}.do("PATCH", cfg.Host+users+"/namespaces/customer/ipaddresses/x?fieldManager=erin", string(b), map[string]string{"Content-Type": "application/apply-patch+yaml"})
+		if code/100 != 2 || strings.Contains(body, "ubnetRef") || !strings.Contains(body, "f:poolRef") {
+			t.Fatalf("%d %s", code, body)
+		}
+	}
+}
+
 // Central knows the kinds and their fields, and server-side apply works.
 func TestDiscoveryAndApply(t *testing.T) {
 	ctx := context.Background()
@@ -197,7 +242,7 @@ func TestDiscoveryAndApply(t *testing.T) {
 	for _, r := range l.APIResources {
 		names = append(names, r.Name+":"+r.SingularName)
 	}
-	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:", "securitygroups:securitygroup", "loadbalancers:loadbalancer", "loadbalancers/status:", "natgateways:natgateway", "natgateways/status:"} {
+	for _, want := range []string{"vpcs:vpc", "subnets:subnet", "ipaddresses:ipaddress", "networkinterfaces:networkinterface", "networkinterfaces/status:", "securitygroups:securitygroup", "loadbalancers:loadbalancer", "loadbalancers/status:", "natgateways:natgateway", "natgateways/status:", "addresspools:addresspool", "addresspools/status:"} {
 		if !strings.Contains(strings.Join(names, " ")+" ", want+" ") {
 			t.Errorf("%s is missing in %v", want, names)
 		}

@@ -26,6 +26,7 @@ func kinds(*rest.Config, *http.Client) (meta.RESTMapper, error) {
 	// The mapper would guess "natgatewaies".
 	users := ovnv1alpha1.SchemeGroupVersion
 	m.AddSpecific(users.WithKind("NATGateway"), users.WithResource("natgateways"), users.WithResource("natgateway"), meta.RESTScopeNamespace)
+	m.Add(users.WithKind("AddressPool"), meta.RESTScopeRoot)
 	for _, kind := range []string{"VPCState", "Endpoint", "GroupState", "BalancerState", "TunnelHost", "HostState"} {
 		m.Add(dataplanev1alpha1.SchemeGroupVersion.WithKind(kind), meta.RESTScopeRoot)
 	}

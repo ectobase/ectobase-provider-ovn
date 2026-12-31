@@ -29,7 +29,12 @@ func TestTable(t *testing.T) {
 			"Name VPC IPv4 IPv6 Ready Reason Age", "web|shop|10.0.1.0/24||True||120m"},
 		{&IPAddress{ObjectMeta: meta, Spec: IPAddressSpec{SubnetRef: LocalReference{Name: "web"}}, Status: IPAddressStatus{
 			Address: "10.0.1.5", UsedBy: &AddressUser{Kind: "NetworkInterface", Name: "web-1"}, Conditions: ready}},
-			"Name Address Subnet Used by Ready Reason Age", "web|10.0.1.5|web|NetworkInterface/web-1|True||120m"},
+			"Name Address Subnet Pool Used by Ready Reason Age", "web|10.0.1.5|web||NetworkInterface/web-1|True||120m"},
+		{&IPAddress{ObjectMeta: meta, Spec: IPAddressSpec{PoolRef: LocalReference{Name: "internet"}}, Status: IPAddressStatus{Address: "198.51.100.7", Conditions: ready}},
+			"Name Address Subnet Pool Used by Ready Reason Age", "web|198.51.100.7||internet||True||120m"},
+		{&AddressPool{ObjectMeta: meta, Spec: AddressPoolSpec{Ranges: []string{"198.51.100.0/24", "2001:db8:a::/64"}},
+			Status: AddressPoolStatus{IPv4: &AddressPoolUsage{InUse: 7, Total: "256"}, IPv6: &AddressPoolUsage{Total: "18446744073709551616"}, Conditions: ready}},
+			"Name Ranges IPv4 IPv6 Ready Reason Age", "web|198.51.100.0/24,2001:db8:a::/64|7/256|0/18446744073709551616|True||120m"},
 		{&NetworkInterface{ObjectMeta: meta, Spec: NetworkInterfaceSpec{SubnetRef: LocalReference{Name: "web"}}, Status: NetworkInterfaceStatus{
 			Addresses: []string{"10.0.1.5", "fd00::5"}, UsedBy: &InterfaceUser{Kind: "Machine", Name: "web-1"}, Conditions: full}},
 			"Name Addresses Subnet Used by Ready Reason Age", "web|10.0.1.5,fd00::5|web|Machine/web-1|False|SubnetFull|120m"},

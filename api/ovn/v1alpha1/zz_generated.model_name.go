@@ -9,6 +9,31 @@
 package v1alpha1
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AddressPool) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.AddressPool"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AddressPoolList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.AddressPoolList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AddressPoolSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.AddressPoolSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AddressPoolStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.AddressPoolStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in AddressPoolUsage) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.AddressPoolUsage"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in AddressUser) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.AddressUser"
 }

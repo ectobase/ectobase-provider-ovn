@@ -254,3 +254,38 @@ func (o *NATGateway) SpecChanged(old runtime.Object) bool {
 	was, ok := old.(*NATGateway)
 	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
+
+var (
+	_ resource.Object      = &AddressPool{}
+	_ rest.Validater       = &AddressPool{}
+	_ rest.ValidateUpdater = &AddressPool{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *AddressPool) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *AddressPool) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *AddressPool) New() runtime.Object { return &AddressPool{} }
+
+// NewList returns an empty list.
+func (o *AddressPool) NewList() runtime.Object { return &AddressPoolList{} }
+
+// GetSingularName is the name of one.
+func (o *AddressPool) GetSingularName() string { return "addresspool" }
+
+// GetGroupResource is its resource.
+func (o *AddressPool) GetGroupResource() schema.GroupResource {
+	return groupResource("addresspools")
+}
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *AddressPool) CopyStatusTo(obj runtime.Object) { obj.(*AddressPool).Status = o.Status }
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *AddressPool) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*AddressPool)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

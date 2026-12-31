@@ -29,6 +29,9 @@ var (
 // ScopeNumbers is the scope of the numbers of routers and switches.
 const ScopeNumbers = "numbers"
 
+// ScopePublic is the scope of all public addresses, whichever AddressPool has them: so none has two owners.
+const ScopePublic = "public"
+
 const portScope, addressScope = "ports-", "addresses-"
 
 // PortScope is the scope of the numbers of a subnet's interfaces.
@@ -78,7 +81,7 @@ func (o *Claim) Validate(context.Context) field.ErrorList {
 		number(dataplane.ValidateNumber)
 	case strings.HasPrefix(s, portScope):
 		number(dataplane.ValidatePort)
-	case strings.HasPrefix(s, addressScope):
+	case s == ScopePublic, strings.HasPrefix(s, addressScope):
 		if _, _, err := ovn.ParseAddress(o.Spec.Value); err != nil {
 			errs = append(errs, field.Invalid(p, o.Spec.Value, err.Error()))
 		}

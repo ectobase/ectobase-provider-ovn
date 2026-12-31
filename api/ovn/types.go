@@ -18,7 +18,7 @@ const (
 	KindSubnet           = "Subnet"
 )
 
-// Finalizer is on each VPC, Subnet, NetworkInterface and IPAddress from the start. One that is
+// Finalizer is on each VPC, Subnet, NetworkInterface, IPAddress and AddressPool from the start. One that is
 // deleted stays until nobody uses it, and its condition Ready says who does. So none is ever
 // missing below a running VM, but after a restore from a backup that does not have it.
 const Finalizer = "ovn.ectobase.dev/in-use"
@@ -114,10 +114,13 @@ const (
 	IPv6 IPFamily = "IPv6"
 )
 
-// IPAddressSpec says which address it is.
+// IPAddressSpec says which address it is. It has a subnetRef or a poolRef.
 type IPAddressSpec struct {
 	// SubnetRef names the Subnet that the address is from. It cannot be changed.
 	SubnetRef LocalReference
+	// PoolRef names the AddressPool that the address is from: a public address, which nothing uses
+	// yet. It cannot be changed.
+	PoolRef LocalReference
 	// Family is IPv4 or IPv6. It can be left out if address is given. It cannot be changed.
 	Family IPFamily
 	// Address is the address that you want. Without it you get a free one, which
@@ -146,15 +149,17 @@ type IPAddressStatus struct {
 	// UsedBy is who has the address now. Empty: nobody.
 	UsedBy *AddressUser
 	// Conditions has Ready: the address is yours. Its reason says why not, for example that
-	// somebody else has it, or that the subnet is full.
+	// somebody else has it, or that the subnet or the pool is full. NoRange is there while the pool
+	// has no range with it any more.
 	Conditions []metav1.Condition
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// IPAddress is one address of a Subnet that is in use or reserved. Everything that has an
-// address has one. Make one yourself to choose an address, or to keep it when its user goes:
-// a NetworkInterface or a LoadBalancer then names it. One that is deleted goes once nobody uses it.
+// IPAddress is one address of a Subnet or an AddressPool that is in use or reserved. Everything that
+// has an address has one. Make one yourself to choose an address, or to keep it when its user goes:
+// a NetworkInterface or a LoadBalancer then names it, if it is of a Subnet. One that is deleted goes
+// once nobody uses it.
 type IPAddress struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -454,4 +459,60 @@ type NATGatewayList struct {
 	metav1.ListMeta
 
 	Items []NATGateway
+}
+
+// AddressPoolSpec says which addresses there are, and who may take them. All of it can be changed.
+// What was given out stays with its owner.
+type AddressPoolSpec struct {
+	// Ranges are ranges of IPv4 and IPv6 addresses, such as 198.51.100.0/24. They do not overlap.
+	// Every address in them is given out, also the first and the last: to leave some out, name smaller
+	// ranges.
+	Ranges []string
+	// Namespaces selects those that may take addresses, by the labels that they have in central.
+	// Without it none may, and with an empty selector all.
+	Namespaces *metav1.LabelSelector
+}
+
+// AddressPoolUsage says how full a pool is in one family.
+type AddressPoolUsage struct {
+	// InUse is how many addresses of its ranges nobody can get now: they were given out, also by
+	// another pool with the same range, or given back a moment ago.
+	InUse int64
+	// Total is how many addresses its ranges have. It is a string, as a /64 has more than a number
+	// in JSON holds.
+	Total string
+}
+
+// AddressPoolStatus is what the provider says of an AddressPool.
+type AddressPoolStatus struct {
+	// IPv4 says how full it is, if it has a range of IPv4.
+	IPv4 *AddressPoolUsage
+	// IPv6 says the same of IPv6.
+	IPv6 *AddressPoolUsage
+	// Conditions has Ready: addresses are given out. It also has Overlaps while an older pool has some
+	// of the same addresses.
+	Conditions []metav1.Condition
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddressPool has public addresses, of which users take single ones as an IPAddress. It belongs to
+// the operator, and is in no namespace. One that is deleted gives out nothing more, and goes once every
+// address was given back.
+type AddressPool struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec   AddressPoolSpec
+	Status AddressPoolStatus
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddressPoolList is a list of AddressPools.
+type AddressPoolList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []AddressPool
 }

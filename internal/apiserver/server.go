@@ -97,6 +97,7 @@ func Main() int {
 		With(apiserver.Resource(&ovn.SecurityGroup{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&ovn.LoadBalancer{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&ovn.NATGateway{}, ovnv1alpha1.SchemeGroupVersion)).
+		With(apiserver.Resource(&ovn.AddressPool{}, ovnv1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.VPCState{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.Endpoint{}, dataplanev1alpha1.SchemeGroupVersion)).
 		With(apiserver.Resource(&dataplane.GroupState{}, dataplanev1alpha1.SchemeGroupVersion)).

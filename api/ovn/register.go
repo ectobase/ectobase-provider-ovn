@@ -30,6 +30,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&SecurityGroup{}, &SecurityGroupList{},
 		&LoadBalancer{}, &LoadBalancerList{},
 		&NATGateway{}, &NATGatewayList{},
+		&AddressPool{}, &AddressPoolList{},
 	)
 	return nil
 }

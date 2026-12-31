@@ -66,6 +66,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		"a user makes a group":               {alice, do("create", users, "securitygroups", "", ""), true},
 		"a user makes a way out":             {alice, do("create", users, "natgateways", "", ""), true},
 		"a user writes it":                   {alice, do("delete", plane, "endpoints", "x", ""), false},
+		"a user says how full a pool is":     {alice, status(do("update", users, "addresspools", "x", "")), false},
 		"a user writes the record":           {alice, do("create", records, "clientcas", "", ""), false},
 		"a user takes the Lease":             {alice, do("update", "coordination.k8s.io", "leases", "x", ""), false},
 		"a user asks for the kinds":          {alice, path("/openapi/v3"), true},
@@ -116,6 +117,7 @@ func TestWhoMayDoWhat(t *testing.T) {
 		"one endpoint, whose VPC it may not see": {h1, do("get", plane, "endpoints", "v1", ""), false},
 		"an endpoint away":                       {h1, do("deletecollection", plane, "endpoints", "", "spec.vpc=v1"), false},
 		"a user's VPC":                           {h1, do("get", users, "vpcs", "x", ""), false},
+		"the pools of addresses":                 {h1, do("list", users, "addresspools", "", ""), false},
 		"a host without VMs":                     {host("a.h2"), do("watch", plane, "endpoints", "", "spec.vpc=v1"), false},
 		"its VPCs cannot be read":                {broken, do("watch", plane, "endpoints", "", "spec.vpc=v1"), false},
 	} {
