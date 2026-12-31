@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -115,6 +116,11 @@ func (c counted) Replace(all []any, version string) error {
 
 func (f *follower) feed(ctx context.Context, what string, one client.Object, list client.ObjectList, only fields.Selector, also func()) *feed {
 	ctx, stop := context.WithCancel(ctx)
+	// A restored store is at an older version. A watch that goes on from where it was would say nothing until
+	// the store is there again, maybe days later. So the History, which says that it is another life, is read
+	// each time.
+	_, anew := one.(*recordv1alpha1.History)
+	var listed atomic.Bool
 	options := func(o metav1.ListOptions) *client.ListOptions {
 		if o.ResourceVersion == "0" { // "any version will do"
 			o.ResourceVersion, o.ResourceVersionMatch = "", ""
@@ -124,9 +130,13 @@ func (f *follower) feed(ctx context.Context, what string, one client.Object, lis
 	from := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
 			l := list.DeepCopyObject().(client.ObjectList)
+			listed.Store(true)
 			return l, f.api.List(ctx, l, options(o))
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
+			if first := o.SendInitialEvents != nil || listed.Swap(false); anew && !first {
+				return nil, apierrors.NewResourceExpired("it is read again")
+			}
 			return f.api.Watch(ctx, list.DeepCopyObject().(client.ObjectList), options(o))
 		},
 	}
