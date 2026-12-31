@@ -14,10 +14,12 @@ import (
 	"sync"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/api/record"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/storetest"
 )
@@ -39,13 +41,28 @@ func (o *old) List(ctx context.Context, l client.ObjectList, opts ...client.List
 		o.see(ctx)
 	}
 	by := (&client.ListOptions{}).ApplyOptions(opts).FieldSelector.Requirements()[0]
-	of := map[string]client.IndexerFunc{byScope: scopeOf, byFreed: freedOf}[by.Field]
+	of := map[string]client.IndexerFunc{ByScope: scopeOf, byFreed: freedOf}[by.Field]
 	for i := range o.items {
 		if of(&o.items[i])[0] == by.Value {
 			l.(*recordv1alpha1.ClaimList).Items = append(l.(*recordv1alpha1.ClaimList).Items, *o.items[i].DeepCopy())
 		}
 	}
 	return nil
+}
+
+func (o *old) Get(ctx context.Context, k client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.live {
+		o.see(ctx)
+	}
+	for i := range o.items {
+		if o.items[i].Name == k.Name {
+			o.items[i].DeepCopyInto(obj.(*recordv1alpha1.Claim))
+			return nil
+		}
+	}
+	return apierrors.NewNotFound(recordv1alpha1.SchemeGroupVersion.WithResource("claims").GroupResource(), k.Name)
 }
 
 func (o *old) see(ctx context.Context) {
@@ -204,6 +221,149 @@ func TestAddresses(t *testing.T) {
 		t.Error("the range of IPv6", a.first)
 	}
 }
+
+// All addresses of all ranges, one range after the other.
+func TestPool(t *testing.T) {
+	of := func(ranges ...string) (ps []netip.Prefix) {
+		for _, r := range ranges {
+			ps = append(ps, netip.MustParsePrefix(r))
+		}
+		return ps
+	}
+	p := Pool(of("198.51.100.0/30", "203.0.113.7/32", "255.255.255.254/31"))
+	all := []string{p.first}
+	for v := p.next(p.first); v != ""; v = p.next(v) {
+		all = append(all, v)
+	}
+	if got, want := strings.Join(all, " "), "198.51.100.0 198.51.100.1 198.51.100.2 198.51.100.3 203.0.113.7 255.255.255.254 255.255.255.255"; got != want {
+		t.Errorf("it has %s", got)
+	}
+	for v, want := range map[string]bool{"198.51.100.0": true, "203.0.113.7": true, "198.51.100.4": false, "2001:db8::1": false, "": false} {
+		if p.has(v) != want {
+			t.Errorf("%q is in it: %v", v, !want)
+		}
+	}
+	if p := Pool(of("2001:db8:a::/64")); p.first != "2001:db8:a::" || p.next("2001:db8:a::ff") != "2001:db8:a::100" || p.next("2001:db8:a:0:ffff:ffff:ffff:ffff") != "" {
+		t.Error("a range of IPv6")
+	}
+}
+
+// Two pools have some of the same addresses, in one scope: none of them has two owners, and each pool goes round by
+// itself.
+func TestPoolsOverlap(t *testing.T) {
+	w := newWorld(t)
+	c, _ := w.lead(true)
+	one, two := Pool([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/30")}), Pool([]netip.Prefix{netip.MustParsePrefix("198.51.100.2/31"), netip.MustParsePrefix("203.0.113.0/31")})
+	take := func(owner string, r Range, wanted, want string, is error) {
+		t.Helper()
+		w.owners[owner] = true
+		if got, err := c.Take(t.Context(), record.ScopePublic, owner, object, wanted, r); got != want || !errors.Is(err, is) {
+			t.Errorf("%s: %q, %v", owner, got, err)
+		}
+	}
+	take("a", one, "", "198.51.100.0", nil)
+	take("b", two, "", "198.51.100.2", nil)
+	take("c", one, "", "198.51.100.1", nil)
+	take("d", one, "198.51.100.2", "", ErrTaken)
+	take("e", one, "", "198.51.100.3", nil)
+	take("f", one, "", "", ErrFull)
+	take("g", two, "", "203.0.113.0", nil)
+	delete(w.owners, "a")
+	must(t, c.Look(t.Context(), record.ClaimName(record.ScopePublic, "198.51.100.0")))
+	if n, err := c.Collect(t.Context()); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	c, _ = w.lead(true) // the last one of all is of the other pool
+	take("h", two, "", "203.0.113.1", nil)
+	take("f", one, "", "198.51.100.0", nil)
+}
+
+// Each range of a scope goes round by itself: what others gave out meanwhile does not bring back an address that was
+// just freed, also with the next leader.
+func TestRangesGoRound(t *testing.T) {
+	w := newWorld(t)
+	c, _ := w.lead(true)
+	one, two := Pool([]netip.Prefix{netip.MustParsePrefix("198.51.100.0/29")}), Pool([]netip.Prefix{netip.MustParsePrefix("2001:db8:a::/64")})
+	take := func(owner string, r Range, want string) {
+		t.Helper()
+		w.owners[owner] = true
+		if got, err := c.Take(t.Context(), record.ScopePublic, owner, object, "", r); got != want || err != nil {
+			t.Errorf("%s: %q, %v", owner, got, err)
+		}
+	}
+	take("a", one, "198.51.100.0")
+	take("b", one, "198.51.100.1")
+	take("c", two, "2001:db8:a::")
+	delete(w.owners, "a")
+	must(t, c.Look(t.Context(), record.ClaimName(record.ScopePublic, "198.51.100.0")))
+	if n, err := c.Collect(t.Context()); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	take("d", one, "198.51.100.2")
+	take("e", two, "2001:db8:a::1")
+	c, _ = w.lead(true)
+	take("f", one, "198.51.100.3")
+}
+
+// A pool with as many claims as a /16 has addresses. To keep an address does not read them all, and to find a free one
+// passes only those that are taken.
+func BenchmarkPool(b *testing.B) {
+	const many = 65536
+	cache := &fixed{all: map[string]*recordv1alpha1.Claim{}}
+	c := New(Config{Client: cache})
+	r := Pool([]netip.Prefix{netip.MustParsePrefix("2001:db8:a::/64")})
+	for i, v := 0, r.first; i < many; i, v = i+1, r.next(v) {
+		o := claim(record.ScopePublic, fmt.Sprint("o", i), object, v)
+		o.ResourceVersion = fmt.Sprint(i + 1)
+		cache.all[o.Name] = o
+	}
+	take := func(b *testing.B, owner, wanted string, r Range, is error) {
+		if _, err := c.Take(b.Context(), record.ScopePublic, owner, object, wanted, r); !errors.Is(err, is) {
+			b.Fatal(err)
+		}
+	}
+	b.Run("keep", func(b *testing.B) {
+		for b.Loop() {
+			take(b, "o7", "2001:db8:a::7", r, nil)
+		}
+	})
+	b.Run("new", func(b *testing.B) {
+		for i := 0; b.Loop(); i++ {
+			take(b, fmt.Sprint("new", i), "", r, nil)
+		}
+	})
+	b.Run("full", func(b *testing.B) {
+		full := Pool([]netip.Prefix{netip.MustParsePrefix("2001:db8:a::/112")})
+		for b.Loop() {
+			take(b, "late", "", full, ErrFull)
+		}
+	})
+}
+
+// fixed is a cache of claims.
+type fixed struct {
+	client.Client
+	all map[string]*recordv1alpha1.Claim
+}
+
+func (f *fixed) Get(_ context.Context, k client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+	if c := f.all[k.Name]; c != nil {
+		c.DeepCopyInto(o.(*recordv1alpha1.Claim))
+		return nil
+	}
+	return apierrors.NewNotFound(recordv1alpha1.SchemeGroupVersion.WithResource("claims").GroupResource(), k.Name)
+}
+
+func (f *fixed) List(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
+	items := make([]recordv1alpha1.Claim, 0, len(f.all))
+	for _, c := range f.all {
+		items = append(items, *c)
+	}
+	l.(*recordv1alpha1.ClaimList).Items = items
+	return nil
+}
+
+func (f *fixed) Create(context.Context, client.Object, ...client.CreateOption) error { return nil }
 
 // Two leaders at once, with old caches: no value has two owners, and each owner one value at most
 // for each leader.
