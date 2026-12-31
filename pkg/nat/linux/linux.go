@@ -10,13 +10,11 @@
 package linux
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,6 +24,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/ectobase/ectobase-provider-ovn/internal/nft"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
@@ -44,27 +43,16 @@ type Translator struct {
 
 var _ nat.Translator = (*Translator)(nil)
 
-// nft runs nft with a script.
-func nft(ctx context.Context, script string, args ...string) (string, error) {
-	var out, wrong bytes.Buffer
-	c := exec.CommandContext(ctx, "nft", args...)
-	c.Stdin, c.Stdout, c.Stderr = strings.NewReader(script), &out, &wrong
-	if err := c.Run(); err != nil {
-		return "", fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(wrong.String()))
-	}
-	return out.String(), nil
-}
-
 // busy is a set in what nft lists. The rules change what is in it.
 var busy = regexp.MustCompile(`(?s)\tset busy[46] \{.*?\n\t\}\n`)
 
 // list is what nft says of our table, or "".
 func list(ctx context.Context) (string, error) {
-	tables, err := nft(ctx, "", "list", "tables", "inet")
+	tables, err := nft.Run(ctx, "", "list", "tables", "inet")
 	if err != nil || !strings.Contains(tables+"\n", " "+tableName+"\n") {
 		return "", err
 	}
-	listed, err := nft(ctx, "", "--stateless", "list", "table", "inet", tableName)
+	listed, err := nft.Run(ctx, "", "--stateless", "list", "table", "inet", tableName)
 	return busy.ReplaceAllString(listed, ""), err
 }
 
@@ -217,7 +205,7 @@ func gone(had, has []nat.Mapping) (all []nat.From) {
 // write brings our table to want. To read it takes longer than to write it, so it does that only if somebody changed some rule on the
 // host, maybe one of ours. known: it was as we wrote it.
 func (t *Translator) write(ctx context.Context, want *table) (known bool, err error) {
-	before, err := generation()
+	before, err := nft.Generation()
 	if err != nil {
 		return false, err
 	}
@@ -241,17 +229,17 @@ func (t *Translator) write(ctx context.Context, want *table) (known bool, err er
 		if err != nil {
 			return false, err
 		}
-		if after, err := generation(); err != nil || after != t.generation {
+		if after, err := nft.Generation(); err != nil || after != t.generation {
 			return known, err // the next pass finds out what happened
 		}
 		t.listed = listed
 		return known, nil
 	}
 	t.written, t.listed = nil, ""
-	if _, err := nft(ctx, script, "-f", "-"); err != nil {
+	if _, err := nft.Run(ctx, script, "-f", "-"); err != nil {
 		return false, err
 	}
-	after, err := generation()
+	after, err := nft.Generation()
 	if err != nil {
 		return false, err
 	}
@@ -291,13 +279,13 @@ func (t *Translator) Remove(ctx context.Context) error {
 	}
 	if listed != "" {
 		// First one without VPCs, until their connections are gone: it drops the answers.
-		if _, err := nft(ctx, t.table(nat.State{}).whole(), "-f", "-"); err != nil {
+		if _, err := nft.Run(ctx, t.table(nat.State{}).whole(), "-f", "-"); err != nil {
 			return err
 		}
 		if err := endOthers(ctx, nil, nil); err != nil {
 			return err
 		}
-		if _, err := nft(ctx, "delete table inet "+tableName+"\n", "-f", "-"); err != nil {
+		if _, err := nft.Run(ctx, "delete table inet "+tableName+"\n", "-f", "-"); err != nil {
 			return err
 		}
 	}
