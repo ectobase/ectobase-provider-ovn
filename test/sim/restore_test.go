@@ -41,8 +41,15 @@ func TestRestore(t *testing.T) {
 	f.connected(append(knows, "leaves")...)
 	late.start("isolated")
 	late.connected("isolated")
+	// Public addresses, of a pool that only this namespace may use.
+	pool := &ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{
+		Ranges: []string{"198.51.100.0/24"}, Namespaces: &metav1.LabelSelector{MatchLabels: map[string]string{"public": "yes"}}}}
+	w.ok(w.central.Create(t.Context(), pool))
+	w.ok(w.central.Patch(t.Context(), f.ns, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"public":"yes"}}}`))))
+	kept := w.reserve(f.ns, "kept", "")
 	backup := w.backup()
 	late.open() // the backup does not have it
+	reserved := w.reserve(f.ns, "reserved", "")
 	late.getsOut("isolated")
 
 	// What the backup does not know. First, of the VMs that it has.
@@ -130,6 +137,14 @@ func TestRestore(t *testing.T) {
 		}
 	}
 
+	// A public address of the backup is still theirs. The other one is lost, and nobody took it meanwhile.
+	if now := w.reserve(f.ns, "kept", ""); now != kept {
+		t.Errorf("the public address was %s, and is %s", kept, now)
+	}
+	if now := w.reserve(f.ns, "reserved", reserved); now != reserved {
+		t.Errorf("they asked for %s again, and have %s", reserved, now)
+	}
+
 	// The user makes again what is lost. The address is taken, so it gets another one.
 	w.interfaceWith(f.ns, "own", "")
 	f.moveOffline("new", "short")
@@ -138,6 +153,22 @@ func TestRestore(t *testing.T) {
 	late.gone(late.machines["isolated"])
 	late.gone(late.ns)
 	f.end()
+	f.gone(pool)
+}
+
+// reserve makes an IPAddress of the pool with a wish, or with none, if it is not there. It returns the address.
+func (w *world) reserve(ns *corev1.Namespace, name, wish string) string {
+	w.t.Helper()
+	a := &ovnv1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name},
+		Spec: ovnv1alpha1.IPAddressSpec{PoolRef: ovnv1alpha1.LocalReference{Name: "internet"}, Family: ovnv1alpha1.IPv4, Address: wish}}
+	w.ok(client.IgnoreAlreadyExists(w.central.Create(w.t.Context(), a)))
+	w.until("the public address "+name+" is ready", func(ctx context.Context) error {
+		if err := w.central.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil || !meta.IsStatusConditionTrue(a.Status.Conditions, ovnv1alpha1.ConditionReady) {
+			return fmt.Errorf("it says %+v: %w", a.Status, err)
+		}
+		return nil
+	})
+	return a.Status.Address
 }
 
 func ofInterface(nic string) computev1alpha1.NetworkAttachmentSource {

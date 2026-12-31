@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +48,8 @@ const (
 const (
 	byVPC     = "spec.vpcRef.name"
 	bySubnet  = "spec.subnetRef.name"
+	byPool    = "spec.poolRef.name"
+	waiting   = "waiting" // the IPAddresses that have no address of their pool yet
 	byID      = "id"      // the UID and status.id
 	byUser    = "user"    // the UID of who uses it
 	bySubnets = "subnets" // the subnets of a VPCState
@@ -67,15 +70,16 @@ const (
 type network struct {
 	// c writes, and reads from the cache of our own API. live reads what is stored there now, and
 	// central what central has now.
-	c        client.Client
-	live     client.Reader
-	central  client.Reader
-	grants   *grants
-	claims   *claims.Claims
-	machines *machines
-	plugin   string
-	mtu      int32
-	log      *slog.Logger
+	c          client.Client
+	live       client.Reader
+	central    client.Reader
+	grants     *grants
+	claims     *claims.Claims
+	machines   *machines
+	namespaces *namespaces
+	plugin     string
+	mtu        int32
+	log        *slog.Logger
 }
 
 // index adds the indexes that c needs.
@@ -92,6 +96,11 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 		{&ovnv1alpha1.Subnet{}, byID, func(o client.Object) []string { return id(o, o.(*ovnv1alpha1.Subnet).Status.ID) }},
 		{&ovnv1alpha1.Subnet{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.Subnet).Spec.VPCRef.Name} }},
 		{&ovnv1alpha1.IPAddress{}, bySubnet, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.IPAddress).Spec.SubnetRef.Name} }},
+		{&ovnv1alpha1.IPAddress{}, byPool, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.IPAddress).Spec.PoolRef.Name} }},
+		{&ovnv1alpha1.IPAddress{}, waiting, func(o client.Object) []string {
+			a := o.(*ovnv1alpha1.IPAddress)
+			return []string{strconv.FormatBool(a.Spec.PoolRef.Name != "" && a.Status.Address == "")}
+		}},
 		{&ovnv1alpha1.IPAddress{}, byUser, func(o client.Object) []string {
 			if u := o.(*ovnv1alpha1.IPAddress).Status.UsedBy; u != nil {
 				return []string{string(u.UID)}

@@ -251,7 +251,11 @@ func slim(o any) (any, error) {
 	case *runtimev1alpha1.NetworkAttachment:
 		o.ManagedFields, o.Annotations, o.OwnerReferences, o.Status.Conditions = nil, nil, nil, nil
 	case *metav1.PartialObjectMetadata:
-		o.ObjectMeta = metav1.ObjectMeta{Namespace: o.Namespace, Name: o.Name, UID: o.UID, ResourceVersion: o.ResourceVersion}
+		slim := metav1.ObjectMeta{Namespace: o.Namespace, Name: o.Name, UID: o.UID, ResourceVersion: o.ResourceVersion}
+		if o.Kind == namespaceKind().Kind {
+			slim.Labels = o.Labels
+		}
+		o.ObjectMeta = slim
 	case *computev1alpha1.ComputeCell:
 		o.ManagedFields = nil
 	}

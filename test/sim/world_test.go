@@ -303,6 +303,7 @@ func (w *world) rights() {
 		// what ours needs beside it
 		&rbacv1.ClusterRole{ObjectMeta: named, Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{computev1alpha1.GroupName}, Resources: []string{"machines"}, Verbs: []string{"get", "list", "watch"}},
+			{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"list", "watch"}},
 		}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: named, RoleRef: cluster(account), Subjects: subject},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceSystem, Name: account},

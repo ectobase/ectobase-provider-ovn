@@ -2,8 +2,8 @@
 # Copyright ectobase contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# make test-install: installs core and this provider, and checks that a VPC gets Ready, and that the host is
-# ready by the word of its agent, also after each of its pods was replaced.
+# make test-install: installs core and this provider, and checks that a VPC gets Ready, that a public address
+# can be reserved, and that the host is ready by the word of its agent, also after each of its pods was replaced.
 
 # shellcheck source=nix/chart/install.sh
 source "$(dirname "$0")/install.sh"
@@ -23,6 +23,27 @@ X
 kubectl -n tenant wait vpc/vpc subnet/subnet --for=condition=Ready --timeout=60s
 controller_lives
 say "the central part of the provider runs"
+
+# Public addresses. The namespace may have one once it has the label.
+kubectl apply -f - <<X
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: AddressPool
+metadata: {name: internet}
+spec: {ranges: [198.51.100.0/24, "2001:db8:a::/64"], namespaces: {matchLabels: {public: "yes"}}}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata: {name: shop, namespace: tenant}
+spec: {poolRef: {name: internet}, family: IPv4}
+X
+public() { kubectl -n tenant wait ipaddresses.ovn.ectobase.dev/shop --for="$1" --timeout=60s; }
+public 'jsonpath={.status.conditions[?(@.type=="Ready")].reason}=NotFound'
+kubectl label namespace tenant public=yes
+public condition=Ready
+address=$(kubectl -n tenant get ipaddresses.ovn.ectobase.dev/shop -o jsonpath='{.status.address}')
+kubectl wait addresspools.ovn.ectobase.dev/internet --for=jsonpath='{.status.ipv4.inUse}'=1 --timeout=60s
+kubectl get addresspools.ovn.ectobase.dev
+say "the public address $address is reserved"
 
 install_cell host-1="$(hostname)" -- --set-string computelet.flags.cpu=4 --set computelet.flags.memory=4Gi
 until_ok 120 "the host does not get ready" ready host-1 0
@@ -88,11 +109,19 @@ until_ok 120 "nothing is served after a restore" served
 until_ok 60 "the host does not get ready after a restore" ready host-1 "$(now)"
 kubectl -n tenant wait vpc/vpc subnet/subnet natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=60s
 told Shared || fail "after a restore the VPC has no way out"
+public condition=Ready
+public "jsonpath={.status.address}=$address"
 controller_lives
 say "it serves again after a restore"
 
 on_ovn() { kubectl -n "$ns" exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
 on_ovn ovn-nbctl show | grep -q ectobase-marker
+
+# A pool goes with its last address.
+kubectl delete addresspools.ovn.ectobase.dev/internet --wait=false
+kubectl wait addresspools.ovn.ectobase.dev/internet --for='jsonpath={.status.conditions[?(@.type=="Ready")].reason}=Deleting' --timeout=60s
+kubectl -n tenant delete ipaddresses.ovn.ectobase.dev/shop --timeout=60s
+kubectl wait addresspools.ovn.ectobase.dev/internet --for=delete --timeout=60s
 
 kubectl get pods -A -l app.kubernetes.io/name=ectobase-provider-ovn -o wide
 say "all is well"

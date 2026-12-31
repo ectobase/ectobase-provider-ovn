@@ -261,6 +261,8 @@ func (n *network) addressesOf(ctx context.Context, i addressee, s *ovnv1alpha1.S
 			return nil, err
 		case !there:
 			return nil, because(reasonMissing, "there is no IPAddress %s", name)
+		case a.Spec.PoolRef.Name != "":
+			return nil, because(reasonWrong, "the IPAddress %s is of an AddressPool, and only addresses of the Subnet %s can be here", name, s.Name)
 		case a.Spec.SubnetRef.Name != s.Name:
 			return nil, because(reasonWrong, "the IPAddress %s is of the Subnet %s", name, a.Spec.SubnetRef.Name)
 		case of[a.Spec.Family] != nil:

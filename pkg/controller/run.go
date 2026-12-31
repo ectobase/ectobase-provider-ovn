@@ -167,7 +167,7 @@ func Run(ctx context.Context, o Options) error {
 	l := &leader{Options: o, scheme: scheme, m: m, cells: providercell.New(o.Cells), there: &centralCells{}}
 	c, live := m.GetClient(), m.GetAPIReader()
 	l.hosts = &hosts{c: c, central: fromCentral, grants: newGrants(), cells: l.cells, log: o.Log}
-	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, plugin: o.Plugin, mtu: o.MTU, log: o.Log}
+	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, mtu: o.MTU, log: o.Log}
 	l.backend, err = fabric.New(fabric.Config{Client: c, Live: live, Groups: l.network.groupsOf, CloseTimeout: o.CloseTimeout, ContactTimeout: o.ContactTimeout, Wait: 2 * time.Second, Log: o.Log.With("component", "backend"),
 		CellName: func(uid string) (string, bool) { name := l.hosts.cellName(types.UID(uid)); return name, name != "" },
 		Machines: func(ctx context.Context) (map[string]bool, error) { return machineUIDs(ctx, fromCentral) },
@@ -214,6 +214,7 @@ func (l *leader) Start(ctx context.Context) error {
 			func() watched { return grantsOf(g, central, "", plugin) },
 			func() watched { return machinesOf(l.network.machines) },
 			func() watched { return cellsOf(l.there) },
+			func() watched { return namespacesOf(l.network.namespaces) }, // last: only the pools need it
 		}, func(context.Context) (*rest.Config, error) { return l.Central, nil })
 	})
 	all.Go(func() { followCells(ctx, l.Log, l.cells, l.there, l.scheme, g, plugin) })
