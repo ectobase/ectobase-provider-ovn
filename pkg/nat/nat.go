@@ -1,17 +1,19 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package nat gives the VMs of a host a way out: each interface gets a block of ports of one of the host's own
-// addresses. Here is who has which block, and when another one may get it. What translates the packets is a
-// Translator, which gets plain facts. So it can be replaced, for example by one that a network card carries out.
+// Package nat gives the VMs of a host a way out: each interface gets blocks of ports of the host's own addresses, a small
+// one at first, and more as it needs them. Here is who has which block, and when another one may get it. What translates the
+// packets is a Translator, which gets plain facts. So it can be replaced, for example by one that a network card carries out.
 package nat
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math/bits"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,13 +40,44 @@ func (b Block) contains(o Block) bool {
 	return b.Address == o.Address && b.First <= o.First && o.Last <= b.Last
 }
 
-// Mapping says that an address in a VPC leaves with a block.
+// From is an address in a VPC. VPC is the number of that on this host (Record.Numbers).
+type From struct {
+	VPC   int
+	Inner netip.Addr
+}
+
+// Mapping says that an address in a VPC leaves with a block. It may have several.
 type Mapping struct {
-	// VPC is the number of the VPC on this host (Record.Numbers).
 	VPC   int
 	Inner netip.Addr
 	Block
+	// Rests: only for the connections that it has. Each From has a block that does not rest.
+	Rests bool
+	// Share is how many of the new connections it gets, next to the Shares of the others of this From. 0: its Size.
+	Share int
 }
+
+// Share is that of a block that has so many ports in use for one destination: about as many as are free. One that is older has more in
+// use than a new one, and by its size alone it would be full long before that. In eighths of its size, so that it does not
+// change with each connection.
+func (b Block) Share(used int) int {
+	eighth := b.Size() / 8
+	return max(1, (b.Size()-used+eighth-1)/eighth*eighth)
+}
+
+// From is whose block it is.
+func (m Mapping) From() From { return From{m.VPC, m.Inner} }
+
+// Use is what is open.
+type Use struct {
+	// Most is how many ports each needs for the one destination that it needs most for.
+	Most map[From]int
+	// Open is how many connections each block has, and Full how many of its ports the one destination needs that needs most.
+	Open, Full map[Block]int
+}
+
+// Look is how often somebody has to count all connections (Translator.Use). In between, Translator.Busy says who may need more.
+const Look = 10 * time.Second
 
 // State is all that a Translator has to know.
 type State struct {
@@ -79,8 +112,11 @@ type Translator interface {
 	// the others go on. Whatever is not translated does not leave.
 	// If the port of a VPC is not there (ErrNoPort), all else is done.
 	Apply(ctx context.Context, want State) error
-	// Full are those of the Mappings that have no port free for a destination of theirs, or hardly one.
-	Full(ctx context.Context) ([]Mapping, error)
+	// Busy are those that opened many connections just now, for the size of their blocks. Whoever is not among them has not
+	// used half of its ports since the last Look. It is cheap, and Use is not.
+	Busy(ctx context.Context) ([]From, error)
+	// Use counts the connections, of these or, with nil, of all.
+	Use(ctx context.Context, of []From) (Use, error)
 	// Remove takes away all that Apply made, and ends all connections. The ports of the VPCs may still be there: also then nothing
 	// of a VPC leaves as it is.
 	Remove(ctx context.Context) error
@@ -109,19 +145,23 @@ type Config struct {
 	Interface string
 	// Ranges say which addresses of that interface are used. Empty: the first one of each family.
 	Ranges []netip.Prefix
-	// First to Last are the ports that are given out, and PortsPerVM how many each interface gets: a power of two.
+	// First to Last are the ports that are given out.
 	First, Last uint16
-	PortsPerVM  int
-	// VMsPerHost is how many interfaces have to get a block. With fewer blocks, none is given out.
+	// StartPorts is how many each interface gets at first, and MaxPorts how many it can have at most: powers of two. Who has
+	// more, from before a change of these, keeps it.
+	StartPorts, MaxPorts int
+	// VMsPerHost is how many interfaces have to get a block at first. With fewer of those, none is given out.
 	VMsPerHost int
 	// AllowPrivate are private ranges that VMs may reach.
 	AllowPrivate []netip.Prefix
 	// Wait is how long a block is kept from all other interfaces after its VM is gone: a late answer may still come.
 	Wait time.Duration
+	// Idle is for how long an interface has not needed a block before it goes back.
+	Idle time.Duration
 }
 
 // DefaultConfig is that of the chart, without an interface.
-var DefaultConfig = Config{First: 32768, Last: 65535, PortsPerVM: 1024, VMsPerHost: 24, Wait: 10 * time.Minute}
+var DefaultConfig = Config{First: 32768, Last: 65535, StartPorts: 64, MaxPorts: 4096, VMsPerHost: 24, Wait: 10 * time.Minute, Idle: 5 * time.Minute}
 
 // On says whether VMs get a way out at all.
 func (c Config) On() bool { return c.Interface != "" }
@@ -132,8 +172,8 @@ var private = []netip.Prefix{
 	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fc00::/7"),
 }
 
-// smallest is how few ports a block may have.
-const smallest = 64
+// smallest is how few ports a block may have, and largest how many an interface.
+const smallest, largest = 64, 32768
 
 // Check says what is wrong with it. Whether there are enough blocks depends on the host: see Fits.
 func (c Config) Check() error {
@@ -144,14 +184,18 @@ func (c Config) Check() error {
 	if c.First < 1024 || c.Last < c.First {
 		errs = append(errs, fmt.Errorf("ports %d-%d: they have to be from 1024 on, the lower one first", c.First, c.Last))
 	}
-	if c.PortsPerVM < smallest || bits.OnesCount(uint(c.PortsPerVM)) != 1 {
-		errs = append(errs, fmt.Errorf("%d ports for each VM: it has to be a power of two, and %d or more", c.PortsPerVM, smallest))
+	power := func(n int) bool { return n > 0 && bits.OnesCount(uint(n)) == 1 }
+	if !power(c.StartPorts) || c.StartPorts < smallest || c.StartPorts > 4096 {
+		errs = append(errs, fmt.Errorf("%d ports for each VM at first: it has to be a power of two from %d to 4096", c.StartPorts, smallest))
+	}
+	if !power(c.MaxPorts) || c.MaxPorts < c.StartPorts || c.MaxPorts > largest {
+		errs = append(errs, fmt.Errorf("%d ports for each VM at most: it has to be a power of two, from what it has at first, %d, to %d", c.MaxPorts, c.StartPorts, largest))
 	}
 	if c.VMsPerHost < 1 {
 		errs = append(errs, fmt.Errorf("%d VMs for each host: at least one", c.VMsPerHost))
 	}
-	if c.Wait < 0 {
-		errs = append(errs, errors.New("the wait is below 0"))
+	if c.Wait < 0 || c.Idle < 0 {
+		errs = append(errs, errors.New("a time is below 0"))
 	}
 	for _, p := range c.Ranges {
 		if p != p.Masked() || p.Addr().Is4In6() {
@@ -178,19 +222,43 @@ func within(p netip.Prefix, all []netip.Prefix) bool {
 // perAddress is how many blocks of a size an address has.
 func (c Config) perAddress(size int) int { return (int(c.Last) - int(c.First) + 1) / size }
 
-// Blocks are all blocks of one family.
-func (c Config) Blocks(out []netip.Addr, v4 bool) []Block {
-	var all []Block
+// Room is what can be given out of one family.
+func (c Config) Room(out []netip.Addr, v4 bool) (all []Block) {
 	for _, a := range out {
-		if a.Is4() != v4 {
-			continue
-		}
-		for i := range c.perAddress(c.PortsPerVM) {
-			first := int(c.First) + i*c.PortsPerVM
-			all = append(all, Block{a, uint16(first), uint16(first + c.PortsPerVM - 1)}) //nolint:gosec // at most Last
+		if a.Is4() == v4 {
+			all = append(all, Block{a, c.First, c.Last})
 		}
 	}
 	return all
+}
+
+// power is the largest power of two up to n.
+func power(n int) int { return 1 << (bits.Len(uint(n)) - 1) } //nolint:gosec // above 0
+
+// More is how many ports an interface should get that has some, and needs most of them for one destination: as many again
+// from the half on. A connection takes a port by chance, so with more in use, it does not always find a free one.
+func (c Config) More(has, most int) int {
+	if has < smallest || 2*most < has || c.MaxPorts-has < smallest {
+		return 0
+	}
+	return power(min(has, c.MaxPorts-has))
+}
+
+// Spare are the blocks that an interface can do without, the large ones first: it then uses a quarter of the others at most. So
+// it is far from the half at which it would get more.
+func (c Config) Spare(has []Lease, most int) map[Block]bool {
+	has = slices.Clone(has)
+	slices.SortFunc(has, func(a, b Lease) int {
+		return cmp.Or(cmp.Compare(a.Size(), b.Size()), a.Address.Compare(b.Address), cmp.Compare(a.First, b.First))
+	})
+	spare, ports := map[Block]bool{}, 0
+	for _, l := range has {
+		if ports >= max(c.StartPorts, 4*most) {
+			spare[l.Block] = true
+		}
+		ports += l.Size()
+	}
+	return spare
 }
 
 // Fits says what to do if these addresses have too few blocks for VMsPerHost. The agent never makes blocks smaller by
@@ -204,7 +272,7 @@ func (c Config) Fits(out []netip.Addr) error {
 				n++
 			}
 		}
-		one := c.perAddress(c.PortsPerVM)
+		one := c.perAddress(c.StartPorts)
 		if n == 0 || n*one >= c.VMsPerHost {
 			continue
 		}
@@ -212,9 +280,9 @@ func (c Config) Fits(out []netip.Addr) error {
 		if one > 0 {
 			would = append(would, fmt.Sprintf("vmsPerHost %d", n*one), fmt.Sprintf("%d addresses in addressRanges", (c.VMsPerHost+one-1)/one))
 		}
-		for size := c.PortsPerVM / 2; size >= smallest; size /= 2 {
+		for size := c.StartPorts / 2; size >= smallest; size /= 2 {
 			if n*c.perAddress(size) >= c.VMsPerHost {
-				would = append(would, fmt.Sprintf("portsPerVM %d", size))
+				would = append(would, fmt.Sprintf("startPorts %d", size))
 				break
 			}
 		}
@@ -222,7 +290,7 @@ func (c Config) Fits(out []netip.Addr) error {
 			would = []string{"more ports"}
 		}
 		errs = append(errs, fmt.Errorf("%s has %d blocks of %d ports, and vmsPerHost is %d. One of these would fit: %s",
-			Family(v4), n*one, c.PortsPerVM, c.VMsPerHost, strings.Join(would, ", ")))
+			Family(v4), n*one, c.StartPorts, c.VMsPerHost, strings.Join(would, ", ")))
 	}
 	return errors.Join(errs...)
 }

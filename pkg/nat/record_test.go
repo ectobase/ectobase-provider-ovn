@@ -19,14 +19,21 @@ import (
 
 var one = []netip.Addr{netip.MustParseAddr("192.0.2.1")}
 
+const from = 32768
+
 func config(vms int) Config {
 	c := DefaultConfig
 	c.Interface, c.VMsPerHost = "wan", vms
 	return c
 }
 
-// small has a few blocks: n of 1024 ports.
-func small(n int) []Block { return config(1).Blocks(one, true)[:n] }
+// room has so many of the smallest blocks.
+func room(n int) []Block { return []Block{part(0, n*smallest)} }
+
+// part is a block that begins so many of the smallest ones from the first port on.
+func part(at, size int) Block {
+	return Block{one[0], uint16(from + at*smallest), uint16(from + at*smallest + size - 1)}
+}
 
 const wait = 10 * time.Minute
 
@@ -36,208 +43,308 @@ func run(vpc types.UID, attachment string) Owner {
 	return Owner{VPC: vpc, Interface: types.UID(i), Attachment: attachment}
 }
 
+// give gives one of the smallest.
+func (r *Record) give(all []Block, who Owner) bool {
+	_, ok := r.Give(all, smallest, who)
+	return ok
+}
+
+func (r *Record) free(all []Block) int { return r.Count(all, smallest).Fits }
+
 func (r *Record) leave(now time.Duration, attachments ...string) {
-	r.Release(now, func(l Lease) bool {
-		for _, a := range attachments {
-			if l.Attachment == a {
-				return false
-			}
-		}
-		return true
-	})
+	r.Release(now, func(l Lease) bool { return !slices.Contains(attachments, l.Attachment) })
 }
 
 // A late answer to a VM that is gone must reach nobody, also not another VM of the same VPC.
 func TestNobodyElseGetsABlockBeforeTheWait(t *testing.T) {
-	all, r, now := small(1), &Record{}, 5*time.Hour
-	if !r.Give(all, run("a", "x#1")) {
+	all, r, now := room(1), &Record{}, 5*time.Hour
+	if !r.give(all, run("a", "x#1")) {
 		t.Fatal("the only block is not given out")
 	}
-	if r.Give(all, run("a", "y#1")) {
-		t.Fatal("one block has two VMs")
+	if r.give(all, run("a", "y#1")) || r.give(all, run("a", "x#1")) {
+		t.Fatal("one block is given out twice")
 	}
 	r.leave(now, "x#1")
 	for _, at := range []time.Duration{0, time.Second, wait - time.Millisecond, wait} {
 		r.Expire(now+at, wait)
 		for _, other := range []Owner{run("b", "z#1"), run("a", "y#1"), run("b", "x#1"), {VPC: "a", Attachment: "nameless"}} {
-			if r.Give(all, other) {
+			if r.give(all, other) {
 				t.Fatalf("%+v has it after %s", other, at)
 			}
 		}
-		if own := r.Clone(); !own.Give(all, run("a", "x#2")) {
+		if own := r.Clone(); !own.give(all, run("a", "x#2")) {
 			t.Errorf("the same interface does not get it after %s", at)
 		}
 	}
 	r.Expire(now+wait+2*time.Second, wait)
-	if !r.Give(all, run("a", "y#1")) {
+	if !r.give(all, run("a", "y#1")) {
 		t.Error("after the wait nobody gets it")
 	}
 }
 
-// Its own block, else the one that is free for the longest time, and never one that waits for another interface.
+// Its own block, else the lowest one that is free, whoever had it before and since when, and never one that waits for another interface.
 func TestWhoIsNext(t *testing.T) {
-	all, r := small(5), &Record{}
+	all, r := room(5), &Record{}
 	for i, vpc := range []types.UID{"a", "a", "a", "b"} {
-		r.Give(all, run(vpc, fmt.Sprint(i, "#1")))
+		r.give(all, run(vpc, fmt.Sprint(i, "#1")))
 	}
 	r.leave(1*time.Hour, "3#1")
 	r.Expire(2*time.Hour, wait) // anybody's
 	r.leave(2*time.Hour, "0#1", "1#1")
-	if r.Free(all) != 2 {
-		t.Errorf("%d are free, not 2", r.Free(all))
+	if n := r.Count(all, smallest); n != (Ports{Used: 64, Waiting: 128, Free: 128, Fits: 2}) {
+		t.Errorf("there is %+v", n)
 	}
 	for _, c := range []struct {
 		vm   string
-		want Block
-	}{{"1#2", all[1]}, {"new#1", all[4]}, {"3#2", all[3]}} { // the wait of 3 is over, so it is like a new one
-		if !r.Give(all, run("a", c.vm)) {
-			t.Fatalf("%s: no block", c.vm)
-		}
-		if b, _ := r.Of(c.vm, true); b != c.want {
-			t.Errorf("%s: %s, not %s", c.vm, b, c.want)
+		want int
+	}{{"1#2", 1}, {"new#1", 3}, {"3#2", 4}} { // the wait of 3 is over, so it is like a new one
+		if b, ok := r.Give(all, smallest, run("a", c.vm)); !ok || b != part(c.want, 64) {
+			t.Errorf("%s: %s, %v, not number %d", c.vm, b, ok, c.want)
 		}
 	}
-	if r.Give(all, run("a", "late#1")) {
+	if r.give(all, run("a", "late#1")) {
 		t.Error("a VM gets the block that waits for another one of its VPC")
 	}
-	if !r.Give(all, run("a", "0#2")) {
+	if !r.give(all, run("a", "0#2")) {
 		t.Error("its own block waits, and it does not get it")
 	}
 }
 
-func TestLongestFreeFirst(t *testing.T) {
-	all, r := small(3), &Record{}
-	for i := range all {
-		r.Give(all, run("a", fmt.Sprint(i)))
+// Blocks of other sizes: each lies at a multiple of its own, the largest that there is comes if the wanted one is not there, and
+// of one that waits the rest goes on waiting.
+func TestSizes(t *testing.T) {
+	all, r := room(16), &Record{}
+	next := func(vm string, size int, want Block) {
+		t.Helper()
+		if b, ok := r.Give(all, size, run("a", vm)); !ok || b != want {
+			t.Errorf("%s gets %s, not %s", vm, b, want)
+		}
 	}
-	for i, vm := range []string{"2", "0", "1"} {
-		r.leave(time.Duration(i+1)*time.Hour, vm)
+	next("x#1", 64, part(0, 64))
+	next("x#1", 256, part(4, 256)) // 1 to 3 do not do
+	next("y#1", 128, part(2, 128))
+	next("y#1", 1024, part(8, 512))
+	if len(r.Of("x#1", true)) != 2 || len(r.Of("y#1", true)) != 2 || len(r.Of("y#1", false)) != 0 {
+		t.Errorf("%+v", r.Leases)
 	}
-	r.Expire(24*time.Hour, wait)
-	for i, want := range []Block{all[2], all[0], all[1]} {
-		vm := fmt.Sprint("new-", i)
-		r.Give(all, run("b", vm))
-		if b, _ := r.Of(vm, true); b != want {
+	if n := r.Count(all, 128); n != (Ports{Used: 960, Free: 64}) {
+		t.Errorf("there is %+v", n)
+	}
+	r.leave(time.Hour, "y#1")
+	next("z#1", 512, part(1, 64)) // all else waits
+	if b, ok := r.Give(all, smallest, run("a", "w#1")); ok {
+		t.Errorf("%s waits for y, and w has it", b)
+	}
+	// y begins with less than what waits for it. Nobody else gets the rest, and y does.
+	next("y#2", 64, part(2, 64))
+	next("y#2", 256, part(8, 256))
+	if r.give(all, run("a", "w#1")) {
+		t.Error("what waits for y is given out")
+	}
+	next("y#2", 256, part(12, 256))
+	next("y#2", 256, part(3, 64))
+	if r.give(all, run("a", "y#2")) {
+		t.Error("there was one more")
+	}
+	// Twice the ports from two that wait side by side.
+	r.leave(2*time.Hour, "y#2")
+	next("y#3", 512, part(8, 512))
+	r.leave(3*time.Hour, "x#1", "y#3", "z#1")
+	r.Expire(4*time.Hour, wait)
+	if n := r.Count(all, 1024); n != (Ports{Free: 1024, Fits: 1}) || len(r.Leases) > 0 {
+		t.Errorf("all are gone, and there is %+v: %+v", n, r.Leases)
+	}
+}
+
+// The second address comes once the first one has nothing of that size.
+func TestTwoAddresses(t *testing.T) {
+	all, r := append(room(2), Block{netip.MustParseAddr("192.0.2.2"), from, from + 127}), &Record{}
+	r.give(all, run("a", "x"))
+	for i, want := range []Block{all[1], part(1, 64)} {
+		if b, _ := r.Give(all, 128, run("a", "x")); b != want {
 			t.Errorf("number %d is %s, not %s", i, b, want)
 		}
 	}
 }
 
+// A block that rests is still the VM's, until it is released. Then it waits like all others.
+func TestRest(t *testing.T) {
+	all, r := room(3), &Record{}
+	for range 2 {
+		r.give(all, run("a", "x#1"))
+	}
+	r.give(all, run("a", "y#1"))
+	r.Rest(func(l Lease) bool { return l.Attachment == "x#1" && l.First > from })
+	if x := r.Of("x#1", true); len(x) != 2 || x[0].Rests || !x[1].Rests || r.Of("y#1", true)[0].Rests {
+		t.Errorf("%+v", r.Leases)
+	}
+	if r.give(all, run("a", "z#1")) || r.give(all, run("a", "x#1")) {
+		t.Error("one that rests is given out")
+	}
+	r.Release(time.Hour, func(l Lease) bool { return !l.Rests })
+	if x := r.Of("x#1", true); len(x) != 1 || r.give(all, run("a", "z#1")) {
+		t.Errorf("x has %+v", x)
+	}
+	if !r.give(all, run("a", "x#1")) || r.Of("x#1", true)[1].Rests {
+		t.Error("x does not get it back, or it rests")
+	}
+}
+
 // VMs that start again and again take nothing from others. New ones in their place do, until the waits are over.
 func TestRestartsTakeNothingFromOthers(t *testing.T) {
-	all, r, now := small(8), &Record{}, time.Hour
+	all, r, now := room(8), &Record{}, time.Hour
 	for i := range 7 {
-		r.Give(all, run("a", fmt.Sprintf("vm-%d#0", i)))
+		r.give(all, run("a", fmt.Sprintf("vm-%d#0", i)))
 	}
 	for n := range 100 {
 		now += time.Second
 		vm := n % 7
 		r.leave(now, fmt.Sprintf("vm-%d#%d", vm, n/7))
 		r.Expire(now, wait)
-		if !r.Give(all, run("a", fmt.Sprintf("vm-%d#%d", vm, n/7+1))) {
+		if !r.give(all, run("a", fmt.Sprintf("vm-%d#%d", vm, n/7+1))) {
 			t.Fatalf("restart %d: no block", n)
 		}
-		if free := r.Free(all); free != 1 {
+		if free := r.free(all); free != 1 {
 			t.Fatalf("restart %d: %d blocks are free, not the one that a never had", n, free)
 		}
 	}
 	for n, want := range []bool{true, false} {
 		r.leave(now, r.Taken()[0].Attachment)
-		if r.Give(all, run("a", fmt.Sprint("other-", n))) != want {
+		if r.give(all, run("a", fmt.Sprint("other-", n))) != want {
 			t.Errorf("new VM %d has a block: %v", n, !want)
 		}
 	}
-	if r.Give(all, run("b", "vm")) {
+	if r.give(all, run("b", "vm")) {
 		t.Error("b gets a block that waits")
 	}
 	r.Expire(now+wait+2*time.Second, wait)
-	if !r.Give(all, run("b", "vm")) {
+	if !r.give(all, run("b", "vm")) {
 		t.Error("b gets none after the wait")
 	}
 }
 
 func TestAWaitBeginsAnewWithTheHost(t *testing.T) {
-	all, r := small(3), &Record{}
-	for i := range all {
-		r.Give(all, run("a", fmt.Sprint(i)))
+	all, r := room(3), &Record{}
+	for i := range 3 {
+		r.give(all, run("a", fmt.Sprint(i)))
 	}
+	r.Rest(func(l Lease) bool { return l.Attachment == "2" })
 	r.leave(time.Hour, "0")
 	r.Expire(2*time.Hour, wait) // nobody waits for this one any more
 	r.leave(2*time.Hour, "1")
 	r.Restarted(20 * time.Second)
-	if n := r.Free(all); n != 1 {
+	if n := r.free(all); n != 1 {
 		t.Errorf("%d are free after a restart, not only the one whose wait was over", n)
 	}
 	r.Expire(20*time.Second+wait, wait)
-	if n := r.Free(all); n != 1 {
+	if n := r.free(all); n != 1 {
 		t.Errorf("%d are free before the wait is over", n)
 	}
+	if r.Clone().give(all[:1], run("a", "2#2")); slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.Rests }) {
+		t.Error("one rests, and no VM has it")
+	}
 	r.Expire(22*time.Second+wait, wait)
-	if n := r.Free(all); n != 3 {
+	if n := r.free(all); n != 3 {
 		t.Errorf("%d are free after it", n)
 	}
 }
 
 func TestALostRecordWaits(t *testing.T) {
-	all, r := small(2), Lost(time.Hour)
-	if r.Give(all, run("a", "vm")) || r.Free(all) != 0 {
-		t.Error("nobody knows who had a block, and it is given out")
+	all, r := room(2), Lost(time.Hour)
+	if n := r.Count(all, smallest); r.give(all, run("a", "vm")) || n != (Ports{Waiting: 128}) {
+		t.Errorf("nobody knows who had a block, and there is %+v", n)
 	}
 	r.Restarted(time.Minute)
 	r.Expire(time.Minute+wait, wait)
-	if r.Give(all, run("a", "vm")) {
+	if r.give(all, run("a", "vm")) {
 		t.Error("the restart of the host ended the wait")
 	}
 	r.Expire(time.Minute+wait+2*time.Second, wait)
-	if !r.Give(all, run("a", "vm")) {
+	if !r.give(all, run("a", "vm")) {
 		t.Error("it waits forever")
 	}
 }
 
 func TestWhatIsFoundWaits(t *testing.T) {
-	all, r := small(2), &Record{}
-	r.Give(all, run("a", "vm"))
-	r.Found([]Block{all[0], {one[0], all[1].First + 7, all[1].First + 7}}, time.Hour)
+	all, r := room(2), &Record{}
+	r.give(all, run("a", "vm"))
+	r.Found([]Block{part(0, 64), part(0, 1), {one[0], from + 71, from + 71}}, time.Hour)
 	if len(r.Leases) != 2 {
 		t.Errorf("a block that is known is noted once more: %v", r.Leases)
 	}
-	if r.Give(all, run("a", "other")) {
+	if r.give(all, run("a", "other")) {
 		t.Error("the block of a connection that nobody knows is given out")
 	}
 	r.Expire(2*time.Hour, wait)
-	if !r.Give(all, run("a", "other")) {
+	if !r.give(all, run("a", "other")) {
 		t.Error("it waits forever")
 	}
 	// The wait of a block was over, and something uses it all the same.
 	r.leave(3*time.Hour, "vm", "other")
 	r.Expire(4*time.Hour, wait)
-	r.Found(all[:1], 4*time.Hour)
-	if r.Free(all) != 1 {
-		t.Errorf("%d are free, though one is in use", r.Free(all))
+	r.Found([]Block{part(0, 64)}, 4*time.Hour)
+	if r.free(all) != 1 {
+		t.Errorf("%d are free, though one is in use", r.free(all))
 	}
 }
 
-// A block of another size counts by its ports, and waits for all, also for its own interface.
-func TestAnotherSize(t *testing.T) {
-	r := &Record{}
-	r.Give(small(1), run("a", "old"))
+// From 64 ports to the most, and back.
+func TestMoreAndSpare(t *testing.T) {
 	c := config(1)
-	c.Last, c.PortsPerVM = c.First+2047, 256
-	all := c.Blocks(one, true)
-	if n := r.Free(all); n != 4 {
-		t.Errorf("%d of 8 are free, not the 4 beside the old one", n)
+	has := []Lease{}
+	at := 0
+	add := func(size int) { has = append(has, Lease{Block: part(at, size)}); at += size / smallest }
+	add(c.StartPorts)
+	var sizes []int
+	for ports := 64; ; {
+		if c.More(ports, ports/2-1) != 0 || c.More(ports, 0) != 0 {
+			t.Errorf("with %d ports it gets more below the half", ports)
+		}
+		size := c.More(ports, ports/2)
+		if size == 0 {
+			break
+		}
+		sizes = append(sizes, size)
+		add(size)
+		ports += size
 	}
-	r.leave(time.Hour, "old")
-	r.Give(all, run("a", "old#2"))
-	if b, _ := r.Of("old#2", true); b != all[4] {
-		t.Errorf("it gets %s, and not a free one: its own does not fit exactly", b)
+	if want := []int{64, 128, 256, 512, 1024, 2048}; !slices.Equal(sizes, want) {
+		t.Errorf("it gets %v, not %v", sizes, want)
 	}
-	if n := r.Free(all); n != 3 {
-		t.Errorf("%d are free, not the other 3", n)
+	for _, x := range []struct{ has, want int }{{4095, 0}, {4096, 0}, {5000, 0}, {3072, 1024}, {3136, 512}, {192, 128}, {4032, 64}, {32, 0}} {
+		if got := c.More(x.has, x.has); got != x.want {
+			t.Errorf("who has %d gets %d, not %d", x.has, got, x.want)
+		}
 	}
-	for i := range 4 {
-		if r.Give(all, run("b", fmt.Sprint(i))) != (i < 3) {
-			t.Errorf("b gets ports of the old block, or not all others: %d", i)
+	for _, x := range []struct{ most, left int }{{0, 64}, {16, 64}, {17, 128}, {64, 256}, {65, 512}, {512, 2048}, {513, 4096}, {4096, 4096}} {
+		left, spare := 0, c.Spare(has, x.most)
+		for _, l := range has {
+			if !spare[l.Block] {
+				left += l.Size()
+			}
+		}
+		if left != x.left {
+			t.Errorf("who needs %d keeps %d, not %d", x.most, left, x.left)
+		}
+		if c.More(left, x.most) > 0 && len(spare) > 0 {
+			t.Errorf("who needs %d gives something back, and gets more at once", x.most)
+		}
+	}
+	// A larger start keeps more, and the most of today takes nothing.
+	c.StartPorts, c.MaxPorts = 256, 1024
+	if n := len(c.Spare(has, 2000)); n != 0 {
+		t.Errorf("it uses 2000 ports, and %d blocks are spare", n)
+	}
+	if n := len(c.Spare(has, 0)); n != 4 { // 64+64+128 stay
+		t.Errorf("%d are spare", n)
+	}
+}
+
+func TestShare(t *testing.T) {
+	b := Block{First: 40000, Last: 40063}
+	for used, want := range map[int]int{0: 64, 1: 64, 8: 56, 32: 32, 33: 32, 60: 8, 63: 8, 64: 1, 70: 1} {
+		if got := b.Share(used); got != want {
+			t.Errorf("with %d of 64 ports in use its share is %d, not %d", used, got, want)
 		}
 	}
 }
@@ -261,146 +368,226 @@ func TestNumbers(t *testing.T) {
 	}
 }
 
-// Whatever happens in whatever order: no port has two VMs, none goes to another interface before its wait is over, an
-// interface that comes back gets the block that waits for it, and none goes without as long as one is free. The test keeps a book of
-// its own.
+// Whatever happens in whatever order: no port has two VMs, none goes to another interface before its wait is over, an interface gets
+// what waits for it, then the lowest, and never less than there is, and nothing is lost. The test keeps a book of its own.
 func TestBlocksAtRandom(t *testing.T) {
-	for _, sizes := range [][]int{{1024}, {256, 512, 1024}} {
-		came, none := 0, 0
-		for seed := range uint64(200) {
-			c, n := blocksAtRandom(t, seed, sizes)
-			came, none = came+c, none+n
-		}
-		if t.Logf("sizes %v: %d came back in time, %d got no block", sizes, came, none); came == 0 || none == 0 {
-			t.Error("this tests nothing")
+	total := map[string]int{}
+	for seed := range uint64(300) {
+		blocksAtRandom(t, seed, total)
+	}
+	t.Log(total)
+	for _, what := range []string{"own", "less", "none", "more", "back", "boot", "agent"} {
+		if total[what] < 100 {
+			t.Errorf("%q happened %d times, so this tests little", what, total[what])
 		}
 	}
 }
 
-func blocksAtRandom(t *testing.T, seed uint64, sizes []int) (came, none int) {
+func blocksAtRandom(t *testing.T, seed uint64, total map[string]int) {
 	type past struct {
 		vm    string
 		end   time.Duration // on a clock that goes on over restarts of the host
-		since time.Duration // when its wait began, which a restart of the host puts off
+		since time.Duration // when its wait began at the latest, which a restart of the host puts off
+		own   time.Duration // when it began at the earliest: a wait that is just over may have been put off too
 	}
 	const (
-		first, ports = 32768, 8192
-		rounded      = 3 * time.Second
+		cells   = 64
+		rounded = 3 * time.Second
 	)
 	rnd := rand.New(rand.NewPCG(seed, 1)) //nolint:gosec // a test
 	r, boot, now := &Record{}, time.Duration(0), time.Hour
 	up := func() time.Duration { return now - boot }
-	has := map[string]Block{} // of each VM that is there
+	has := map[string][]Block{} // of each VM that is there
 	runs := map[string]int{}
-	last := map[int]past{} // by port
-	waiting := map[string]map[Block]time.Duration{}
-	c := config(1)
-	c.Last = first + ports - 1
+	holds := map[int]string{} // by cell
+	last := map[int]past{}
+	all := room(cells)
 	id := func(vm string) string { return fmt.Sprint(vm, "#", runs[vm]) }
-	ends := func(vm string) {
-		b := has[vm]
-		for p := int(b.First); p <= int(b.Last); p++ {
-			last[p] = past{vm, now, now}
+	each := func(b Block, f func(cell int)) {
+		for c := int(b.First-from) / smallest; c <= int(b.Last-from)/smallest; c++ {
+			f(c)
 		}
-		if waiting[vm] == nil {
-			waiting[vm] = map[Block]time.Duration{}
-		}
-		waiting[vm][b] = now
-		delete(has, vm)
 	}
-	fail := func(step int, format string, args ...any) {
+	step := 0
+	fail := func(format string, args ...any) {
 		t.Helper()
-		t.Fatalf("sizes %v, seed %d, step %d: %s", sizes, seed, step, fmt.Sprintf(format, args...))
+		t.Fatalf("seed %d, step %d: %s", seed, step, fmt.Sprintf(format, args...))
 	}
-	for step := range 500 {
-		now += time.Duration(rnd.IntN(int(2 * time.Minute)))
+	ends := func(vm string, goes func(Block) bool) {
+		r.Release(up(), func(l Lease) bool { return l.Attachment != id(vm) || !goes(l.Block) })
+		has[vm] = slices.DeleteFunc(has[vm], func(b Block) bool {
+			if goes(b) {
+				each(b, func(c int) { delete(holds, c); last[c] = past{vm, now, now, now} })
+			}
+			return goes(b)
+		})
+		if len(has[vm]) == 0 {
+			delete(has, vm)
+		}
+	}
+	// what a block is for a VM: surely its own, and surely one that it may have. maybe: it may be its own still, as waits are rounded.
+	own := func(b Block, vm string) (own, may, maybe bool) {
+		own, may, maybe = true, true, true
+		each(b, func(c int) {
+			was, there := last[c]
+			mine := there && holds[c] == "" && was.vm == vm
+			own = own && mine && now-was.own < wait
+			maybe = maybe && mine && now-was.since <= wait+rounded
+			may = may && holds[c] == "" && (!there || was.vm == vm || now-was.since > wait+rounded)
+		})
+		return own, may, maybe
+	}
+	windows := func(size int) (of []Block) {
+		for at := 0; at < cells; at += size / smallest {
+			of = append(of, part(at, size))
+		}
+		return of
+	}
+	gives := func(vm string, size int) {
+		vpc := types.UID(vm[len(vm)-1:])
+		vpc = types.UID(fmt.Sprint(int(vpc[0]) % 3))
+		b, ok := r.Give(all, size, run(vpc, id(vm)))
+		for s := size; s >= smallest; s /= 2 {
+			if ok && s < b.Size() {
+				break
+			}
+			of := windows(s)
+			i := slices.IndexFunc(of, func(b Block) bool { own, _, _ := own(b, vm); return own })
+			if i >= 0 {
+				total["own"]++
+				if _, _, mine := own(b, vm); b.Size() != s || !mine {
+					fail("%s wants %d and gets %s, and %s waits for it", vm, size, b, of[i])
+				}
+				break
+			}
+			i = slices.IndexFunc(of, func(b Block) bool { _, may, _ := own(b, vm); return may })
+			if _, _, mine := own(b, vm); i >= 0 && (b.Size() != s || b.First > of[i].First && !mine) {
+				fail("%s wants %d and gets %s, and not %s", vm, size, b, of[i])
+			}
+		}
+		if !ok {
+			total["none"]++
+			return
+		}
+		if b.Size() < size {
+			total["less"]++
+		}
+		if b.Size() > size || !slices.Contains(windows(b.Size()), b) {
+			fail("%s wants %d and gets %s", vm, size, b)
+		}
+		each(b, func(c int) {
+			if holds[c] != "" {
+				fail("%s gets %s, and %s has a part of it", vm, b, holds[c])
+			}
+			if was, there := last[c]; there && was.vm != vm && now-was.end < wait {
+				fail("%s gets %s %s after %s had a part of it", vm, b, now-was.end, was.vm)
+			}
+			holds[c] = vm
+			delete(last, c)
+		})
+		has[vm] = append(has[vm], b)
+	}
+	saved := func() {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = &Record{}
+		if err := json.Unmarshal(b, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start, most := 64<<rnd.IntN(3), 1024
+	for ; step < 500; step++ {
+		now += time.Duration(rnd.IntN(int(time.Minute)))
 		r.Expire(up(), wait)
-		c.PortsPerVM = sizes[step/100%len(sizes)]
-		all := c.Blocks(one, true)
-		switch n := rnd.IntN(40); {
-		case n < 20:
-			k := rnd.IntN(14)
-			vm, vpc := fmt.Sprint("vm-", k), types.UID(fmt.Sprint(k%3))
-			if _, there := has[vm]; there {
-				break
+		there := slices.Sorted(maps.Keys(has))
+		switch n := rnd.IntN(50); {
+		case n < 18:
+			vm := fmt.Sprint("vm-", string(rune('a'+rnd.IntN(14))))
+			if len(has[vm]) == 0 {
+				runs[vm]++
+				gives(vm, start)
 			}
-			runs[vm]++
-			given := r.Give(all, run(vpc, id(vm)))
-			b, _ := r.Of(id(vm), true)
-			for own, since := range waiting[vm] {
-				if own.Size() == c.PortsPerVM && now-since < wait {
-					came++
-					if b != own {
-						fail(step, "%s comes back after %s, and gets %s and not its own %s", vm, now-since, b, own)
-					}
-				}
+		case len(there) == 0:
+		case n < 32: // it needs more
+			vm, ports := there[rnd.IntN(len(there))], 0
+			for _, b := range has[vm] {
+				ports += b.Size()
 			}
-			if !given {
-				none++
-				for _, b := range all {
-					free := !slices.ContainsFunc(slices.Collect(maps.Values(has)), b.overlaps)
-					for p := int(b.First); p <= int(b.Last) && free; p++ {
-						was, there := last[p]
-						free = !there || now-was.since > wait+rounded
-					}
-					if free {
-						fail(step, "%s gets no block, and %s is free", vm, b)
-					}
-				}
-				break
+			if ports < most {
+				total["more"]++
+				gives(vm, power(ports))
 			}
-			for other, o := range has {
-				if o.overlaps(b) {
-					fail(step, "%s and %s have %s", vm, other, b)
-				}
+		case n < 38: // it gives some back
+			vm := there[rnd.IntN(len(there))]
+			if keep := has[vm][rnd.IntN(len(has[vm]))]; len(has[vm]) > 1 {
+				total["back"]++
+				odd := rnd.IntN(2) == 0
+				ends(vm, func(b Block) bool { return b != keep && (odd || b.First > keep.First) })
 			}
-			for p := int(b.First); p <= int(b.Last); p++ {
-				if was, there := last[p]; there && was.vm != vm && now-was.end < wait {
-					fail(step, "%s gets port %d %s after %s", vm, p, now-was.end, was.vm)
-				}
+		case n < 47:
+			ends(there[rnd.IntN(len(there))], func(Block) bool { return true })
+		case n < 49 || rnd.IntN(4) > 0: // The agent starts again, and finds what is in use. The operator changed the first size.
+			total["agent"]++
+			saved()
+			var found []Block
+			for _, vm := range there {
+				found = append(append(found, has[vm]...), Block{one[0], has[vm][0].First + 5, has[vm][0].First + 5})
 			}
-			has[vm] = b
-			delete(waiting[vm], b)
-		case n < 39:
-			if there := slices.Sorted(maps.Keys(has)); len(there) > 0 {
-				vm := there[rnd.IntN(len(there))]
-				r.leave(up(), id(vm))
-				ends(vm)
-			}
+			r.Found(found, up())
+			start = 64 << rnd.IntN(3)
 		default: // The host starts again, and each wait begins anew.
-			for _, vm := range slices.Sorted(maps.Keys(has)) {
-				ends(vm)
+			total["boot"]++
+			for _, vm := range there {
+				for _, b := range has[vm] {
+					each(b, func(c int) { delete(holds, c); last[c] = past{vm, now, now, now} })
+				}
+				delete(has, vm)
 			}
-			for p, l := range last {
+			for c, l := range last {
+				if now-l.own < wait {
+					l.own = now
+				}
 				if now-l.since < wait+rounded {
 					l.since = now
-					last[p] = l
 				}
+				last[c] = l
 			}
 			boot = now
-			b, err := json.Marshal(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r = &Record{}
-			if err := json.Unmarshal(b, r); err != nil {
-				t.Fatal(err)
-			}
+			saved()
 			r.Restarted(up())
+		}
+		used := 0
+		for vm, blocks := range has {
+			of := r.Of(id(vm), true)
+			for _, b := range blocks {
+				used += b.Size()
+				if !slices.ContainsFunc(of, func(l Lease) bool { return l.Block == b }) {
+					fail("%s has %s, and the record says %+v", vm, b, of)
+				}
+			}
+			if len(of) != len(blocks) {
+				fail("%s has %v, and the record says %+v", vm, blocks, of)
+			}
+		}
+		for i, l := range r.Leases {
+			if slices.ContainsFunc(r.Leases[:i], func(o Lease) bool { return o.overlaps(l.Block) }) {
+				fail("%s is there twice", l)
+			}
+		}
+		if n := r.Count(all, smallest); n.Used != used || n.Used+n.Waiting+n.Free != cells*smallest || n.Fits*smallest != n.Free {
+			fail("%d ports are in use, and the record counts %+v", used, n)
 		}
 	}
 	for _, vm := range slices.Sorted(maps.Keys(has)) {
-		r.leave(up(), id(vm))
+		ends(vm, func(Block) bool { return true })
 	}
 	now += wait + rounded
 	r.Expire(up(), wait)
-	if all := c.Blocks(one, true); r.Free(all) != len(all) {
-		fail(500, "all VMs are gone, and only %d of %d blocks are free", r.Free(all), len(all))
+	if n := r.Count(all, cells*smallest); n.Fits != 1 || len(r.Leases) > 0 {
+		fail("all VMs are gone, and there is %+v: %+v", n, r.Leases)
 	}
-	if len(r.Leases) > ports/sizes[0] {
-		fail(500, "the record grows: %d", len(r.Leases))
-	}
-	return came, none
 }
 
 func TestConfig(t *testing.T) {
@@ -411,34 +598,42 @@ func TestConfig(t *testing.T) {
 		return all
 	}
 	// The table of the documentation.
-	for size, want := range map[int][3]int{1024: {32, 64, 128}, 512: {64, 128, 256}, 256: {128, 256, 512}} {
+	for size, want := range map[int][3]int{64: {512, 1024, 2048}, 128: {256, 512, 1024}, 256: {128, 256, 512}, 1024: {32, 64, 128}} {
 		for i, n := range []int{1, 2, 4} {
 			c := config(24)
-			c.PortsPerVM = size
-			if got := len(c.Blocks(addrs(n), true)); got != want[i] {
+			c.StartPorts = size
+			if got := (&Record{}).Count(c.Room(addrs(n), true), size).Fits; got != want[i] {
 				t.Errorf("%d ports, %d addresses: %d blocks, not %d", size, n, got, want[i])
 			}
 		}
 	}
-	if err := config(32).Fits(addrs(1)); err != nil {
+	if err := config(512).Fits(addrs(1)); err != nil {
 		t.Error(err)
 	}
-	err := config(100).Fits(addrs(1))
-	for _, want := range []string{"vmsPerHost 32", "portsPerVM 256", "4 addresses"} {
+	large := config(100)
+	large.StartPorts = 1024
+	err := large.Fits(addrs(1))
+	for _, want := range []string{"vmsPerHost 32", "startPorts 256", "4 addresses"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("100 VMs on one address: %v, without %q", err, want)
 		}
 	}
-	if err := config(100).Fits([]netip.Addr{netip.MustParseAddr("2001:db8::1")}); err == nil || !strings.Contains(err.Error(), "IPv6") {
+	if err := large.Fits([]netip.Addr{netip.MustParseAddr("2001:db8::1")}); err == nil || !strings.Contains(err.Error(), "IPv6") {
 		t.Errorf("IPv6 has blocks of its own: %v", err)
 	}
-	if n := len(config(1).Blocks(addrs(1), false)); n != 0 {
-		t.Errorf("an IPv4 address has %d IPv6 blocks", n)
+	if n := len(config(1).Room(addrs(1), false)); n != 0 {
+		t.Errorf("an IPv4 address has %d IPv6 rooms", n)
 	}
 	prefixes := func(s string) []netip.Prefix { return []netip.Prefix{netip.MustParsePrefix(s)} }
 	for what, f := range map[string]func(*Config){
-		"no power of two":             func(c *Config) { c.PortsPerVM = 1000 },
-		"too few ports":               func(c *Config) { c.PortsPerVM = 32 },
+		"no power of two":             func(c *Config) { c.StartPorts = 100 },
+		"too few ports":               func(c *Config) { c.StartPorts = 32 },
+		"too many at first":           func(c *Config) { c.StartPorts, c.MaxPorts = 8192, 8192 },
+		"no ports":                    func(c *Config) { c.StartPorts = 0 },
+		"the most is no power of two": func(c *Config) { c.MaxPorts = 5000 },
+		"the most is too many":        func(c *Config) { c.MaxPorts = 65536 },
+		"the most is below the first": func(c *Config) { c.StartPorts, c.MaxPorts = 256, 128 },
+		"a time below 0":              func(c *Config) { c.Idle = -1 },
 		"ports of services":           func(c *Config) { c.First = 1 },
 		"the wrong way round":         func(c *Config) { c.First, c.Last = 50000, 40000 },
 		"no VMs":                      func(c *Config) { c.VMsPerHost = 0 },

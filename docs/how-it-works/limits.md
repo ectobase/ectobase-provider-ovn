@@ -158,18 +158,23 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 - **Nothing of it is offloaded to a network card.** The kernel of the host translates each packet, also if a card could take the traffic inside a VPC.
 - **A VM whose address its host has too has no way out there.** Linux takes a packet to an address of its own for itself, before any rule. The interface says `HostAddress`. So give the hosts
   addresses that customers do not use, or IPv6.
-- **A port is looked for by chance.** With more than nine tenths of its ports in use for one destination, a new connection of a VM may get none, though there is one. Most programs try again.
-- **"No port free" is looked at every 10 seconds.** A shorter time without a port is not reported.
+- **A port is looked for by chance**, more often where more are free. With more than nine tenths of its ports in use for one destination, a new connection of a VM may get none, though there is one. Most programs try again.
+  So a VM gets more from the half on.
+- **More ports come within about a second**, as the agent looks each half second at who opens many connections. On a host with 200,000 connections on which many VMs are busy all the time it can take 3 seconds. Until then a new
+  connection beyond the ports that the VM has gets no answer, and most programs ask again after a second.
+- **A VM has several blocks of ports, and may leave by several addresses** of its host, if that has more than one. A server sees them by chance.
+- **Ports go back only once they are empty.** A block with one TCP connection that stays open for days stays with the VM.
+- **What is missing is looked at every 10 seconds.** A shorter time without a port is not reported.
 - **UDP to port 53 gives its port back after 5 seconds**, as a DNS client uses a new one for each question.
 - **Each connection to the outside takes two places** in [the host's table](#connections), one for OVN and one for the translation.
 
 **Who gets the ports of a VM that is gone.** Its connections are ended first. Then the ports are kept from everybody for ten minutes, as an answer may still come from outside, and must not reach another VM, also not one
-of the same VPC. Only the same interface gets them back at once, for example when its VM starts again. All others get the block that is free for the longest time. So [plan some spare blocks](../install.md#way-out)
-for new VMs. Three cases differ:
+of the same VPC. Only the same interface gets them back at once, for example when its VM starts again. All others get the lowest block that is free, so that large ones stay whole. So [plan some room](../install.md#way-out)
+for new VMs. The same ten minutes are for a block that a running VM gives back. Three cases differ:
 
 - **After a restart of the host** all waits begin anew, as nobody knows for how long it was off.
 - **During a restore** of the provider's etcd no wait ends, until the host has read everything anew.
-- **After another `nat.portsPerVM`**, a block of the old size waits for its own interface too, which gets a free one of the new size.
+- **A VM that starts again** has as many ports as each new one. The others that it had wait for it, and it gets them back first when it needs more.
 
 An answer that comes after more than ten minutes may reach the next VM with these ports, if that asks the same destination from the same port. And if you give the `NetworkInterface` of a VM to another VM, that one gets
 its ports at once too, as it gets its addresses.
@@ -198,8 +203,19 @@ differ a lot. **With a kernel for each host, nothing of this was measured.**
 | a new TCP connection, IPv6: median, slowest of 100 | 68 µs, 164 µs | 50 µs, 115 µs | 68 µs, 196 µs |
 
 - **Connections to one destination:** all 1,024 of a block, and 1,024 more to the next destination. The first attempt that failed was number 936 to 997.
-- **Rules:** about 6 lines and 4 kB of memory for each interface with IPv4 and IPv6. To write them took 0.1 s for 24 interfaces, 0.2 s for 128 and 0.6 s for 500.
-- **The look at the open connections**, each 10 seconds: 33 ms for 23,000 entries in the host's table, and 0.3 s for 202,000.
+
+What it costs that a VM gets more ports as it needs them, measured with `RUN=TestMeasureBlocks` in the same way, twice: 1,000 interfaces with IPv4 and IPv6 on one host, with five blocks of ports each.
+
+| Entries in the host's table | 3,000 | 54,000 | 203,000 |
+|---|---|---|---|
+| who opens many connections, each half second | 0.06 and 0.3 ms | 0.07 and 0.3 ms | 0.06 and 0.3 ms |
+| count those of one VM, only when it opens many | 9 ms | 17 ms | 40 ms |
+| count those of four VMs | 33 ms | 67 ms | 154 ms |
+| count all, each 10 seconds | 21 and 23 ms | 0.17 and 0.22 s | 0.6 and 0.7 s |
+| close a block of a VM | 70 and 84 ms | 0.15 s | 0.2 s |
+
+The agent spends a sixth of the time on that at most: if it takes long, it looks less often. All rules were written in 0.3 and 0.8 s, and a change of one VM in about 20 ms. In the first run, a new connection took 94 µs, and 79 µs with one VM on the host. The second one,
+with a slower clock in the VM, showed no difference.
 - **Memory:** 60 to 80 MB for 100,000 connections to the outside.
 
 ## Inside a subnet { #subnet }

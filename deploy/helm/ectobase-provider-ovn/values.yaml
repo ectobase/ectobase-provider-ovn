@@ -134,6 +134,8 @@ node:
     # Where the computelet looks for its plugins on the host: keep it there.
     endpoint: unix:///run/ectobase/plugins/ovn-node.sock
     log-level: info
+    # Of the agent: how much of the way out is in use (docs/operate.md). It binds on the host.
+    metrics-bind-address: "0"
     ovn-timeout: 30s
     # Well below controller.flags.contact-timeout.
     renew-interval: 4s
@@ -183,11 +185,15 @@ nat:
   addressRanges: []
   # The ports of each address that VMs get.
   ports: 32768-65535
-  # How many of them each interface of a VM gets, a power of two: so many connections it can have to one destination, and
-  # as many again to the next one. Another value counts for new VMs. addresses * ports / portsPerVM is how many
-  # interfaces of one host get out at once. Those that ended in the last ten minutes count too, and those of VPCs without a
-  # NATGateway do not.
-  portsPerVM: 1024
+  # How many of them each interface of a VM has at first: a power of two, from 64 to 4096. So many connections it can have to one
+  # destination, and as many again to the next one. When half of them are in use for one, it gets as many again as it has, and
+  # what it does not need for some minutes goes back. addresses * ports / startPorts is how many interfaces of one host
+  # get out at once, if they need no more. Those that ended in the last ten minutes count too, and those of VPCs without
+  # a NATGateway do not. First come, first served: there is no reserve for new VMs.
+  startPorts: 64
+  # How many an interface can have at most: a power of two, from startPorts to 32768. Another value of these two takes
+  # nothing from a VM that runs.
+  maxPorts: 4096
   # How many interfaces have to get out at once. If the values above are not enough for that, no VM of the host gets
   # out, and its HostState says which would be.
   vmsPerHost: 24

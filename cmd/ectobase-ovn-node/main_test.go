@@ -40,15 +40,15 @@ func TestNATFlags(t *testing.T) {
 		t.Errorf("without a flag there is a way out: %+v, %v", o.nat, err)
 	}
 	// As the chart gives them.
-	o, err = parse(append(required, "--nat-interface=bond0", "--nat-address-ranges=203.0.113.0/28,2001:db8::/64", "--nat-ports=40000-48191", "--nat-ports-per-vm=512", "--nat-vms-per-host=16", "--nat-allow-private=10.20.0.0/16"))
+	o, err = parse(append(required, "--nat-interface=bond0", "--nat-address-ranges=203.0.113.0/28,2001:db8::/64", "--nat-ports=40000-48191", "--nat-start-ports=128", "--nat-max-ports=2048", "--nat-vms-per-host=16", "--nat-allow-private=10.20.0.0/16"))
 	want := nat.Config{Interface: "bond0", Ranges: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/28"), netip.MustParsePrefix("2001:db8::/64")}, First: 40000, Last: 48191,
-		PortsPerVM: 512, VMsPerHost: 16, AllowPrivate: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}, Wait: 10 * time.Minute}
+		StartPorts: 128, MaxPorts: 2048, VMsPerHost: 16, AllowPrivate: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}, Wait: 10 * time.Minute, Idle: 5 * time.Minute}
 	if err != nil {
 		t.Error(err)
 	} else if !reflect.DeepEqual(o.nat, want) {
 		t.Errorf("%+v, not %+v", o.nat, want)
 	}
-	for _, wrong := range []string{"--nat-ports=40000", "--nat-ports=5-4", "--nat-ports=1-70000", "--nat-ports-per-vm=1000", "--nat-allow-private=8.8.8.0/24", "--nat-allow-private=127.0.0.0/8", "--nat-address-ranges=x"} {
+	for _, wrong := range []string{"--nat-ports=40000", "--nat-ports=5-4", "--nat-ports=1-70000", "--nat-start-ports=100", "--nat-start-ports=32", "--nat-max-ports=1000", "--nat-max-ports=65536", "--nat-allow-private=8.8.8.0/24", "--nat-allow-private=127.0.0.0/8", "--nat-address-ranges=x"} {
 		if o, err := parse(append(required, "--nat-interface=bond0", wrong)); err == nil {
 			t.Errorf("%s is taken as %+v", wrong, o.nat)
 		}

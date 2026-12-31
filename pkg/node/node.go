@@ -186,7 +186,18 @@ type Node struct {
 	checked []v1alpha1.Checked
 	// wayOut is what there is to say of the way out. waysKnown: what was translated before the agent started is in the record.
 	wayOut    *v1alpha1.WayOutStatus
+	counts    []wayCounts // the same in numbers, for each family
 	waysKnown bool
+	// blocks is for what follows, and is held while blocks of ports are given out, taken back and translated. It is not held while
+	// OVN is waited for: then VMs may need more too. Take it before mu.
+	blocks sync.Mutex
+	// way is the last pass that gave out blocks. unsure: what is translated may not be what the record says.
+	way    *ways
+	unsure bool
+	// looked is what the looks at the connections found, and blind why the last one found nothing.
+	looked map[side]look
+	shares map[nat.Block]int // of new connections, for those that have several blocks
+	blind  error
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
@@ -248,7 +259,7 @@ func New(cfg Config) (*Node, error) {
 func (n *Node) Run(ctx context.Context) {
 	n.follow.run(ctx)
 	var wg sync.WaitGroup
-	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.checkAlways, n.reportAlways} {
+	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.growAlways, n.checkAlways, n.reportAlways} {
 		wg.Go(func() { loop(ctx) })
 	}
 	wg.Wait()
@@ -439,9 +450,7 @@ func (n *Node) close(ctx context.Context, local Local, id string) {
 func (n *Node) applyAlways(ctx context.Context) {
 	repeat(ctx, n.work, n.cfg.Repair, func(due bool) error {
 		if due {
-			n.mu.Lock()
-			n.taps++ // compare everything, also if nothing changed
-			n.mu.Unlock()
+			n.compare()
 		}
 		err := n.apply(ctx)
 		if ctx.Err() != nil {
@@ -454,6 +463,13 @@ func (n *Node) applyAlways(ctx context.Context) {
 		}
 		return err
 	})
+}
+
+// compare has the next apply look at everything, also if nothing changed.
+func (n *Node) compare() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.taps++
 }
 
 // repeat calls f after each ring, and when it is due: every so often, and a second after an error. Rings do not put that

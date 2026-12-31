@@ -212,7 +212,7 @@ func TestMeasureWayOut(t *testing.T) {
 			}
 		}
 		began := time.Now()
-		must(t, in("h1", func() error { _, err := w.translators["h1"].Full(w.ctx()); return err }))
+		must(t, in("h1", func() error { _, err := w.translators["h1"].Use(w.ctx(), nil); return err }))
 		took := time.Since(began)
 		count := strings.TrimSpace(on(t, "h1", "cat", "/proc/sys/net/netfilter/nf_conntrack_count"))
 		t.Logf("  %7s: %s, and %d kB of the kernel more than the step before", count, took, kernelMemory(t)-before)

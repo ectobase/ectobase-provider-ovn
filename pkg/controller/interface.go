@@ -358,10 +358,11 @@ func (n *network) offNetwork(ctx context.Context, i *ovnv1alpha1.NetworkInterfac
 
 // wayOutSays is what a host says of an interface, in words.
 var wayOutSays = map[dataplanev1alpha1.WayOutReason]string{
-	dataplanev1alpha1.WayOutNoBlock:     "the host has no ports left for its %s address. It gets some as soon as those of others are free",
-	dataplanev1alpha1.WayOutNoPort:      "nearly all ports for its %s address are in use for one destination. New connections to that may get no answer until others end",
-	dataplanev1alpha1.WayOutHostAddress: "its %s address is also one of the host, so it has no way out there",
-	dataplanev1alpha1.WayOutNotOffered:  "the host offers no way out for its %s address. That is up to the operator",
+	dataplanev1alpha1.WayOutNoBlock:      "the host has no ports left for its %s address. It gets some as soon as those of others are free",
+	dataplanev1alpha1.WayOutNoMoreBlocks: "it needs more ports for its %s address than it has, for one destination, and the host has none left. It gets some as soon as those of others are free. Until then new connections to that may get no answer",
+	dataplanev1alpha1.WayOutNoPort:       "it has as many ports for its %s address as one can get, and nearly all are in use for one destination. New connections to that may get no answer until others end",
+	dataplanev1alpha1.WayOutHostAddress:  "its %s address is also one of the host, so it has no way out there",
+	dataplanev1alpha1.WayOutNotOffered:   "the host offers no way out for its %s address. That is up to the operator",
 }
 
 // noWayOut sets the condition NoWayOut, by what the host of the VM says of the attachment that is on the network.
@@ -393,6 +394,6 @@ func (n *network) noWayOut(ctx context.Context, i *ovnv1alpha1.NetworkInterface)
 		return nil
 	}
 	meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: ovnv1alpha1.ConditionNoWayOut, Status: metav1.ConditionTrue, Reason: reason, ObservedGeneration: i.Generation,
-		Message: "The VM does not get out of its VPC: " + strings.Join(says, "; ") + "."})
+		Message: "The VM does not get out of its VPC, or not everywhere: " + strings.Join(says, "; ") + "."})
 	return nil
 }

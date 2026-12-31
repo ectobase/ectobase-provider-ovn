@@ -152,7 +152,8 @@ spec:
 {{- $_ := set $flags "nat-interface" (required "nat.interface is required with nat.enabled: the interface of the hosts that leads out" .interface) }}
 {{- $_ := set $flags "nat-address-ranges" (join "," .addressRanges) }}
 {{- $_ := set $flags "nat-ports" .ports }}
-{{- $_ := set $flags "nat-ports-per-vm" .portsPerVM }}
+{{- $_ := set $flags "nat-start-ports" .startPorts }}
+{{- $_ := set $flags "nat-max-ports" .maxPorts }}
 {{- $_ := set $flags "nat-vms-per-host" .vmsPerHost }}
 {{- $_ := set $flags "nat-allow-private" (join "," .allowPrivate) }}
 {{- end }}{{- end }}

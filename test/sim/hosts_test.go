@@ -53,13 +53,14 @@ type wire struct {
 	hosts    map[string]*host
 	targets  map[string]bool // the attachments that were made for a live move
 	ill      map[string]bool // the interfaces that do not answer health checks
+	needs    map[string]int  // how many connections to one destination an interface has, if it is more than one
 	mistakes []string
 	asking   sync.WaitGroup
 	cells    atomic.Bool // whether a cell that is cut off has no way to us either
 }
 
 func newWire(w *world) *wire {
-	x := &wire{w: w, hosts: map[string]*host{}, targets: map[string]bool{}, ill: map[string]bool{}}
+	x := &wire{w: w, hosts: map[string]*host{}, targets: map[string]bool{}, ill: map[string]bool{}, needs: map[string]int{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
 	all.Go(func() { x.power(ctx) })
@@ -166,7 +167,7 @@ func (x *wire) add(w *world, c *sim.Cell, h *sim.Host) {
 		Renew:   time.Second, Repair: 10 * time.Second, Patience: 5 * time.Second,
 		BootID: func() (string, error) { return s.boot(), nil },
 		Log:    logr.FromSlogHandler(slog.NewTextHandler(log, nil)),
-		NAT:    natConfig(), Translator: s.ways,
+		NAT:    natConfig(fewBlocks), Translator: s.ways,
 	}
 	x.hosts[name] = s
 }
@@ -239,7 +240,9 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 	if isolated && (err == nil || lacks || says) {
 		return fmt.Errorf("%s is isolated. It gets out: %v. The host says that it does not: %v, the interface: %v", m.Name, err == nil, lacks, says)
 	}
-	if !isolated && (err != nil) != (lacks && says) {
+	// One that needs many ports may lack some, and gets out all the same.
+	more := err == nil && lacks == says && x.needs[string(nic.Status.ID)] > 1
+	if !isolated && !more && (err != nil) != (lacks && says) {
 		return fmt.Errorf("the way out of %s: %w. The host says that there is none: %v, the interface: %v", m.Name, err, lacks, says)
 	}
 	_, err = x.placeLocked(string(nic.Status.ID), !x.ill[string(nic.Status.ID)])

@@ -113,6 +113,7 @@ func newNATWorld(t *testing.T) *natWorld {
 	for h := range w.world.hosts {
 		c := nat.DefaultConfig
 		c.Interface = "wan0"
+		c.StartPorts = 1024 // what give gives
 		w.translators[h], w.ways[h] = &linux.Translator{Config: c, SysctlDir: "/proc/sys/net"}, map[types.UID]int{}
 		t.Cleanup(func() {
 			must(t, in(h, func() error { return w.translators[h].Remove(w.ctx()) }))
@@ -143,8 +144,8 @@ func (w *natWorld) give(g *vm, n int) nat.Block {
 		w.ways[g.host][g.vpc] = len(w.ways[g.host]) + 1
 	}
 	c := w.translators[g.host].Config
-	first := c.First + uint16(n*c.PortsPerVM)
-	b := nat.Block{Address: w.public(g.host, true), First: first, Last: first + uint16(c.PortsPerVM-1)}
+	first := c.First + uint16(n*c.StartPorts)
+	b := nat.Block{Address: w.public(g.host, true), First: first, Last: first + uint16(c.StartPorts-1)}
 	b6 := b
 	b6.Address = w.public(g.host, false)
 	number := w.ways[g.host][g.vpc]

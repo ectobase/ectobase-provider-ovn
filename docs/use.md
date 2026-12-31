@@ -81,7 +81,8 @@ the [hosts offer it](install.md#way-out).
 - `vpcRef` and `type` cannot be changed, and `Shared` is the only type.
 - **It ends with the host.** When a VM moves or starts elsewhere, also live, its connections to the outside end. If the VM sends, it gets a reset at once. **One that only listens hears
   nothing**: use keepalives, or timeouts.
-- **A VM can have about 1,000 connections at once to one destination**, an address with a port, and as many again to the next one. The operator may have chosen another number.
+- **A VM can have about 4,000 connections at once to one destination**, an address with a port, and as many again to the next one. The operator may have chosen another number. It begins with few ports and gets more
+  within about a second when it needs them. So **if a program opens hundreds of connections at the same moment, some of them take a second or two**. Keep connections open and use them again.
 - **A connection that is silent is forgotten**: UDP after 30 seconds, or 2 minutes if there were answers, and TCP after 5 days.
 - **To say where a VM may send**, use [`egress`](#groups) of a security group. Without a group that has it, everything is allowed.
 
@@ -96,7 +97,8 @@ kubectl get networkinterfaces.ovn.ectobase.dev -o json |
 |---|---|---|
 | `NotOffered` | the host has no way out for VMs, or none for IPv4 or for IPv6. The message says for which | when the operator changes that, or on another host |
 | `NoBlock` | the host has no ports left for one more VM | by itself, as soon as others are free |
-| `NoPort` | nearly all ports of this VM are in use for one destination. Other destinations work | by itself, once some of the connections ended |
+| `NoMoreBlocks` | this VM needs more ports for one destination, and the host has none left. What is open goes on, and other destinations work | by itself, as soon as others are free, or once some of the connections ended |
+| `NoPort` | this VM has as many ports as one can get, and nearly all are in use for one destination. Other destinations work | by itself, once some of the connections ended |
 | `HostAddress` | the VM has an address that its host has too | on another host, or with another address |
 
 ## Say who may reach a VM { #groups }

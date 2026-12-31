@@ -315,7 +315,7 @@ func TestWayOutWithGroups(t *testing.T) {
 func TestHostUsesThesePorts(t *testing.T) {
 	w := newNATWorld(t)
 	c := &w.translators["h1"].Config
-	c.PortsPerVM = 4
+	c.StartPorts = 4
 	a := w.boot("a", "one", "a1", 11, "h1")
 	a.place()
 	b := w.give(a, 0)

@@ -28,25 +28,37 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
-// natConfig gives a host 4 blocks of each family, so few that VMs have to wait for one.
-func natConfig() nat.Config {
-	return nat.Config{Interface: "out", First: 40000, Last: 40255, PortsPerVM: 64, VMsPerHost: 4, Wait: 20 * time.Second}
+// fewBlocks are so few of each family that VMs have to wait for one.
+const fewBlocks = 4
+
+// natConfig gives a host so many blocks of each family.
+func natConfig(blocks int) nat.Config {
+	return nat.Config{Interface: "out", First: 40000, Last: uint16(40000 + 64*blocks - 1), //nolint:gosec // few
+		StartPorts: 64, MaxPorts: 256, VMsPerHost: 4, Wait: 20 * time.Second, Idle: 15 * time.Second}
 }
 
 // ways is the translator of a host, and what its kernel has of it. That outlives the agent, but not the host. What was
 // seen of the blocks outlives both. All of it is below wire.mu.
 //
-// Each VM whose port is open sends all the time, to where the port of its VPC leads.
+// Each VM whose port is open sends all the time, to where the port of its VPC leads, by one connection or by as many as wire.needs says.
 type ways struct {
 	h       *host
 	outside []netip.Addr
 
 	applied bool
 	rules   []nat.Mapping
-	open    map[nat.Block]string // the interface that has connections by a block
+	open    map[nat.Block]traffic // the connections by a block
 
-	last map[nat.Block]use
-	back int // how often an interface got the block that waited for it
+	last   map[nat.Block]use
+	back   int      // how often an interface got the block that waited for it
+	broken []string // connections that ended, and whose interface has a way out all the same
+}
+
+// traffic is an interface with some connections to one destination.
+type traffic struct {
+	who  string
+	n    int
+	from nat.From
 }
 
 type use struct {
@@ -56,7 +68,7 @@ type use struct {
 
 func newWays(h *host, n int) *ways {
 	return &ways{h: h, outside: []netip.Addr{netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", n)), netip.MustParseAddr(fmt.Sprintf("2001:db8::%d", n))},
-		open: map[nat.Block]string{}, last: map[nat.Block]use{}}
+		open: map[nat.Block]traffic{}, last: map[nat.Block]use{}}
 }
 
 // offLocked: the host lost its power.
@@ -66,22 +78,22 @@ func (k *ways) offLocked() {
 }
 
 func (k *ways) endLocked(ends func(nat.Block) bool) {
-	for b, who := range k.open {
+	for b, t := range k.open {
 		if ends(b) {
-			k.last[b] = use{who, time.Now()}
+			k.last[b] = use{t.who, time.Now()}
 			delete(k.open, b)
 		}
 	}
 }
 
-// ruleLocked is where the packets of an interface go.
-func (k *ways) ruleLocked(vpc types.UID, a netip.Addr) (nat.Block, bool) {
+// rulesLocked is where the packets of an interface go.
+func (k *ways) rulesLocked(vpc types.UID, a netip.Addr) (all []nat.Mapping) {
 	for _, m := range k.rules {
 		if number := k.h.sees.VPCs[vpc].WayOut; number != 0 && m.VPC == number && m.Inner == a {
-			return m.Block, true
+			all = append(all, m)
 		}
 	}
-	return nat.Block{}, false
+	return all
 }
 
 // talkLocked has each VM send something, and checks by whose block that goes.
@@ -93,36 +105,61 @@ func (k *ways) talkLocked() (wrong []string) {
 				continue
 			}
 			for _, s := range e.Addresses {
-				b, goes := k.ruleLocked(uid, netip.MustParseAddr(s))
-				if !goes {
+				rules := k.rulesLocked(uid, netip.MustParseAddr(s))
+				if len(rules) == 0 {
 					continue
 				}
-				if vpc.NAT != dataplanev1alpha1.NATShared {
-					wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and its VPC is isolated", k.h.name, name, b))
-				}
-				if other := by[b]; other != "" {
-					wrong = append(wrong, fmt.Sprintf("%s: %s and %s both have %s", k.h.name, name, other, b))
-				}
-				by[b] = name
-				other, open := k.open[b]
-				if open && other != name {
-					wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and connections of %s are open", k.h.name, name, b, other))
-				}
-				if was := k.last[b]; was.who != "" && time.Since(was.at) < natConfig().Wait {
-					if was.who != name {
-						wrong = append(wrong, fmt.Sprintf("%s: %s has %s %s after %s", k.h.name, name, b, time.Since(was.at), was.who))
-					} else if !open {
-						k.back++
+				// It opens what it needs, by the blocks that take new ones, or closes some of the first ones.
+				// Now and then all connections of one that rests end by themselves, and new ones come in their place.
+				more, had := max(1, k.h.wire.needs[name]), map[nat.Block]int{}
+				for _, m := range rules {
+					if had[m.Block] = k.open[m.Block].n; m.Rests && rand.IntN(20) == 0 {
+						had[m.Block] = 0
 					}
+					more -= had[m.Block]
 				}
-				k.open[b], k.last[b] = name, use{name, time.Now()}
+				for _, m := range rules {
+					b, open := m.Block, k.open[m.Block]
+					n := max(had[b]+more, 0)
+					if more > 0 && !m.Rests {
+						n = min(n, max(b.Size(), had[b]))
+					} else if more > 0 {
+						n = had[b]
+					}
+					more -= n - had[b]
+					if n == 0 && open.n > 0 && open.who == name {
+						k.last[b] = use{name, time.Now()}
+						delete(k.open, b)
+					}
+					if n == 0 {
+						continue
+					}
+					if vpc.NAT != dataplanev1alpha1.NATShared {
+						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and its VPC is isolated", k.h.name, name, b))
+					}
+					if other := by[b]; other != "" {
+						wrong = append(wrong, fmt.Sprintf("%s: %s and %s both have %s", k.h.name, name, other, b))
+					}
+					by[b] = name
+					if open.n > 0 && open.who != name {
+						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and connections of %s are open", k.h.name, name, b, open.who))
+					}
+					if was := k.last[b]; was.who != "" && time.Since(was.at) < natConfig(fewBlocks).Wait {
+						if was.who != name {
+							wrong = append(wrong, fmt.Sprintf("%s: %s has %s %s after %s", k.h.name, name, b, time.Since(was.at), was.who))
+						} else if open.n == 0 {
+							k.back++
+						}
+					}
+					k.open[b], k.last[b] = traffic{name, n, m.From()}, use{name, time.Now()}
+				}
 			}
 		}
 	}
 	return wrong
 }
 
-// heldLocked checks that no interface holds two blocks of a family: when it comes back, it gets the one that waits for it.
+// heldLocked checks that no interface that never needed much holds two blocks of a family: when it comes back, it gets the one that waits for it.
 func (k *ways) heldLocked() (wrong []string) {
 	var rec struct {
 		NAT *nat.Record `json:"nat"`
@@ -141,7 +178,8 @@ func (k *ways) heldLocked() (wrong []string) {
 			continue // anybody's, or found and unknown
 		}
 		o := of{l.Interface, l.Address.Is4()}
-		if other, two := held[o]; two {
+		_, grows := k.h.wire.needs[string(l.Interface)]
+		if other, two := held[o]; two && !grows {
 			wrong = append(wrong, fmt.Sprintf("%s: %s holds two blocks: %+v and %+v", k.h.name, l.Interface, other, l))
 		}
 		held[o] = l
@@ -155,6 +193,7 @@ func (x *wire) traffic(ctx context.Context) {
 		for _, h := range x.all() {
 			x.mu.Lock()
 			wrong := append(h.ways.talkLocked(), h.ways.heldLocked()...)
+			wrong, h.ways.broken = append(wrong, h.ways.broken...), nil
 			x.mu.Unlock()
 			for _, m := range wrong {
 				x.wrong("%s", m)
@@ -182,16 +221,12 @@ func (k *ways) Found(context.Context) (blocks []nat.Block, before bool, err erro
 // Apply is not one step: the agent may die in between, or something may fail.
 func (k *ways) Apply(ctx context.Context, want nat.State) error {
 	x := k.h.wire
-	type inner struct {
-		vpc int
-		a   netip.Addr
-	}
-	blocks, inners := map[nat.Block]bool{}, map[inner]bool{}
+	blocks := map[nat.Block]bool{}
 	for _, m := range want.Mappings {
-		if blocks[m.Block] || inners[inner{m.VPC, m.Inner}] {
+		if blocks[m.Block] {
 			x.wrong("%s: two of these are the same: %+v", k.h.name, want.Mappings)
 		}
-		blocks[m.Block], inners[inner{m.VPC, m.Inner}] = true, true
+		blocks[m.Block] = true
 	}
 	x.mu.Lock()
 	k.applied, k.rules = true, slices.Clone(want.Mappings)
@@ -209,11 +244,38 @@ func (k *ways) Apply(ctx context.Context, want nat.State) error {
 	if ctx.Err() != nil { // the host has no power any more
 		return ctx.Err()
 	}
+	for b, t := range k.open {
+		if there := slices.ContainsFunc(k.rules, func(m nat.Mapping) bool { return m.From() == t.from }); there && !blocks[b] {
+			k.broken = append(k.broken, fmt.Sprintf("%s: %d connections of %s end, and it is there", b, t.n, t.who))
+		}
+	}
 	k.endLocked(func(b nat.Block) bool { return !blocks[b] })
 	return nil
 }
 
-func (k *ways) Full(context.Context) ([]nat.Mapping, error) { return nil, nil }
+func (k *ways) Busy(context.Context) (all []nat.From, err error) {
+	k.h.wire.mu.Lock()
+	defer k.h.wire.mu.Unlock()
+	for _, t := range k.open {
+		if t.n > 1 && !slices.Contains(all, t.from) {
+			all = append(all, t.from)
+		}
+	}
+	return all, nil
+}
+
+func (k *ways) Use(_ context.Context, of []nat.From) (nat.Use, error) {
+	k.h.wire.mu.Lock()
+	defer k.h.wire.mu.Unlock()
+	u := nat.Use{Most: map[nat.From]int{}, Open: map[nat.Block]int{}}
+	for b, t := range k.open {
+		if of == nil || slices.Contains(of, t.from) {
+			u.Open[b] = t.n
+			u.Most[t.from] += t.n
+		}
+	}
+	return u, nil
+}
 
 func (k *ways) Remove(ctx context.Context) error { return k.Apply(ctx, nat.State{}) }
 
@@ -225,7 +287,7 @@ func (k *ways) getsOutLocked(name string) error {
 			continue
 		}
 		for _, s := range e.Addresses {
-			if _, goes := k.ruleLocked(uid, netip.MustParseAddr(s)); !goes {
+			if len(k.rulesLocked(uid, netip.MustParseAddr(s))) == 0 {
 				return fmt.Errorf("%s has no way out of %s from %s", name, k.h.name, s)
 			}
 		}
@@ -255,7 +317,7 @@ func (x *wire) lacks(ctx context.Context, host, name string) (bool, error) {
 func (x *wire) unused(hosts []dataplanev1alpha1.HostState) (left []string) {
 	for _, hs := range hosts {
 		s := hs.Status.WayOut
-		if s == nil || s.Message != "" || len(s.Without) > 0 || len(s.Blocks) != 2 || slices.ContainsFunc(s.Blocks, func(b dataplanev1alpha1.WayOutBlocks) bool { return b.Total != 4 || b.Free != b.Total }) {
+		if s == nil || s.Message != "" || len(s.Without) > 0 || len(s.Blocks) != 2 || slices.ContainsFunc(s.Blocks, func(b dataplanev1alpha1.WayOutBlocks) bool { return b.Total < fewBlocks || b.Free != b.Total }) {
 			left = append(left, fmt.Sprintf("the ways out of %s: %+v", hs.Name, s))
 		}
 	}
@@ -433,8 +495,8 @@ func (f *fleet) shut(names ...string) {
 						return fmt.Errorf("%s: %s has %q, and the port %d", h.name, uid, vpc.NAT, vpc.WayOut)
 					}
 				}
-				for b, who := range h.ways.open {
-					if who == id {
+				for b, t := range h.ways.open {
+					if t.who == id {
 						return fmt.Errorf("%s: %s is open", h.name, b)
 					}
 				}
@@ -442,4 +504,98 @@ func (f *fleet) shut(names ...string) {
 			return nil
 		})
 	}
+}
+
+// blocksOf is how many blocks an interface has on a host, of both families, and how many connections.
+func (k *ways) blocksOfLocked(id string) (blocks, open int) {
+	for uid, vpc := range k.h.sees.VPCs {
+		if e, there := vpc.Endpoints[id]; there {
+			for _, s := range e.Addresses {
+				blocks += len(k.rulesLocked(uid, netip.MustParseAddr(s)))
+			}
+		}
+	}
+	for _, t := range k.open {
+		if t.who == id {
+			open += t.n
+		}
+	}
+	return blocks, open
+}
+
+// TestWaysGrow: VMs need many ports now and few then, while programs of the provider and hosts die, and others start and move. Each
+// has what it needs after a while, or the host says that there is no more. No connection of them ends for it, and at the end each
+// has given back all but its first block. wire checks who has what.
+func TestWaysGrow(t *testing.T) {
+	w := start(t, sim.Options{Cells: 1, HostsPerCell: 2}, 1, "--leader-elect=false")
+	calm := w.unrest()
+	f := w.fleet("grows-")
+	f.open()
+	names := []string{"a", "b", "c"}
+	f.start(names...)
+	f.connected(names...)
+	id := func(name string) string { return string(w.interfaceOf(f.machines[name]).Status.ID) }
+	need := func(name string, n int) {
+		w.wire.mu.Lock()
+		defer w.wire.mu.Unlock()
+		w.wire.needs[id(name)] = n
+	}
+	// has waits until the blocks and connections of a VM are as wanted.
+	has := func(name, what string, ok func(blocks, open int, h *host) bool) {
+		t.Helper()
+		m, id := f.machines[name], id(name)
+		w.until(name+" "+what, func(ctx context.Context) error {
+			if err := w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+				return err
+			}
+			for _, h := range w.wire.all() {
+				if h.sim.Name() == m.Status.Host {
+					w.wire.mu.Lock()
+					blocks, open := h.ways.blocksOfLocked(id)
+					w.wire.mu.Unlock()
+					if !ok(blocks, open, h) {
+						return fmt.Errorf("it has %d blocks and %d connections on %s", blocks, open, h.name)
+					}
+					return nil
+				}
+			}
+			return errors.New("it runs nowhere")
+		})
+	}
+	served, refused, moves := 0, 0, 0
+	for began := time.Now(); time.Since(began) < 3*time.Minute; {
+		for _, name := range names {
+			n := []int{0, 40, 100, 200}[rand.IntN(4)]
+			need(name, n)
+			m := f.machines[name]
+			has(name, fmt.Sprintf("has %d connections", n), func(blocks, open int, h *host) bool {
+				if blocks >= 2 && open >= 2*max(n, 1) {
+					served++
+					return true
+				}
+				no, err := w.wire.lacks(t.Context(), m.Status.Host, id(name))
+				if err == nil && no {
+					refused++
+				}
+				return err == nil && no
+			})
+		}
+		if rand.IntN(4) == 0 {
+			moves++
+			name := names[rand.IntN(len(names))]
+			f.moves(name)
+			f.connected(name)
+		}
+	}
+	t.Logf("something died %d times, a VM had what it needed %d times, there was not enough %d times, and one moved %d times", calm(), served, refused, moves)
+	if served == 0 || refused == 0 {
+		t.Error("this tests little")
+	}
+	for _, name := range names {
+		need(name, 10)
+	}
+	for _, name := range names {
+		has(name, "gives back what it does not need", func(blocks, _ int, _ *host) bool { return blocks == 2 })
+	}
+	f.end()
 }

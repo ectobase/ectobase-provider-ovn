@@ -157,29 +157,47 @@ nat:
     for c in iptables ip6tables; do $c -I DOCKER-USER -i ovnout+ -j ACCEPT; $c -I DOCKER-USER -o ovnout+ -j ACCEPT; done
     ```
 
-**How many VMs get out.** Each interface of a VM gets a block of ports, 1,024 by default. That many connections it can have at once **to the same destination**, which is an
-address with a port, and as many again to the next one. This is how many **interfaces** of one host get out at once, with the 32,768 ports of the default. A VM with two
-interfaces takes two. **Only interfaces of a VPC with a `NATGateway` count**: those of an isolated one take none.
+**How many VMs get out.** Each interface of a VM has 64 ports of an address of the host at first. With so many ports it can have as many connections at once **to the same destination**, which is an
+address with a port, and as many again to the next one. When half of them are in use for one destination, it gets as many again as it has, up to 4,096. What it has not needed for five minutes
+goes back. A VM with two interfaces counts twice. **Only interfaces of a VPC with a `NATGateway` count**: those of an isolated one take none.
 
-| `nat.portsPerVM` | one address | two addresses | four addresses |
+| Connections to one destination at the same time | Ports that the interface has |
+|---|---|
+| up to 31 | 64 |
+| up to 63 | 128 |
+| up to 127 | 256 |
+| up to 255 | 512 |
+| up to 511 | 1,024 |
+| up to 1,023 | 2,048 |
+| more | 4,096 |
+
+An address has 32,768 ports with the default of `nat.ports`. So this many interfaces get out at once, if none needs more than it has at first:
+
+| `nat.startPorts` | one address | two addresses | four addresses |
 |---|---|---|---|
-| 1,024 | 32 | 64 | 128 |
-| 512 | 64 | 128 | 256 |
+| 64 | 512 | 1,024 | 2,048 |
+| 128 | 256 | 512 | 1,024 |
 | 256 | 128 | 256 | 512 |
 
-**Size it like this.** A block of an interface that is gone waits for ten minutes, as answers to it may still come. Only the same interface gets it back before that, for example when its VM starts again.
+**Size it like this.** Ports of an interface that is gone, or that gave them back, wait for ten minutes, as answers to them may still come. Only the same interface gets them back before that, for example when its VM starts again.
 So for each family:
 
-> blocks = interfaces of VPCs with a `NATGateway` on the host at the same time + different new ones of them that come to it within ten minutes
+> ports = those of all interfaces of VPCs with a `NATGateway` on the host at the same time + those of different ones that went from it within ten minutes
 
-An interface that moves in from another host counts as new, and so do all interfaces of a VPC that gets its `NATGateway`. If this is more than the table gives, take more addresses in `nat.addressRanges`, or a smaller `nat.portsPerVM`.
+An interface that moves in from another host counts as new, and so do all interfaces of a VPC that gets its `NATGateway`. Two more things to know:
 
-*Example:* up to 40 such interfaces run on a host, and at busy times 20 new ones come within ten minutes, in place of others. That is 60 blocks. One address with 1,024 ports for each has 32, which is too few.
-Two addresses have 64, and so has one address with 512 ports for each.
+- **First come, first served.** There is no reserve for new VMs. A few VMs with very many connections can take what is there, and then a new one has no way out until something is free. The interface says `NoBlock`, or
+  `NoMoreBlocks` if it has some and needs more. [Watch it](operate.md#way-out-metrics), and have some room.
+- **If it is too little**, take more addresses in `nat.addressRanges`, or a smaller `nat.maxPorts`, so that one VM takes less. A larger `nat.startPorts` is for VMs that open more than about 30 connections to one
+  destination at once: those beyond their ports wait for about a second, as most programs ask again then.
+
+*Example:* up to 40 such interfaces run on a host, and at busy times 20 new ones come within ten minutes, in place of others. Five of them have 500 connections to one database each, the others few. That is
+55 × 64 + 5 × 1,024 = 8,640 ports. One address has 32,768, which is enough, also if ten more VMs begin to need 1,024. *Many VMs:* 400 on a host, and 50 new ones within ten minutes, take
+450 × 64 = 28,800 ports at first. That leaves room for only about four VMs with 1,024. Take two addresses.
 
 - **IPv4 and IPv6 count apart**, each with its own addresses.
-- **Set `nat.vmsPerHost` to how many blocks a host has to have**, 24 by default. If the values are not enough for that, no VM of the host gets a way out, and its
-  [`HostState`](operate.md#way-out) says which values would do. The agent never makes the blocks smaller by itself.
+- **Set `nat.vmsPerHost` to how many interfaces have to get out of a host at first**, 24 by default. If the values are not enough for that, no VM of the host gets a way out, and its
+  [`HostState`](operate.md#way-out) says which values would do. The agent never gives a VM less than that by itself, unless nothing else is left.
 - **`nat.ports` may be ports that the host uses too**, as the default is. Neither gets the answers of the other. What the host has in use for a destination, a VM lacks there.
 
 **What VMs reach:** public addresses. Not private, link-local, shared (`100.64.0.0/10`) and multicast ones, and also not by the detour of an IPv6 address that contains one. Open private
@@ -204,6 +222,7 @@ The agent uses these on the host. Leave them to it: the marks and routing tables
 | `node.flags.vm-packets-per-vcpu`, `vm-packets-max` | 0, no limit | [a VM that floods](how-it-works/limits.md#flood) |
 | `node.flags.vm-connections-per-vcpu`, `vm-connections-max` | 8000, 32000 | [how many connections a VM may have](how-it-works/limits.md#connections) |
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
+| `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |

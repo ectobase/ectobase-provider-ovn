@@ -32,6 +32,9 @@ An update to another version of OVN or Open vSwitch was not tried yet.
 [When something is away](how-it-works/index.md#away) says what goes on and what waits. Nothing needs a step of yours: each part goes on where it was once it
 is back.
 
+**A host may need about a minute.** One that the others stopped talking to, as a VM of it was fenced, takes part again by itself within about a minute after its connection is back. A new host gets its first VM after about a minute too.
+It was 49 to 61 seconds in our measurement: when nothing changes, the provider's API tells a host only about once a minute how far it is, and the host waits for that.
+
 ## Look at a host { #host }
 
 ```sh
@@ -50,22 +53,22 @@ Only VPCs with a [`NATGateway`](use.md#way-out) take part in this. To see which 
 kubectl --context central get natgateways.ovn.ectobase.dev -A
 ```
 
-How many blocks of ports a host has, how many are free, and which VMs have none, [as the controller](#as-controller):
+How many blocks of ports a host has, how many are free, and which VMs have none or too few, [as the controller](#as-controller):
 
 ```sh
 ovn get hoststates.dataplane.ovn.ectobase.dev cell-a.host-1 -o jsonpath='{.status.wayOut}'
 ```
 
-`free` counts what every VM may have. The others are in use, or wait for ten minutes after their VM went. If something is wrong, such as forwarding that is off, `message` says so. The host
+A block here is what a VM has [at first](install.md#way-out), 64 ports. `free` counts what every VM may have. The others are in use, or wait for ten minutes after a VM went or gave them back. If something is wrong, such as forwarding that is off, `message` says so. The host
 stays ready for VMs, as they still reach their VPC.
 
-**If `free` gets near 0**, the next new VM may find no block. It runs, its interface says `NoBlock`, and it gets one by itself when a wait ends. To have more, name more addresses in
-`nat.addressRanges`, or set a smaller `nat.portsPerVM`: [how to size it](install.md#way-out).
+**If `free` gets near 0**, the next new VM may find no block, and one that needs more ports may not get them. Both run on, and their interfaces say `NoBlock` or `NoMoreBlocks`. They get ports by
+themselves when a wait ends, who has nothing first. To have more, name more addresses in `nat.addressRanges`, or set a smaller `nat.maxPorts`: [how to size it](install.md#way-out).
 
 | What you do | What happens |
 |---|---|
 | restart or update the agent, OVN or Open vSwitch | open connections go on |
-| change `nat.portsPerVM` or `nat.ports` | it counts for new VMs. One that runs keeps its ports |
+| change `nat.startPorts`, `nat.maxPorts` or `nat.ports` | it takes nothing from a VM that runs. The first counts for new VMs, the others also for what a VM gets from then on |
 | take away an address of the host, or leave it out of `nat.addressRanges` | the connections by that address end, and its VMs get ports of another one |
 | `nat.enabled: false` | all connections to the outside end, and all rules go. The interfaces of VPCs with a `NATGateway` say `NotOffered` |
 
@@ -75,13 +78,54 @@ stays ready for VMs, as they still reach their VPC.
 | delete the last one of a VPC | its connections to the outside end, and its blocks wait for ten minutes |
 | make it again before that | each interface gets the block that it had |
 
-**When something fails**, all of this mends itself:
+### Watch it { #way-out-metrics }
+
+The agent of each host has metrics for Prometheus. They are off, as those of the controller are. This turns them on, at a port of the host that you choose. Everybody who reaches that port
+can read them:
+
+```yaml
+node:
+  flags:
+    metrics-bind-address: ":9464"
+```
+
+| Metric | What it is |
+|---|---|
+| `ectobase_ovn_way_out_ports{family, state}` | how many ports are `used`, `waiting` for ten minutes after that, or `free` |
+| `ectobase_ovn_way_out_interfaces{family}` | how many interfaces have ports |
+| `ectobase_ovn_way_out_interfaces_at_most{family}` | how many of them have the most that one can get |
+| `ectobase_ovn_way_out_interfaces_without{family, reason}` | how many have no way out, or not for all that they want, by [reason](use.md#way-out) |
+
+None has a label for a VM, as these would grow without end. Which VMs it is, is in the `HostState`, and in the condition `NoWayOut` of their interfaces. These alerts are a good start:
+
+```yaml
+groups:
+  - name: ectobase-ovn
+    rules:
+      - alert: WayOutIsMissing            # somebody notices it now
+        expr: sum by (instance, family, reason) (ectobase_ovn_way_out_interfaces_without) > 0
+        for: 5m
+      - alert: WayOutNearlyFull           # name more addresses before that
+        expr: >
+          sum by (instance, family) (ectobase_ovn_way_out_ports{state="free"})
+            / sum by (instance, family) (ectobase_ovn_way_out_ports) < 0.2
+        for: 10m
+      - alert: WayOutOneTakesMuch         # a VM with thousands of connections to one destination: is it meant to?
+        expr: ectobase_ovn_way_out_interfaces_at_most > 0
+        for: 1h
+```
+
+`HostAddress` and `NotOffered` do not end by themselves. If you offer only one of IPv4 and IPv6 on purpose, leave out `NotOffered` in the first one.
+
+### When something fails { #way-out-fails }
+
+All of this mends itself:
 
 | What fails | What breaks | For how long |
 |---|---|---|
 | a host is lost | the connections of its VMs to the outside end | they get out again once they run on another host |
 | a host starts again | the same. All blocks that were in use or waited there wait anew, each for its own interface. Others get only those that were free | ten minutes from the start |
-| the agent stops | nothing that is open. New VMs, changes, and the repair of rules that somebody removed wait | until it runs again |
+| the agent stops | nothing that is open. New VMs, more ports for a VM that needs them, changes, and the repair of rules that somebody removed wait | until it runs again |
 | the provider is away | nothing that is open. A `NATGateway` that is made or deleted has no effect yet. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
 | [a restore](#restore) of the provider's etcd | nothing that is open, if the network of the VM and the `NATGateway` [are in the backup](#restore). New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew |
 

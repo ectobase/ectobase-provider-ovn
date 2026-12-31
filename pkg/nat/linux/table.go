@@ -71,12 +71,116 @@ func joined[T any](all []T, f func(T) string) string {
 	return strings.Join(s, ", ")
 }
 
-// table is the script for nft that replaces our table, in one transaction. No packet meets a part of it, and open
-// connections go on: what they are translated to is with the kernel's connections.
-//
-// "accept" ends only our own chain: whatever another table drops is dropped. And "drop" here is final.
-func (t *Translator) table(want nat.State) string {
+// vm is an address in a VPC, with all its blocks.
+type vm struct {
+	nat.From
+	blocks []nat.Mapping
+}
+
+func vmsOf(all []nat.Mapping) (vms []vm) {
+	all = slices.Clone(all)
+	slices.SortFunc(all, func(a, b nat.Mapping) int {
+		return cmp.Or(cmp.Compare(a.VPC, b.VPC), a.Inner.Compare(b.Inner), a.Address.Compare(b.Address), cmp.Compare(a.First, b.First))
+	})
+	for _, m := range all {
+		if len(vms) == 0 || vms[len(vms)-1].From != m.From() {
+			vms = append(vms, vm{From: m.From()})
+		}
+		last := &vms[len(vms)-1]
+		last.blocks = append(last.blocks, m)
+	}
+	return vms
+}
+
+// chain is the name of the one that translates for it.
+func (m vm) chain() string {
+	return fmt.Sprintf("vpc%d-%s", m.VPC, strings.ReplaceAll(m.Inner.String(), ":", "_"))
+}
+
+// ports are those for new connections.
+func (m vm) ports() (n int) {
+	for _, b := range m.blocks {
+		if !b.Rests {
+			n += b.Size()
+		}
+	}
+	return n
+}
+
+// byChance are the rules that take one of the blocks, each as often as its share. The largest is first, so most connections
+// meet one or two of them. One rule with a map would do, but nft has none for IPv6 with an address and ports.
+func (m vm) byChance(l3 string) (rules []string) {
+	open := slices.DeleteFunc(slices.Clone(m.blocks), func(b nat.Mapping) bool { return b.Rests })
+	left := 0
+	for i, b := range open {
+		if b.Share == 0 {
+			open[i].Share = b.Size()
+		}
+		left += open[i].Share
+	}
+	slices.SortStableFunc(open, func(a, b nat.Mapping) int { return cmp.Compare(b.Share, a.Share) })
+	for i, b := range open {
+		chance, to := "", b.Address.String()
+		if i < len(open)-1 {
+			chance = fmt.Sprintf("numgen random mod %d < %d ", left, b.Share)
+		}
+		if b.Address.Is6() {
+			to = "[" + to + "]"
+		}
+		rules = append(rules, fmt.Sprintf("%ssnat %s to %s:%d-%d", chance, l3, to, b.First, b.Last))
+		left -= b.Share
+	}
+	return rules
+}
+
+// busyAt is with how many new connections somebody is busy who has this many ports: so few that between two looks at all connections
+// (nat.Look) nobody uses more than 0.41 of them without being busy.
+func busyAt(ports int) (rate, burst int) { return max(1, ports/64), max(1, ports/4) }
+
+// table is our table as nft reads it. Each address of a VPC has a chain, and all else is before those or after them.
+type table struct {
+	before, after string
+	chains        []chain
+}
+
+type chain struct{ name, rules string }
+
+const headline = "table inet " + tableName
+
+// whole is the script that replaces our table, in one transaction. No packet meets a part of it, and open connections go on: what they
+// are translated to is with the kernel's connections.
+func (t *table) whole() string {
 	s := &strings.Builder{}
+	fmt.Fprintf(s, "%s\ndelete %s\n%s {\n%s", headline, headline, headline, t.before)
+	for _, c := range t.chains {
+		fmt.Fprintf(s, "\tchain %s {\n%s\t}\n", c.name, c.rules)
+	}
+	s.WriteString(t.after + "}\n")
+	return s.String()
+}
+
+// since is the script for a table that is as old says. If only blocks of VMs differ, it changes only their chains: with 1,000 VMs
+// the whole takes the kernel a third of a second, and it would forget who is busy.
+func (t *table) since(old *table) string {
+	if old == nil || t.before != old.before || t.after != old.after || !slices.EqualFunc(t.chains, old.chains, func(a, b chain) bool { return a.name == b.name }) {
+		return t.whole()
+	}
+	flush, fill := &strings.Builder{}, &strings.Builder{}
+	for i, c := range t.chains {
+		if c.rules != old.chains[i].rules {
+			fmt.Fprintf(flush, "flush chain inet %s %s\n", tableName, c.name)
+			fmt.Fprintf(fill, "\tchain %s {\n%s\t}\n", c.name, c.rules)
+		}
+	}
+	if fill.Len() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s%s {\n%s}\n", flush, headline, fill)
+}
+
+// table says how it has to be. "accept" ends only our own chain: whatever another table drops is dropped. And "drop" here is final.
+func (t *Translator) table(want nat.State) *table {
+	r, s := &table{}, &strings.Builder{}
 	p := func(format string, args ...any) { fmt.Fprintf(s, format+"\n", args...) }
 	set := func(name, kind string, elements string) {
 		if elements != "" {
@@ -84,28 +188,32 @@ func (t *Translator) table(want nat.State) string {
 		}
 		p("\tset %s { type %s;%s }", name, kind, elements)
 	}
-	vpcs, mappings := slices.Sorted(slices.Values(want.VPCs)), slices.Clone(want.Mappings)
-	slices.SortFunc(mappings, func(a, b nat.Mapping) int { return cmp.Or(cmp.Compare(a.VPC, b.VPC), a.Inner.Compare(b.Inner)) })
+	vpcs, vms := slices.Sorted(slices.Values(want.VPCs)), vmsOf(want.Mappings)
 	never := slices.Clone(want.Never)
 	slices.SortFunc(never, netip.Addr.Compare)
 	never = slices.Compact(never)
 	all, out := fmt.Sprintf("%q", nat.PortPrefix+"*"), fmt.Sprintf("%q", t.Interface)
 
-	p("table inet %s\ndelete table inet %s\ntable inet %s {", tableName, tableName, tableName)
+	// One set for all: with one in each rule, the time to write them would grow with the square of their number.
+	p("\tset protocols { type inet_proto; elements = { tcp, udp, icmp, icmpv6 }; }")
 	for _, v4 := range []bool{true, false} {
 		n, kind, l3, world := "4", "ipv4_addr", "ip", ""
 		if !v4 {
 			n, kind, l3 = "6", "ipv6_addr", "ip6"
 			world = joined(world6, netip.Prefix.String)
 		}
-		mine := family(mappings, func(m nat.Mapping) netip.Addr { return m.Inner }, v4)
+		mine := family(vms, func(m vm) netip.Addr { return m.Inner }, v4)
 		var public []netip.Addr
 		for _, m := range mine {
-			public = append(public, m.Address)
+			for _, b := range m.blocks {
+				public = append(public, b.Address)
+			}
 		}
 		slices.SortFunc(public, netip.Addr.Compare)
-		set("vms"+n, "ifname . "+kind, joined(mine, func(m nat.Mapping) string { return fmt.Sprintf("%q . %s", nat.Port(m.VPC), m.Inner) }))
-		set("known"+n, "mark . "+kind, joined(mine, func(m nat.Mapping) string { return fmt.Sprintf("%#x . %s", markOf(m.VPC), m.Inner) }))
+		set("vms"+n, "ifname . "+kind, joined(mine, func(m vm) string { return fmt.Sprintf("%q . %s", nat.Port(m.VPC), m.Inner) }))
+		set("known"+n, "mark . "+kind, joined(mine, func(m vm) string { return fmt.Sprintf("%#x . %s", markOf(m.VPC), m.Inner) }))
+		// Who opens many connections (busy). It is there for two looks of the agent.
+		p("\tset busy%s { type mark . %s; flags dynamic, timeout; timeout 1s; size 65536; }", n, kind)
 		set("public"+n, kind, joined(slices.Compact(public), netip.Addr.String))
 		set("never"+n, kind, joined(family(never, func(a netip.Addr) netip.Addr { return a }, v4), netip.Addr.String))
 		set("open"+n, kind+"; flags interval", joined(family(t.AllowPrivate, netip.Prefix.Addr, v4), netip.Prefix.String))
@@ -195,13 +303,30 @@ func (t *Translator) table(want nat.State) string {
 	p("\t}")
 	// Before the chains of others, such as the masquerade of Docker or Kubernetes: the first one that translates counts,
 	// and theirs would take a port of somebody else's block.
-	p("\tchain translate { type nat hook postrouting priority srcnat - 1; policy accept;")
-	for _, m := range mappings {
-		l3, protocols, to := "ip", "tcp, udp, icmp", m.Address.String()
+	r.before = s.String()
+	for _, m := range vms {
+		l3, n := "ip", "4"
 		if m.Inner.Is6() {
-			l3, protocols, to = "ip6", "tcp, udp, icmpv6", "["+to+"]"
+			l3, n = "ip6", "6"
 		}
-		p("\t\tiifname %q %s saddr %s meta l4proto { %s } snat %s to %s:%d-%d", nat.Port(m.VPC), l3, m.Inner, protocols, l3, to, m.First, m.Last)
+		s.Reset()
+		// It sees only the first packet of each connection.
+		if ports := m.ports(); ports < t.MaxPorts {
+			rate, burst := busyAt(ports)
+			p("\t\tlimit rate over %d/second burst %d packets update @busy%s { meta mark . %s saddr }", rate, burst, n, l3)
+		}
+		for _, rule := range m.byChance(l3) {
+			p("\t\tmeta l4proto @protocols %s", rule)
+		}
+		r.chains = append(r.chains, chain{m.chain(), s.String()})
+	}
+	s.Reset()
+	p("\tchain translate { type nat hook postrouting priority srcnat - 1; policy accept;")
+	for _, v4 := range []bool{true, false} {
+		l3 := map[bool]string{true: "ip", false: "ip6"}[v4]
+		if mine := family(vms, func(m vm) netip.Addr { return m.Inner }, v4); len(mine) > 0 {
+			p("\t\tiifname . %s saddr vmap { %s }", l3, joined(mine, func(m vm) string { return fmt.Sprintf("%q . %s : goto %s", nat.Port(m.VPC), m.Inner, m.chain()) }))
+		}
 	}
 	p("\t}")
 	// Whatever went wrong above: nothing leaves with an inner address. And Open vSwitch gets no mark, as it would look for
@@ -212,6 +337,7 @@ func (t *Translator) table(want nat.State) string {
 	p("\t\tip saddr @public4 accept")
 	p("\t\tip6 saddr @public6 accept")
 	p("\t\tdrop")
-	p("\t}\n}")
-	return s.String()
+	p("\t}")
+	r.after = s.String()
+	return r
 }

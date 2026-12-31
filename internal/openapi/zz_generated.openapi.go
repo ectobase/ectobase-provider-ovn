@@ -1740,7 +1740,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutBlocks(ref common
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "WayOutBlocks are the blocks of ports that a host has for its VMs, of one family.",
+				Description: "WayOutBlocks are the blocks of ports that a host has for its VMs, of one family, counted in those that a VM begins with.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"family": {

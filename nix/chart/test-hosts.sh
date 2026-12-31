@@ -326,13 +326,13 @@ way() {
 }
 # public HOST: the addresses of a host on the network outside.
 public() { sed -n "s/^$1 //p" /etc/ways; }
-# gets_out VM HOST: the outside answers it, and knows it by the addresses of the host. It prints the ports.
+# gets_out VM HOST: the outside answers it, and knows it by the addresses of the host. It prints the ports, each with its family.
 gets_out() {
   local seen v4 v6
   read -r v4 v6 < <(public "$2")
   seen=$(way "$1" | tr " " "\n" | grep -v "^\(TCP\|UDP\)$")
   [ "$(grep -c "^$v4:" <<< "$seen")" = 8 ] && [ "$(grep -cF "[$v6]:" <<< "$seen")" = 8 ] || return 1
-  grep -o "[0-9]*$" <<< "$seen" | sort -un
+  { sed -n "s/^$v4:/4 /p" <<< "$seen"; sed -n "s/^\[$v6\]:/6 /p" <<< "$seen"; } | sort -u
 }
 # opens TENANT: its VPC has a way out from now on.
 opens() {
@@ -358,7 +358,12 @@ no_way_out() {
   [ "${1#*/}" != web ] && [ "${1#*/}" != other ] || nic=kept
   kubectl -n "${1%/*}" get networkinterfaces.ovn.ectobase.dev "$nic" -o json | jq -r ".status.conditions[] | select(.type == \"NoWayOut\") | .reason"
 }
-blocks_of() { gets_out "$1" "$2" | awk "{print int((\$1 - 32768) / 1024)}" | sort -un | xargs; }
+# blocks_of VM HOST: by which blocks of 64 ports it gets out, with IPv4 and with IPv6. It may have more than one of each.
+blocks_of() { gets_out "$1" "$2" | awk "{print \"IPv\" \$1 \":\" int((\$2 - 32768) / 64)}" | sort -u | xargs; }
+# common BLOCKS BLOCKS: those that are in both.
+common() { comm -12 <(tr " " "\n" <<< "$1" | sort -u) <(tr " " "\n" <<< "$2" | sort -u) | xargs; }
+# table_of HOST: the rules of its way out.
+table_of() { kubectl -n "$ns" exec "deployment/ovn-node-$1" -c node -- nft list table inet ectobase-nat; }
 # taken HOST: how many of its blocks are in use or wait, for IPv4.
 taken() { host "$1" | jq ".status.wayOut.blocks[] | select(.family == \"IPv4\") | .total - .free"; }
 
@@ -388,9 +393,9 @@ way-out() {
   until_ok 30 "one/web does not get out again" gets_out one/web host-1
   say "a VPC gets out with a NATGateway, and only then"
   until_ok 30 "one/app does not get out" gets_out one/app host-2
-  # web and other have the same addresses. Each has a block of its own.
+  # web and other have the same addresses. Each has blocks of its own.
   a=$(blocks_of one/web host-1) b=$(blocks_of two/other host-1)
-  [ "$(wc -w <<< "$a")" = 1 ] && [ "$(wc -w <<< "$b")" = 1 ] && [ "$a" != "$b" ] || fail "one/web has the block $a, and two/other $b"
+  [ -n "$a" ] && [ -n "$b" ] && [ -z "$(common "$a" "$b")" ] || fail "one/web has the blocks $a, and two/other $b"
   [ "$(taken host-1)" -ge 2 ] || fail "$(taken host-1) blocks are taken on host-1" # those of VMs that ended before wait
   # Not the host, by any of its addresses, nor another one, nor its Kubernetes.
   for at in $ip:6443 $(public host-1 | cut -d" " -f1):6443 $(kubectl get node hostb -o json | jq -r ".status.addresses[0].address"):10250 10.43.0.1:443; do
@@ -425,8 +430,8 @@ Y
   elsewhere one/mover host-2
   until_ok 30 "one/mover does not get out of host-2 again" gets_out one/mover host-2
   a=$(blocks_of one/mover host-2)
-  [ "$a" = "$b" ] || fail "one/mover is back on host-2, and has the block $a and not $b"
-  say "back on the first host it has the block that waited for it"
+  [ "$(common "$a" "$b")" = "$a" ] || fail "one/mover is back on host-2, and has the blocks $a and not one of $b"
+  say "back on the first host it has a block that waited for it"
   gone one/mover
   kubectl -n one delete networkinterfaces.ovn.ectobase.dev/mover --timeout=60s
   gone one/app
@@ -648,6 +653,13 @@ before-lost() {
   opens one
   boot one/lost Subnet/back host-2
   asks_on one/lost
+  # It needs more than the 64 ports that a VM begins with, so the record of the host has several blocks of it.
+  until_ok 30 "one/lost does not get out" gets_out one/lost host-2
+  guest one/lost "(/carry open 203.0.113.100 7000 23000 40 > /tmp/carry.log 2>&1) &"
+  # shellcheck disable=SC2329 # until_ok calls it
+  more() { [ "$(table_of host-2 | grep -F -A 20 -- "-$(address one/lost IPv4) {" | sed "/^\t}/q" | grep -c snat)" -ge 2 ]; }
+  until_ok 30 "one/lost has 40 connections to one destination, and gets no more ports" more
+  say "a VM has several blocks of ports"
   name one/lost > /run/lost.name
   epoch one/lost > /run/lost.epoch
 }
@@ -657,8 +669,8 @@ back() {
   until_ok 300 "host-2 does not come back" in_service host-2
   say "host-2 is back"
   gone one/lost
-  # The host has a new kernel. Its record still has the block of the lost run, which waits.
-  [ "$(taken host-2)" -ge 1 ] || fail "host-2 forgot who had its blocks"
+  # The host has a new kernel. Its record still has all blocks of the lost run, which wait.
+  [ "$(taken host-2)" -ge 2 ] || fail "host-2 forgot who had its blocks: $(taken host-2) are taken"
   boot one/app Subnet/back host-2
   reaches one/web one/app "$(name one/app)"
   reaches one/app one/web "$(name one/web)"
@@ -667,7 +679,7 @@ back() {
   opens two
   boot two/late Subnet/back host-2
   until_ok 30 "two/late does not get out" gets_out two/late host-2
-  [ "$(blocks_of two/late host-2)" != "$before" ] || fail "two VMs have one block"
+  [ -z "$(common "$(blocks_of two/late host-2)" "$before")" ] || fail "two VMs have one block"
   say "both VPCs get out of the host that was lost"
   gone two/late
   gone one/app
