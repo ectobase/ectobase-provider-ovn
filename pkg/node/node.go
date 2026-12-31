@@ -175,6 +175,8 @@ type Node struct {
 	applied *v1alpha1.Version
 	// trouble is why the host is not ready.
 	trouble string
+	// starts is until when the agent may take to find out how the host is. Zero: it has.
+	starts time.Time
 	// flaw is what is wrong with single VPCs or VMs. The host is ready all the same.
 	flaw string
 	// leftOut are the rules of groups that are not in effect here, and refused the load balancers.
@@ -212,6 +214,7 @@ func New(cfg Config) (*Node, error) {
 	n := &Node{
 		cfg: cfg, work: make(bell, 1), orders: make(bell, 1), news: make(bell, 1),
 		trouble: "the agent starts", noOVN: errors.New("the agent is not connected to OVN yet"), turned: make(chan struct{}), closing: map[string]bool{},
+		starts: time.Now().Add(cfg.Patience),
 	}
 	n.follow = &follower{host: cfg.Host, api: cfg.API, changed: n.work.ring, orders: n.orders.ring}
 	boot, err := cfg.BootID()
@@ -300,6 +303,9 @@ func (n *Node) say(trouble string) {
 	if n.lost != nil {
 		trouble = n.lost.Error()
 	}
+	if trouble == "" {
+		n.starts = time.Time{}
+	}
 	if trouble == n.trouble {
 		return
 	}
@@ -310,6 +316,36 @@ func (n *Node) say(trouble string) {
 	}
 	n.turnLocked()
 	n.news.ring()
+}
+
+// startsLocked is how long the agent may still take to find out how the host is. Until then it says nothing of that: what the last
+// agent set up works on. After a reboot nothing does, but then no VM runs either, and one that comes waits in Attach.
+func (n *Node) startsLocked() time.Duration {
+	if n.lost != nil {
+		return 0
+	}
+	return time.Until(n.starts)
+}
+
+// ready says why the host is not ready. While the agent starts, it finds that out first: core takes a No for its answer until it asks
+// again, and a cell without another host gives a VM away for it.
+func (n *Node) ready(ctx context.Context) error {
+	for {
+		n.mu.Lock()
+		trouble, turned, left := n.trouble, n.turned, n.startsLocked()
+		n.mu.Unlock()
+		if trouble == "" {
+			return nil
+		}
+		if left <= 0 || ctx.Err() != nil {
+			return errors.New(trouble)
+		}
+		select {
+		case <-turned:
+		case <-ctx.Done():
+		case <-time.After(left):
+		}
+	}
 }
 
 func (n *Node) turnLocked() {
@@ -744,7 +780,7 @@ func (n *Node) report(ctx context.Context) error {
 			closed = append(closed, id)
 		}
 	}
-	// Each field is there, as one that is missing would stay what it is.
+	// A field that is missing stays what it is.
 	var wayOut map[string]any
 	if w := n.wayOut; w != nil {
 		wayOut = map[string]any{"blocks": w.Blocks, "message": w.Message, "without": w.Without}
@@ -753,6 +789,11 @@ func (n *Node) report(ctx context.Context) error {
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
 		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
 		"leftOut": n.leftOut, "refused": n.refused, "checked": n.checked, "wayOut": wayOut,
+	}
+	if n.trouble != "" && n.startsLocked() > 0 { // what the last agent said stays, as it is still so: what it applied is in OVN
+		delete(status, "applied")
+		delete(status, "ready")
+		delete(status, "message")
 	}
 	n.mu.Unlock()
 	// Only if it is still the same HostState: another one begins anew.
