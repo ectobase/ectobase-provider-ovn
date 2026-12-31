@@ -400,6 +400,35 @@ func TestTwoAllocators(t *testing.T) {
 	all.Wait()
 }
 
+// Claims are given back while others are made, and the cache has none of them yet: with -race, both look at the same ones.
+func TestLookWhileTaking(t *testing.T) {
+	w := newWorld(t)
+	c, _ := w.lead(false)
+	r := Numbers(2, 200)
+	var all sync.WaitGroup
+	for i := range 20 {
+		v, err := c.Take(t.Context(), "ports-s", fmt.Sprint("gone", i), object, "", r)
+		must(t, err)
+		all.Go(func() {
+			if err := c.Look(t.Context(), "ports-s."+v); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Go(func() {
+		for i := range 40 {
+			if _, err := c.Take(t.Context(), "ports-s", fmt.Sprint("new", i), object, "", r); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	all.Wait()
+	// It is known here that one was given back, though the cache does not have it.
+	if _, err := c.Take(t.Context(), "ports-s", "gone0", object, "2", r); !errors.Is(err, ErrTaken) {
+		t.Errorf("2 was given back, and is given out: %v", err)
+	}
+}
+
 // Owners come and go, caches are behind, leaders die between any two writes, hosts are away and
 // come back. Nobody ever has a value that a host with contact still knows as somebody else's.
 func TestRandom(t *testing.T) {

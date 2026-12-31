@@ -301,12 +301,13 @@ func (c *Claims) Look(ctx context.Context, name string) error {
 	return c.free(ctx, o)
 }
 
-// seen updates what this process still has of a claim that the cache may not have yet.
+// seen updates what this process still has of a claim that the cache may not have yet. It keeps a copy, as the
+// caller goes on with its own.
 func (c *Claims) seen(o *recordv1alpha1.Claim) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.given[o.Name] != nil {
-		c.given[o.Name] = o
+		c.given[o.Name] = o.DeepCopy()
 	}
 }
 
@@ -317,7 +318,11 @@ func (c *Claims) free(ctx context.Context, o *recordv1alpha1.Claim) error {
 		return err
 	}
 	o.Spec.FreedAt = &v
-	return c.cfg.Client.Update(ctx, o)
+	if err := c.cfg.Client.Update(ctx, o); err != nil {
+		return err
+	}
+	c.seen(o)
+	return nil
 }
 
 // Collect deletes the claims that were given back, once each host with contact applied the state
