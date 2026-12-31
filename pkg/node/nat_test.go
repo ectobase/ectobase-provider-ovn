@@ -19,7 +19,8 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
-// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk.
+// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk, and that no connection of a VM
+// that is there ends.
 type kernel struct {
 	t      *testing.T
 	dir    string
@@ -32,6 +33,15 @@ type kernel struct {
 	stays  error         // the rules are written, and the connections do not end
 	takes  time.Duration // how long the connections take to end
 	ended  time.Duration // when they had, the first time that it took long
+	open   []conn
+	whole  int // how often somebody counted all
+}
+
+// conn is a connection to a destination, by a block.
+type conn struct {
+	from nat.From
+	by   nat.Block
+	to   int
 }
 
 func (k *kernel) Host(context.Context) (nat.Host, error) {
@@ -50,7 +60,9 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	r, err := loadRecord(k.dir, k.boot)
 	must(k.t, err)
 	for _, m := range want.Mappings {
-		if r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool { return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC }) {
+		if r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
+			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests
+		}) {
 			k.t.Errorf("%+v is translated, and the record on the disk does not have it", m)
 		}
 	}
@@ -62,10 +74,74 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 		k.ended, err = uptime()
 		must(k.t, err)
 	}
-	return k.stays
+	if k.stays != nil {
+		return k.stays
+	}
+	k.open = slices.DeleteFunc(k.open, func(c conn) bool {
+		by, there := false, false
+		for _, m := range k.rules {
+			by = by || m.From() == c.from && m.Block == c.by
+			there = there || m.From() == c.from
+		}
+		if !by && there {
+			k.t.Errorf("%+v ends, and its VM is there", c)
+		}
+		return !by
+	})
+	return nil
 }
 
-func (k *kernel) Full(context.Context) ([]nat.Mapping, error) { return nil, nil }
+// connect opens a connection as nftables would: the first free port of one of the blocks that take new ones. False: there is none.
+func (k *kernel) connect(from nat.From, to int) bool {
+	k.t.Helper()
+	for _, m := range k.rules {
+		if m.From() != from || m.Rests {
+			continue
+		}
+		n := 0
+		for _, c := range k.open {
+			if c.by == m.Block && c.from != from {
+				k.t.Fatalf("%+v goes by %s, and so does %+v", from, m.Block, c)
+			}
+			if c.by == m.Block && c.to == to {
+				n++
+			}
+		}
+		if n < m.Size() {
+			k.open = append(k.open, conn{from, m.Block, to})
+			return true
+		}
+	}
+	return false
+}
+
+func (k *kernel) Busy(context.Context) (all []nat.From, err error) {
+	for _, c := range k.open {
+		if !slices.Contains(all, c.from) {
+			all = append(all, c.from)
+		}
+	}
+	return all, k.fails
+}
+
+func (k *kernel) Use(_ context.Context, of []nat.From) (nat.Use, error) {
+	u, n := nat.Use{Most: map[nat.From]int{}, Open: map[nat.Block]int{}, Full: map[nat.Block]int{}}, map[conn]int{}
+	if of == nil {
+		k.whole++
+	}
+	for _, c := range k.open {
+		if of != nil && !slices.Contains(of, c.from) {
+			continue
+		}
+		u.Open[c.by]++
+		n[c]++
+		u.Full[c.by] = max(u.Full[c.by], n[c])
+		c.by = nat.Block{}
+		n[c]++
+		u.Most[c.from] = max(u.Most[c.from], n[c])
+	}
+	return u, k.fails
+}
 
 func (k *kernel) Remove(ctx context.Context) error {
 	err := k.Apply(ctx, nat.State{})
@@ -93,7 +169,7 @@ func newWaysHost(t *testing.T) *waysHost {
 	dir := t.TempDir()
 	h := &waysHost{kernel: &kernel{t: t, dir: dir, boot: "one", out: []netip.Addr{netip.MustParseAddr("203.0.113.1")}}, vms: map[string]vmOfWays{}, isolated: map[types.UID]bool{}}
 	h.cfg = Config{Host: "c.h", StateDir: dir, Taps: noOVN{map[string]bool{}}, BootID: func() (string, error) { return h.boot, nil }, Translator: h.kernel,
-		NAT: nat.Config{Interface: "out", First: 40000, Last: 40127, PortsPerVM: 64, VMsPerHost: 2, Wait: time.Hour}}
+		NAT: nat.Config{Interface: "out", First: 40000, Last: 40127, StartPorts: 64, MaxPorts: 1024, VMsPerHost: 2, Wait: time.Hour, Idle: 5 * time.Minute}}
 	h.restart()
 	return h
 }

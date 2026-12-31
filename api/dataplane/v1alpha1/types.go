@@ -372,7 +372,7 @@ type Checked struct {
 	Healthy []Check `json:"healthy,omitempty"`
 }
 
-// WayOutBlocks are the blocks of ports that a host has for its VMs, of one family.
+// WayOutBlocks are the blocks of ports that a host has for its VMs, of one family, counted in those that a VM begins with.
 type WayOutBlocks struct {
 	// Family is IPv4 or IPv6.
 	Family string `json:"family"`
@@ -387,7 +387,10 @@ type WayOutReason string
 const (
 	// WayOutNoBlock: the host has no block of ports left for it. It gets one as soon as one is free.
 	WayOutNoBlock WayOutReason = "NoBlock"
-	// WayOutNoPort: it has a block, and nearly all ports of that are in use for one destination. New connections to that may get no
+	// WayOutNoMoreBlocks: it has a block, needs more ports for one destination, and the host has none left. It gets them as soon as
+	// some are free. Until then new connections to that may get no answer.
+	WayOutNoMoreBlocks WayOutReason = "NoMoreBlocks"
+	// WayOutNoPort: it has as many ports as it can get, and nearly all of them are in use for one destination. New connections to that may get no
 	// answer.
 	WayOutNoPort WayOutReason = "NoPort"
 	// WayOutHostAddress: the address of the interface is also one of the host.

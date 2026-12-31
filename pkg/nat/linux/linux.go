@@ -35,9 +35,11 @@ type Translator struct {
 	// SysctlDir is /proc/sys/net, or where a container has the host's.
 	SysctlDir string
 
-	text, listed string        // the table that was written last, and what nft says of it
-	done         []nat.Mapping // those of the last Apply that ended all other connections
-	cleaned      bool
+	written    *table        // the last one
+	generation uint32        // the one of the kernel's rules with that. Another one: somebody else changed something. 0: not known
+	listed     string        // what nft says of written, or ""
+	done       []nat.Mapping // those of the last Apply that ended all other connections
+	cleaned    bool
 }
 
 var _ nat.Translator = (*Translator)(nil)
@@ -53,13 +55,17 @@ func nft(ctx context.Context, script string, args ...string) (string, error) {
 	return out.String(), nil
 }
 
+// busy is a set in what nft lists. The rules change what is in it.
+var busy = regexp.MustCompile(`(?s)\tset busy[46] \{.*?\n\t\}\n`)
+
 // list is what nft says of our table, or "".
 func list(ctx context.Context) (string, error) {
 	tables, err := nft(ctx, "", "list", "tables", "inet")
 	if err != nil || !strings.Contains(tables+"\n", " "+tableName+"\n") {
 		return "", err
 	}
-	return nft(ctx, "", "--stateless", "list", "table", "inet", tableName)
+	listed, err := nft(ctx, "", "--stateless", "list", "table", "inet", tableName)
+	return busy.ReplaceAllString(listed, ""), err
 }
 
 func (t *Translator) sysctl(family, name string) string {
@@ -156,19 +162,12 @@ func (t *Translator) Apply(ctx context.Context, want nat.State) error {
 	if err := addRules(want.VPCs, t.Interface); err != nil {
 		return err
 	}
-	text := t.table(want)
-	listed, err := list(ctx)
+	// After an error somewhere below, the next one looks at all connections.
+	clean := t.cleaned
+	t.cleaned = false
+	known, err := t.write(ctx, t.table(want))
 	if err != nil {
 		return err
-	}
-	if listed == "" || text != t.text || listed != t.listed {
-		if _, err := nft(ctx, text, "-f", "-"); err != nil {
-			return err
-		}
-		t.text, t.cleaned = text, false
-		if t.listed, err = list(ctx); err != nil {
-			return err
-		}
 	}
 	var missing []error
 	for _, vpc := range want.VPCs {
@@ -184,14 +183,82 @@ func (t *Translator) Apply(ctx context.Context, want nat.State) error {
 	if err := removeRules(want.VPCs, t.Interface); err != nil {
 		return err
 	}
-	if !t.cleaned {
-		if err := endOthers(ctx, want.Mappings); err != nil {
-			return err
-		}
-		t.cleaned = true
+	// More blocks end no connection.
+	if gone := gone(t.done, want.Mappings); !clean || !known {
+		err = endOthers(ctx, want.Mappings, nil)
+	} else if len(gone) > 0 {
+		err = endOthers(ctx, want.Mappings, gone)
 	}
-	t.done = want.Mappings
+	if err != nil {
+		return err
+	}
+	t.done, t.cleaned = slices.Clone(want.Mappings), true // the caller may go on with its own
 	return errors.Join(missing...)
+}
+
+// gone is who had a block that it does not have any more.
+func gone(had, has []nat.Mapping) (all []nat.From) {
+	type one struct {
+		nat.From
+		nat.Block
+	}
+	there := map[one]bool{}
+	for _, m := range has {
+		there[one{m.From(), m.Block}] = true
+	}
+	for _, m := range had {
+		if !there[one{m.From(), m.Block}] && !slices.Contains(all, m.From()) {
+			all = append(all, m.From())
+		}
+	}
+	return all
+}
+
+// write brings our table to want. To read it takes longer than to write it, so it does that only if somebody changed some rule on the
+// host, maybe one of ours. known: it was as we wrote it.
+func (t *Translator) write(ctx context.Context, want *table) (known bool, err error) {
+	before, err := generation()
+	if err != nil {
+		return false, err
+	}
+	if t.written != nil && (t.generation == 0 || t.generation != before) {
+		listed, err := list(ctx)
+		if err != nil {
+			return false, err
+		}
+		if listed == "" || listed != t.listed {
+			t.written = nil
+		}
+		t.generation = before
+	}
+	known = t.written != nil
+	script := want.since(t.written)
+	if script == "" {
+		if t.listed != "" {
+			return known, nil
+		}
+		listed, err := list(ctx)
+		if err != nil {
+			return false, err
+		}
+		if after, err := generation(); err != nil || after != t.generation {
+			return known, err // the next pass finds out what happened
+		}
+		t.listed = listed
+		return known, nil
+	}
+	t.written, t.listed = nil, ""
+	if _, err := nft(ctx, script, "-f", "-"); err != nil {
+		return false, err
+	}
+	after, err := generation()
+	if err != nil {
+		return false, err
+	}
+	if t.written, t.generation = want, after; after != before+1 {
+		t.generation = 0
+	}
+	return known, nil
 }
 
 // lower takes down the ports of all other VPCs, if they are still there: OVN takes them away later. Until then, without our rules, what
@@ -224,18 +291,18 @@ func (t *Translator) Remove(ctx context.Context) error {
 	}
 	if listed != "" {
 		// First one without VPCs, until their connections are gone: it drops the answers.
-		if _, err := nft(ctx, t.table(nat.State{}), "-f", "-"); err != nil {
+		if _, err := nft(ctx, t.table(nat.State{}).whole(), "-f", "-"); err != nil {
 			return err
 		}
-		if err := endOthers(ctx, nil); err != nil {
+		if err := endOthers(ctx, nil, nil); err != nil {
 			return err
 		}
 		if _, err := nft(ctx, "delete table inet "+tableName+"\n", "-f", "-"); err != nil {
 			return err
 		}
 	}
-	t.text, t.listed, t.done, t.cleaned = "", "", nil, false
-	if err := endOthers(ctx, nil); err != nil {
+	t.written, t.listed, t.done, t.cleaned = nil, "", nil, false
+	if err := endOthers(ctx, nil, nil); err != nil {
 		return err
 	}
 	return removeRules(nil, "")
@@ -260,7 +327,7 @@ func (t *Translator) Found(ctx context.Context) ([]nat.Block, bool, error) {
 		}
 		seen[nat.Block{Address: address, First: uint16(first), Last: uint16(last)}] = true
 	}
-	if err := connections(ctx, func(c *connection) error {
+	if err := connectionsOf(ctx, nil, func(c *connection) error {
 		if c.translated() {
 			seen[nat.Block{Address: c.public, First: c.port, Last: c.port}] = true
 		}
@@ -275,38 +342,51 @@ func (t *Translator) Found(ctx context.Context) ([]nat.Block, bool, error) {
 	return all, listed != "", nil
 }
 
-// Full counts the connections of each VM to each destination. The kernel tries only some of the ports, by chance. So with more
-// than nine tenths of them in use, it does not always find a free one.
-func (t *Translator) Full(ctx context.Context) ([]nat.Mapping, error) {
+// Busy are those in the sets that the rules of a VM put it into (busy).
+func (t *Translator) Busy(ctx context.Context) (all []nat.From, err error) {
+	if t.written == nil { // there may be no table
+		return nil, nil
+	}
+	for _, name := range []string{"busy4", "busy6"} {
+		of, err := elements(name)
+		if err != nil {
+			return nil, fmt.Errorf("the set %s: %w", name, err)
+		}
+		all = append(all, of...)
+	}
+	return all, ctx.Err()
+}
+
+// Use counts. A connection with TCP that has ended keeps its block from being empty, but no other one from its port.
+func (t *Translator) Use(ctx context.Context, of []nat.From) (nat.Use, error) {
 	type to struct {
-		mapping  int
+		from     nat.From
 		protocol uint8
 		address  netip.Addr
 		port     uint16
 	}
-	at := index(t.done)
-	n := map[to]int{}
-	if err := connections(ctx, func(c *connection) error {
-		if i, ok := at[key{c.vpc, c.inner}]; ok {
-			n[to{i, c.protocol, c.to, c.toPort}]++
+	type by struct {
+		to
+		nat.Block
+	}
+	n, in, has := map[to]int{}, map[by]int{}, blocksOf(t.done)
+	use := nat.Use{Most: map[nat.From]int{}, Open: map[nat.Block]int{}, Full: map[nat.Block]int{}}
+	count := func(c *connection) error {
+		b, there := has.of(c)
+		if !there {
+			return nil
+		}
+		use.Open[b]++
+		if !c.over {
+			d := to{c.from(), c.protocol, c.to, c.toPort}
+			n[d]++
+			use.Most[d.from] = max(use.Most[d.from], n[d])
+			in[by{d, b}]++
+			use.Full[b] = max(use.Full[b], in[by{d, b}])
 		}
 		return nil
-	}); err != nil {
-		return nil, err
 	}
-	full := map[int]bool{}
-	for d, n := range n {
-		if size := t.done[d.mapping].Size(); n >= size-size/16 {
-			full[d.mapping] = true
-		}
-	}
-	var all []nat.Mapping
-	for i, m := range t.done {
-		if full[i] {
-			all = append(all, m)
-		}
-	}
-	return all, nil
+	return use, connectionsOf(ctx, of, count)
 }
 
 // port sets up the port of a VPC. False: it is not there.

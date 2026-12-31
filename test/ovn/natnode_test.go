@@ -25,7 +25,7 @@ import (
 
 // natFlags are those of an agent with some blocks of 64 ports, from 40000 on.
 func natFlags(blocks int, wait time.Duration) []string {
-	return []string{"--nat-interface=wan0", fmt.Sprintf("--nat-ports=40000-%d", 40000+64*blocks-1), "--nat-ports-per-vm=64", "--nat-vms-per-host=1", "--nat-wait=" + wait.String()}
+	return []string{"--nat-interface=wan0", fmt.Sprintf("--nat-ports=40000-%d", 40000+64*blocks-1), "--nat-start-ports=64", "--nat-max-ports=64", "--nat-vms-per-host=1", "--nat-wait=" + wait.String()}
 }
 
 // guest starts a VM in a VPC, with the interface and the attachment id. It does not wait for a way out.
@@ -300,12 +300,12 @@ func TestMoreVMsThanBlocks(t *testing.T) {
 // The values do not fit the host: nobody gets a way out, the host says what would fit, and it is ready all the same.
 func TestTooFewBlocks(t *testing.T) {
 	newOutside(t)
-	p := newProvider(t, "--nat-interface=wan0", "--nat-ports=32768-65535", "--nat-ports-per-vm=1024", "--nat-vms-per-host=60")
+	p := newProvider(t, "--nat-interface=wan0", "--nat-ports=32768-65535", "--nat-start-ports=1024", "--nat-vms-per-host=60")
 	a := p.agents["h1"]
 	a.guest(theNetwork, "x", 5)
 	a.says("which values would fit", func(hs v1alpha1.HostState) bool {
 		s := hs.Status.WayOut
-		return hs.Status.Ready && s != nil && strings.Contains(s.Message, "vmsPerHost 32, 2 addresses in addressRanges, portsPerVM 512") && lacks(hs, "x") == string(v1alpha1.WayOutNoBlock)
+		return hs.Status.Ready && s != nil && strings.Contains(s.Message, "vmsPerHost 32, 2 addresses in addressRanges, startPorts 512") && lacks(hs, "x") == string(v1alpha1.WayOutNoBlock)
 	})
 }
 

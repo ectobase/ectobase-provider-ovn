@@ -43,10 +43,10 @@ no_table() { ! nft_says=$(table 2>&1) && grep -q "No such file" <<< "$nft_says";
 says ".wayOut == null"
 no_table || fail "there are rules for a way out, and nobody wants one"
 upgrade "${way_out[@]}"
-until_ok 60 "the host has no blocks for VMs" says ".wayOut | (.message // \"\") == \"\" and (.blocks | length == 2 and all(.total == 32 and .free == 32))"
+until_ok 60 "the host has no blocks for VMs" says ".wayOut | (.message // \"\") == \"\" and (.blocks | length == 2 and all(.total == 512 and .free == 512))"
 table | grep -q "chain translate"
-upgrade --set nat.vmsPerHost=40
-until_ok 60 "the host does not say which values would fit" says ".wayOut.message // \"\" | test(\"portsPerVM 512\")"
+upgrade --set nat.startPorts=1024 --set nat.vmsPerHost=40
+until_ok 60 "the host does not say which values would fit" says ".wayOut.message // \"\" | test(\"startPorts 512\")"
 upgrade --set nat.enabled=false
 until_ok 60 "the way out stays" says ".wayOut == null"
 until_ok 30 "its rules stay" no_table

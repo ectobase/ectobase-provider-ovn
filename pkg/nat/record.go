@@ -23,19 +23,21 @@ type Owner struct {
 	Attachment string `json:"attachment,omitempty"`
 }
 
-// Lease is a block that a VM has or had. Without an Attachment the VM is gone, and the block waits: a late answer may still
-// come. Without a VPC too, the wait is over, and everybody may have it.
+// Lease is a block that a VM has or had. Without an Attachment the VM is gone, or gave it back, and the block waits: a late
+// answer may still come. Once the wait is over, there is no Lease.
 type Lease struct {
 	Block
 	Owner
-	// Freed is when the VM went, in seconds since the host started.
+	// Rests: it takes no new connections (Mapping.Rests). Once it has none, it can be given back.
+	Rests bool `json:"rests,omitempty"`
+	// Freed is since when it waits, in seconds since the host started.
 	Freed int64 `json:"freed,omitempty"`
 }
 
 func (l Lease) taken() bool { return l.Attachment != "" }
-func (l Lease) waits() bool { return !l.taken() && l.VPC != "" }
+func (l Lease) waits() bool { return !l.taken() }
 
-// Record is who has which block. It has to be on the disk before anything goes by it, and it outlives a restart of
+// Record is who has which blocks. It has to be on the disk before anything goes by it, and it outlives a restart of
 // the host.
 //
 // All times are those of a clock that nobody can set, and that begins anew with each start of the host. So each wait
@@ -64,20 +66,22 @@ func (r *Record) Clone() *Record {
 
 // Empty: it says nothing that a new one does not say.
 func (r *Record) Empty() bool {
-	return r.Unknown == 0 && len(r.Numbers) == 0 && !slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.VPC != "" })
+	return r.Unknown == 0 && len(r.Numbers) == 0 && len(r.Leases) == 0
 }
 
 // Restarted is for after a start of the host: no VM of before is there, and nobody knows for how long it was off.
 func (r *Record) Restarted(now time.Duration) {
 	r.Numbers = nil
-	r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return l.VPC == "" })
 	for i := range r.Leases {
-		r.Leases[i].Attachment, r.Leases[i].Freed = "", seconds(now)
+		r.Leases[i].wait(now)
 	}
 	if r.Unknown != 0 {
 		r.Unknown = seconds(now)
 	}
 }
+
+// wait has it wait from now on.
+func (l *Lease) wait(now time.Duration) { l.Attachment, l.Rests, l.Freed = "", false, seconds(now) }
 
 // Expire ends the waits that are over.
 func (r *Record) Expire(now, wait time.Duration) {
@@ -85,30 +89,35 @@ func (r *Record) Expire(now, wait time.Duration) {
 	if r.Unknown != 0 && over(r.Unknown) {
 		r.Unknown = 0
 	}
-	for i, l := range r.Leases {
-		if l.waits() && over(l.Freed) {
-			r.Leases[i].Owner = Owner{}
-		}
-	}
+	r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return l.waits() && over(l.Freed) })
 }
 
 // Found notes blocks that are in use. Those that the record does not have wait from now on, for nobody.
 func (r *Record) Found(blocks []Block, now time.Duration) {
 	for _, b := range blocks {
-		if !slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.VPC != "" && l.contains(b) }) {
+		if !slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.contains(b) }) {
 			r.Leases = append(r.Leases, Lease{Block: b, Owner: Owner{VPC: nobodyKnows}, Freed: seconds(now)})
 		}
 	}
 }
 
-// Of is the block of an attachment in one family.
-func (r *Record) Of(attachment string, v4 bool) (Block, bool) {
+// Of are the blocks of an attachment in one family.
+func (r *Record) Of(attachment string, v4 bool) (all []Lease) {
 	for _, l := range r.Leases {
 		if l.taken() && l.Attachment == attachment && l.Address.Is4() == v4 {
-			return l.Block, true
+			all = append(all, l)
 		}
 	}
-	return Block{}, false
+	return all
+}
+
+// Rest says which of the taken blocks rest.
+func (r *Record) Rest(rests func(Lease) bool) {
+	for i, l := range r.Leases {
+		if l.taken() {
+			r.Leases[i].Rests = rests(l)
+		}
+	}
 }
 
 // Release lets those of the taken blocks wait that do not stay. Only call it once nothing is translated to them any
@@ -116,12 +125,12 @@ func (r *Record) Of(attachment string, v4 bool) (Block, bool) {
 func (r *Record) Release(now time.Duration, stays func(Lease) bool) {
 	for i, l := range r.Leases {
 		if l.taken() && !stays(l) {
-			r.Leases[i].Attachment, r.Leases[i].Freed = "", seconds(now)
+			r.Leases[i].wait(now)
 		}
 	}
 }
 
-// Taken are those that have a VM.
+// Taken are those that a VM has.
 func (r *Record) Taken() (all []Lease) {
 	for _, l := range r.Leases {
 		if l.taken() {
@@ -131,61 +140,116 @@ func (r *Record) Taken() (all []Lease) {
 	return all
 }
 
-// next is the block that an interface gets: its own one, if that still waits, and else one that is free, and of those the one
-// that is free for the longest time. Never one that waits for another interface, also not of the same VPC: a late answer
-// would reach the wrong VM. free counts those that everybody may have.
-//
-// Its own is only a block of the very same ports. Of one of another size, a part may be nobody's or somebody else's.
-func (r *Record) next(all []Block, who Owner) (best Block, ok bool, free int) {
+// cell is what some ports are for an interface, the smallest that can be given out. The highest counts.
+type cell uint8
+
+const (
+	free  cell = iota
+	own        // waits for the same interface
+	waits      // waits, for whomever
+	taken
+)
+
+// cells are those of a room, for an interface or for nobody.
+func (r *Record) cells(room Block, who Owner) []cell {
+	all := make([]cell, room.Size()/smallest)
 	if r.Unknown != 0 {
-		return best, false, 0
-	}
-	own, bestFreed := false, int64(0)
-	for _, b := range all {
-		mine, freed, may := false, int64(0), true
-		for _, l := range r.Leases {
-			switch {
-			case !l.overlaps(b):
-			case l.waits() && l.Block == b && who.Interface != "" && l.Interface == who.Interface && l.VPC == who.VPC:
-				mine = true
-			case l.taken() || l.waits():
-				may = false
-			default:
-				freed = max(freed, l.Freed)
-			}
+		for i := range all {
+			all[i] = waits
 		}
+	}
+	for _, l := range r.Leases {
+		if !l.overlaps(room) {
+			continue
+		}
+		is := waits
 		switch {
-		case !may:
-		case mine:
-			best, ok, own = b, true, true
-		default:
-			free++
-			if !own && (!ok || freed < bestFreed) {
-				best, ok, bestFreed = b, true, freed
+		case l.taken():
+			is = taken
+		case who.Interface != "" && l.Interface == who.Interface && l.VPC == who.VPC:
+			is = own
+		}
+		for i := int(max(l.First, room.First)-room.First) / smallest; i < len(all) && i <= int(min(l.Last, room.Last)-room.First)/smallest; i++ {
+			all[i] = max(all[i], is)
+		}
+	}
+	return all
+}
+
+// Ports are how many of a room are in use, wait and are free. Fits is how many blocks of a size are free.
+type Ports struct{ Used, Waiting, Free, Fits int }
+
+// Count says what there is of a room.
+func (r *Record) Count(room []Block, size int) (n Ports) {
+	for _, b := range room {
+		cells := r.cells(b, Owner{})
+		for _, c := range cells {
+			switch c {
+			case taken:
+				n.Used += smallest
+			case free:
+				n.Free += smallest
+			default:
+				n.Waiting += smallest
+			}
+		}
+		for part := range slices.Chunk(cells, size/smallest) {
+			if len(part) == size/smallest && slices.Max(part) == free {
+				n.Fits++
 			}
 		}
 	}
-	return best, ok, free
+	return n
 }
 
-// Free is how many of these blocks everybody may have.
-func (r *Record) Free(all []Block) int {
-	_, _, free := r.next(all, Owner{})
-	return free
-}
-
-// Give takes one of these blocks for an interface, if there is one that it may have.
+// Give takes a block of this size for an interface, or the largest one that there is. It lies at a multiple of its size. It is one
+// that waits for the same interface, or else the lowest one, so that large ones stay whole. It is never one that waits for another
+// interface, also not of the same VPC: a late answer would reach the wrong VM.
 //
 // First call Release for what is gone. Else a VM that starts again takes one more, as its old one does not wait yet.
-func (r *Record) Give(all []Block, who Owner) bool {
-	b, ok, _ := r.next(all, who)
-	if !ok {
-		return false
+func (r *Record) Give(room []Block, size int, who Owner) (b Block, ok bool) {
+	cells := make([][]cell, len(room))
+	for i := range room {
+		cells[i] = r.cells(room[i], who)
 	}
-	// A block of another size that is larger still waits for the rest of its ports.
-	r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return b.contains(l.Block) })
-	r.Leases = append(r.Leases, Lease{Block: b, Owner: who})
-	return true
+	for ; size >= smallest && !ok; size /= 2 {
+		mine := false
+		for i := range room {
+			for at := 0; at+size <= len(cells[i])*smallest && !mine; at += size {
+				part := cells[i][at/smallest : (at+size)/smallest]
+				if slices.Max(part) > own {
+					continue
+				}
+				if mine = slices.Min(part) == own; mine || !ok {
+					first := room[i].First + uint16(at)                                 //nolint:gosec // within the room
+					b, ok = Block{room[i].Address, first, first + uint16(size-1)}, true //nolint:gosec // within the room
+				}
+			}
+		}
+	}
+	if !ok {
+		return b, false
+	}
+	// Of one that waited, the rest goes on waiting.
+	var all []Lease
+	for _, l := range r.Leases {
+		if !l.overlaps(b) {
+			all = append(all, l)
+			continue
+		}
+		if l.First < b.First {
+			low := l
+			low.Last = b.First - 1
+			all = append(all, low)
+		}
+		if l.Last > b.Last {
+			high := l
+			high.First = b.Last + 1
+			all = append(all, high)
+		}
+	}
+	r.Leases = append(all, Lease{Block: b, Owner: who})
+	return b, true
 }
 
 // Number gives a VPC a number, if it has none. False: there is none left.

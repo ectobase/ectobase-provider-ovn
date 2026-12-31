@@ -20,9 +20,9 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
-// The way out. The record has who has which block, and is on the disk before anything goes by it. A block goes this
+// The way out. The record has who has which blocks, and is on the disk before anything goes by it. A block goes this
 // way: it is taken, it is on the disk, it is translated. And back: it is not translated any more, no connection of it is
-// left, it waits, and that is on the disk.
+// left, it waits, and that is on the disk. grow.go gives VMs more blocks while they run, and takes back what they do not need.
 //
 // No error here keeps the host from being ready: its VMs run, and reach each other. The HostState says what is wrong.
 
@@ -31,7 +31,6 @@ type leaver struct {
 	vpc, endpoint types.UID
 	attachment    string
 	addresses     []netip.Addr
-	lacks         map[string]v1alpha1.WayOutReason // by family
 }
 
 // getsOut says whether the provider lets a VPC out this way. Any other one is isolated: it has no block, and no port to the
@@ -48,7 +47,7 @@ func (n *Node) leavers(want ovnlocal.State) (all []*leaver) {
 			if e.Place == nil || e.Place.Host != n.cfg.Host || want.Taps[e.Place.Attachment] == "" {
 				continue
 			}
-			l := &leaver{vpc: uid, endpoint: types.UID(name), attachment: e.Place.Attachment, lacks: map[string]v1alpha1.WayOutReason{}}
+			l := &leaver{vpc: uid, endpoint: types.UID(name), attachment: e.Place.Attachment}
 			for _, s := range e.Addresses {
 				if a, err := netip.ParseAddr(s); err == nil {
 					l.addresses = append(l.addresses, a)
@@ -62,7 +61,7 @@ func (n *Node) leavers(want ovnlocal.State) (all []*leaver) {
 }
 
 // ways is one pass for the way out: begin gives out blocks, before OVN is told of the ports, and finish has them
-// translated.
+// translated. In between VMs may get more (growWays).
 type ways struct {
 	leavers []*leaver
 	host    nat.Host
@@ -76,6 +75,8 @@ type ways struct {
 func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State) *ways {
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience/3) // of its own: OVN has all of its time also if this hangs
 	defer cancel()
+	n.blocks.Lock()
+	defer n.blocks.Unlock()
 	t, on := n.cfg.Translator, n.cfg.NAT.On()
 	n.mu.Lock()
 	r := n.rec.NAT
@@ -84,7 +85,11 @@ func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State) *ways {
 	if t == nil || !on && r == nil {
 		return w
 	}
-	w.err = n.giveWays(ctx, *want, w, on)
+	if w.err = n.giveWays(ctx, *want, w, on); w.err != nil {
+		n.unsure = true
+	} else if on {
+		n.way = w
+	}
 	// Also after an error: what was given out goes on, but not for a VPC that is isolated by now.
 	n.mu.Lock()
 	r = n.rec.NAT
@@ -185,26 +190,33 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, w *ways, on bo
 	if err := n.cfg.NAT.Fits(w.host.Out); err != nil {
 		w.why = "no VM gets a way out: " + err.Error()
 	}
+	n.firstBlocks(r, w)
+	return n.keepWays(r)
+}
+
+// firstBlocks gives one to each that has none. It says whether somebody got one.
+func (n *Node) firstBlocks(r *nat.Record, w *ways) (got bool) {
+	if w.why != "" {
+		return false
+	}
+	sides := bySide(r)
 	for _, v4 := range []bool{true, false} {
-		blocks := n.cfg.NAT.Blocks(w.host.Out, v4)
+		room := n.cfg.NAT.Room(w.host.Out, v4)
 		for _, l := range w.leavers {
 			a, has := l.address(v4)
-			if !has {
+			if !has || slices.Contains(w.host.Own, a) || len(sides[side{l.attachment, v4}]) > 0 || len(room) == 0 || !r.Number(l.vpc) {
 				continue
 			}
-			if slices.Contains(w.host.Own, a) {
-				l.lacks[nat.Family(v4)] = v1alpha1.WayOutHostAddress
-				continue
-			}
-			if _, has := r.Of(l.attachment, v4); has || len(blocks) == 0 {
-				continue
-			}
-			if w.why != "" || !r.Number(l.vpc) || !r.Give(blocks, nat.Owner{VPC: l.vpc, Interface: l.endpoint, Attachment: l.attachment}) {
-				l.lacks[nat.Family(v4)] = v1alpha1.WayOutNoBlock
+			if _, ok := r.Give(room, n.cfg.NAT.StartPorts, l.owner()); ok {
+				got = true
 			}
 		}
 	}
-	return n.keepWays(r)
+	return got
+}
+
+func (l *leaver) owner() nat.Owner {
+	return nat.Owner{VPC: l.vpc, Interface: l.endpoint, Attachment: l.attachment}
 }
 
 func (l *leaver) address(v4 bool) (netip.Addr, bool) {
@@ -224,19 +236,15 @@ func (n *Node) translation(r *nat.Record, w *ways) nat.State {
 		of[l.attachment] = l
 	}
 	has := map[int]bool{}
-	// An address of a VPC has one VM. If the provider ever gives it to two, only the first one counts: with two blocks for one
+	// An address of a VPC has one VM. If the provider ever gives it to two, only the first one counts: with blocks of both for one
 	// address, the connections of each would be wrong for the other.
-	type key struct {
-		vpc   int
-		inner netip.Addr
-	}
-	seen := map[key]bool{}
+	whose := map[nat.From]string{}
 	for _, l := range r.Taken() {
 		vpc := r.Numbers[l.VPC]
 		if i := of[l.Attachment]; i != nil {
-			if a, ok := i.address(l.Address.Is4()); ok && !seen[key{vpc, a}] {
-				has[vpc], seen[key{vpc, a}] = true, true
-				s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block})
+			if a, ok := i.address(l.Address.Is4()); ok && cmp.Or(whose[nat.From{VPC: vpc, Inner: a}], l.Attachment) == l.Attachment {
+				has[vpc], whose[nat.From{VPC: vpc, Inner: a}] = true, l.Attachment
+				s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: l.Rests, Share: n.shares[l.Block]})
 			}
 		}
 	}
@@ -257,7 +265,8 @@ func (n *Node) keepWays(r *nat.Record) error {
 func (n *Node) finishWays(ctx context.Context, w *ways) {
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience/3)
 	defer cancel()
-	var full []nat.Mapping
+	n.blocks.Lock()
+	defer n.blocks.Unlock()
 	n.mu.Lock()
 	r := n.rec.NAT.Clone()
 	n.mu.Unlock()
@@ -270,22 +279,23 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 			r.Forget(func(uid types.UID) bool { return slices.Contains(s.VPCs, r.Numbers[uid]) })
 			w.err = n.keepWays(r)
 		}
-		if w.err == nil {
-			full, w.err = n.cfg.Translator.Full(ctx)
-		}
+		n.unsure = w.err != nil
 	}
 	var says *v1alpha1.WayOutStatus
 	if on {
-		says = n.sayWays(r, w, full)
+		says = n.sayWays(r, w)
 	} else if w.err != nil || len(w.leavers) > 0 {
 		says = &v1alpha1.WayOutStatus{Message: "it is switched off"}
 		if w.err != nil {
 			says.Message += ", and what is left of it does not go: " + w.err.Error()
 		}
-		w.lack(true, v1alpha1.WayOutNotOffered)
-		w.lack(false, v1alpha1.WayOutNotOffered)
-		says.Without = w.without()
+		says.Without = w.without(func(*leaver, bool) v1alpha1.WayOutReason { return v1alpha1.WayOutNotOffered })
 	}
+	n.tellWays(says)
+}
+
+// tellWays has the host say it, if it is new.
+func (n *Node) tellWays(says *v1alpha1.WayOutStatus) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !equality.Semantic.DeepEqual(n.wayOut, says) {
@@ -297,60 +307,57 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 	}
 }
 
-func (n *Node) sayWays(r *nat.Record, w *ways, full []nat.Mapping) *v1alpha1.WayOutStatus {
+func (n *Node) sayWays(r *nat.Record, w *ways) *v1alpha1.WayOutStatus {
 	says := &v1alpha1.WayOutStatus{}
 	message := slices.Clone(w.host.Missing)
 	if w.why != "" {
 		message = append(message, w.why)
 	}
-	if w.err != nil {
-		message = append(message, w.err.Error())
+	if err := cmp.Or(w.err, n.blind); err != nil {
+		message = append(message, err.Error())
 	}
 	says.Message = strings.Join(message, "; ")
 	if r == nil {
 		return says
 	}
+	c := n.cfg.NAT
 	for _, v4 := range []bool{true, false} {
-		blocks := n.cfg.NAT.Blocks(w.host.Out, v4)
-		if len(blocks) == 0 {
-			if w.asked { // else the host may have an address for them
-				w.lack(v4, v1alpha1.WayOutNotOffered)
+		if room := c.Room(w.host.Out, v4); len(room) > 0 {
+			total := 0
+			for _, b := range room {
+				total += b.Size() / c.StartPorts
 			}
-			continue
-		}
-		says.Blocks = append(says.Blocks, v1alpha1.WayOutBlocks{Family: nat.Family(v4), Total: int32(len(blocks)), Free: int32(r.Free(blocks))}) //nolint:gosec // few
-		for _, l := range w.leavers {                                                                                                            // also if an error came before they could get one
-			if _, has := l.address(v4); has && l.lacks[nat.Family(v4)] == "" {
-				if _, has := r.Of(l.attachment, v4); !has {
-					l.lacks[nat.Family(v4)] = v1alpha1.WayOutNoBlock
-				}
-			}
+			says.Blocks = append(says.Blocks, v1alpha1.WayOutBlocks{Family: nat.Family(v4), Total: int32(total), Free: int32(r.Count(room, c.StartPorts).Fits)}) //nolint:gosec // few
 		}
 	}
-	for _, m := range full {
-		for _, l := range w.leavers {
-			if r.Numbers[l.vpc] == m.VPC && slices.Contains(l.addresses, m.Inner) {
-				l.lacks[nat.Family(m.Inner.Is4())] = v1alpha1.WayOutNoPort
-			}
+	has := bySide(r)
+	says.Without = w.without(func(l *leaver, v4 bool) v1alpha1.WayOutReason {
+		a, _ := l.address(v4)
+		s := side{l.attachment, v4}
+		switch {
+		case !w.asked && len(has[s]) == 0:
+			return "" // nobody knows what the host has
+		case slices.Contains(w.host.Own, a):
+			return v1alpha1.WayOutHostAddress
+		case w.asked && len(c.Room(w.host.Out, v4)) == 0:
+			return v1alpha1.WayOutNotOffered
+		case len(has[s]) == 0: // also if an error came before it could get one
+			return v1alpha1.WayOutNoBlock
 		}
-	}
-	says.Without = w.without()
+		return n.looked[s].lacks
+	})
 	return says
 }
 
-// lack notes why the interfaces with an address of a family have no way out there. What was noted before stays.
-func (w *ways) lack(v4 bool, why v1alpha1.WayOutReason) {
+// without are those with an address of a family for which there is a reason.
+func (w *ways) without(why func(l *leaver, v4 bool) v1alpha1.WayOutReason) (all []v1alpha1.WithoutWayOut) {
 	for _, l := range w.leavers {
-		if _, has := l.address(v4); has && l.lacks[nat.Family(v4)] == "" {
-			l.lacks[nat.Family(v4)] = why
-		}
-	}
-}
-
-func (w *ways) without() (all []v1alpha1.WithoutWayOut) {
-	for _, l := range w.leavers {
-		for _, family := range slices.Sorted(maps.Keys(l.lacks)) {
-			all = append(all, v1alpha1.WithoutWayOut{Endpoint: l.endpoint, Family: family, Attachment: l.attachment, Reason: l.lacks[family]})
+		for _, v4 := range []bool{true, false} {
+			if _, has := l.address(v4); has {
+				if reason := why(l, v4); reason != "" {
+					all = append(all, v1alpha1.WithoutWayOut{Endpoint: l.endpoint, Family: nat.Family(v4), Attachment: l.attachment, Reason: reason})
+				}
+			}
 		}
 	}
 	return all

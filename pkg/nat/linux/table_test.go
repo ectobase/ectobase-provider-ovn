@@ -57,19 +57,38 @@ func TestTable(t *testing.T) {
 		{VPC: 2, Inner: netip.MustParseAddr("10.0.0.5"), Block: block("203.0.113.1", 40064)},
 		{VPC: 1, Inner: netip.MustParseAddr("10.0.0.5"), Block: block("203.0.113.1", 40000)},
 		{VPC: 1, Inner: netip.MustParseAddr("fd00::5"), Block: block("2001:db8::1", 40000)},
+		{VPC: 1, Inner: netip.MustParseAddr("fd00::5"), Block: nat.Block{Address: netip.MustParseAddr("2001:db8::1"), First: 40192, Last: 40319}},
+		{VPC: 1, Inner: netip.MustParseAddr("fd00::5"), Block: block("2001:db8::1", 40128)},
+		{VPC: 1, Inner: netip.MustParseAddr("fd00::5"), Block: block("2001:db8::1", 40064), Rests: true},
 	}}
-	tr := &Translator{Config: nat.Config{Interface: "bond0"}}
-	got := tr.table(of)
+	tr := &Translator{Config: nat.Config{Interface: "bond0", MaxPorts: 256}}
+	got := tr.table(of).whole()
 	slices.Reverse(of.VPCs)
 	slices.Reverse(of.Never)
 	slices.Reverse(of.Mappings)
-	if tr.table(of) != got {
+	if tr.table(of).whole() != got {
 		t.Error("another order gives another table")
 	}
+	// One of its blocks is nearly full, so it gets few new connections.
+	shares := slices.Clone(of.Mappings)
+	for i, m := range shares {
+		if m.Inner.Is6() && m.First == 40192 {
+			shares[i].Share = 16
+		}
+	}
+	if got := tr.table(nat.State{VPCs: of.VPCs, Mappings: shares}).whole(); !strings.Contains(got,
+		"numgen random mod 144 < 64 snat ip6 to [2001:db8::1]:40000-40063\n\t\tmeta l4proto @protocols numgen random mod 80 < 64 snat ip6 to [2001:db8::1]:40128-40191\n"+
+			"\t\tmeta l4proto @protocols snat ip6 to [2001:db8::1]:40192-40319\n") {
+		t.Errorf("the shares are not in it: %s", got)
+	}
 	for _, line := range []string{
-		`iifname "ovnout1" ip saddr 10.0.0.5 meta l4proto { tcp, udp, icmp } snat ip to 203.0.113.1:40000-40063`,
-		`iifname "ovnout2" ip saddr 10.0.0.5 meta l4proto { tcp, udp, icmp } snat ip to 203.0.113.1:40064-40127`,
-		`iifname "ovnout1" ip6 saddr fd00::5 meta l4proto { tcp, udp, icmpv6 } snat ip6 to [2001:db8::1]:40000-40063`,
+		"chain vpc1-10.0.0.5 {\n\t\tlimit rate over 1/second burst 16 packets update @busy4 { meta mark . ip saddr }\n\t\tmeta l4proto @protocols snat ip to 203.0.113.1:40000-40063\n\t}",
+		"chain vpc2-10.0.0.5 {\n\t\tlimit rate over 1/second burst 16 packets update @busy4 { meta mark . ip saddr }\n\t\tmeta l4proto @protocols snat ip to 203.0.113.1:40064-40127\n\t}",
+		// It has the most, so it gets no more. One of its blocks rests.
+		"chain vpc1-fd00__5 {\n\t\tmeta l4proto @protocols numgen random mod 256 < 128 snat ip6 to [2001:db8::1]:40192-40319\n" +
+			"\t\tmeta l4proto @protocols numgen random mod 128 < 64 snat ip6 to [2001:db8::1]:40000-40063\n\t\tmeta l4proto @protocols snat ip6 to [2001:db8::1]:40128-40191\n\t}",
+		`iifname . ip saddr vmap { "ovnout1" . 10.0.0.5 : goto vpc1-10.0.0.5, "ovnout2" . 10.0.0.5 : goto vpc2-10.0.0.5 }`,
+		`iifname . ip6 saddr vmap { "ovnout1" . fd00::5 : goto vpc1-fd00__5 }`,
 		`ct original zone set iifname map { "ovnout1" : 64512, "ovnout2" : 64513 }`,
 		`set never4 { type ipv4_addr; elements = { 192.0.2.1, 192.0.2.2 }; }`,
 		`oifname != "bond0" goto refuse`,
@@ -81,5 +100,52 @@ func TestTable(t *testing.T) {
 	// It replaces our table, and names no other one.
 	if n := strings.Count(got, "table "); n != 3 || strings.Count(got, "table inet ectobase-nat") != 3 || strings.Contains(got, "flush") {
 		t.Errorf("it touches what is not ours:\n%s", got)
+	}
+}
+
+// If only blocks of VMs change, only their chains are written. All else is a new table.
+func TestTableSince(t *testing.T) {
+	block := func(first uint16) nat.Block {
+		return nat.Block{Address: netip.MustParseAddr("203.0.113.1"), First: first, Last: first + 63}
+	}
+	tr := &Translator{Config: nat.Config{Interface: "bond0", MaxPorts: 4096}}
+	a, b := netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("10.0.0.6")
+	had := nat.State{VPCs: []int{1}, Mappings: []nat.Mapping{{VPC: 1, Inner: a, Block: block(40000)}, {VPC: 1, Inner: b, Block: block(40064)}}}
+	more := had
+	more.Mappings = append(slices.Clone(had.Mappings), nat.Mapping{VPC: 1, Inner: b, Block: block(40128)})
+	was, is := tr.table(had), tr.table(more)
+	if got := was.since(tr.table(had)); got != "" {
+		t.Errorf("nothing changed, and this is written:\n%s", got)
+	}
+	want := `flush chain inet ectobase-nat vpc1-10.0.0.6
+table inet ectobase-nat {
+	chain vpc1-10.0.0.6 {
+		limit rate over 2/second burst 32 packets update @busy4 { meta mark . ip saddr }
+		meta l4proto @protocols numgen random mod 128 < 64 snat ip to 203.0.113.1:40064-40127
+		meta l4proto @protocols snat ip to 203.0.113.1:40128-40191
+	}
+}
+`
+	if got := is.since(was); got != want {
+		t.Errorf("this is written:\n%s", got)
+	}
+	fewer := had
+	fewer.Mappings = had.Mappings[:1]
+	other := more
+	other.Never = addresses("192.0.2.1")
+	for what, w := range map[string]*table{"no table": nil, "a VM less": tr.table(fewer), "another address that nobody reaches": tr.table(other)} {
+		if got := is.since(w); got != is.whole() {
+			t.Errorf("%s: this is written:\n%s", what, got)
+		}
+	}
+}
+
+// Nobody can use up its ports between two looks at all connections without being busy: with half of them in use it would get more.
+func TestBusyBeforeTheHalf(t *testing.T) {
+	for ports := 64; ports <= 32768; ports += 64 {
+		rate, burst := busyAt(ports)
+		if most := burst + int(nat.Look.Seconds()+2)*rate; most >= ports/2 {
+			t.Errorf("who has %d ports can have %d connections more, and is not busy", ports, most)
+		}
 	}
 }

@@ -8,9 +8,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"slices"
 	"syscall"
 	"time"
 
+	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
@@ -21,6 +23,11 @@ import (
 // The kernel's names (linux/netfilter/nfnetlink_conntrack.h).
 const (
 	ctaOriginal, ctaReply, ctaID = 1, 2, 12
+	ctaState, ctaFilter          = 4, 25
+	ctaTCP, ctaTCPState          = 1, 1
+	ctaFilterOriginal            = 1
+	filterSource                 = 1 << 0
+	stateTimeWait, stateClose    = 7, 8
 	ctaIP, ctaProto, ctaZone     = 1, 2, 3
 	ctaSource4, ctaTo4           = 1, 2
 	ctaSource6, ctaTo6           = 3, 4
@@ -39,6 +46,7 @@ type connection struct {
 	toPort   uint16
 	public   netip.Addr // where the answers go
 	port     uint16
+	over     bool // with TCP: it has ended, and the kernel gives its port to a new one if there is no other
 
 	family       uint8
 	original, id []byte // as the kernel said it
@@ -118,6 +126,16 @@ func read(m []byte) *connection {
 			c.original = whole
 		case ctaReply:
 			reply = v
+		case ctaState:
+			attributes(v, func(kind uint16, v, _ []byte) {
+				if kind == ctaTCP {
+					attributes(v, func(kind uint16, v, _ []byte) {
+						if kind == ctaTCPState && len(v) > 0 {
+							c.over = v[0] == stateTimeWait || v[0] == stateClose
+						}
+					})
+				}
+			})
 		case ctaID:
 			c.id = whole
 		}
@@ -144,30 +162,80 @@ func request(kind, flags int, family uint8) *nl.NetlinkRequest {
 	return r
 }
 
-// connections calls f for each connection of a VPC. What f gets is only good until it returns.
-func connections(ctx context.Context, f func(*connection) error) error {
-	for _, family := range families {
-		// A change of the table while it is read: from the beginning. After some of those, what was there all the time was
-		// seen all the same.
-		var err error
-		for range 5 {
-			var wrong error
-			err = request(msgGet, unix.NLM_F_DUMP, uint8(family)).ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool { //nolint:gosec // a family
-				if c := read(m); c != nil {
-					wrong = f(c)
-				}
-				return wrong == nil && ctx.Err() == nil
-			})
-			if wrong != nil || ctx.Err() != nil {
-				return errors.Join(wrong, ctx.Err())
+// few is for how many addresses it costs less to look for each than to read all.
+const few = 8
+
+// connectionsOf calls f for each connection of these, or with nil for each of a VPC. What f gets is only good until it returns.
+func connectionsOf(ctx context.Context, of []nat.From, f func(*connection) error) error {
+	some := f
+	if of != nil {
+		some = func(c *connection) error {
+			if slices.Contains(of, c.from()) {
+				return f(c)
 			}
-			if !errors.Is(err, nl.ErrDumpInterrupted) {
-				break
+			return nil
+		}
+	}
+	if of != nil && len(of) <= few {
+		seen := map[netip.Addr]bool{} // two VPCs may have the same
+		for _, x := range of {
+			family := netlink.FAMILY_V4
+			if x.Inner.Is6() {
+				family = netlink.FAMILY_V6
+			}
+			if seen[x.Inner] {
+				continue
+			}
+			seen[x.Inner] = true
+			if err := dump(ctx, family, x.Inner, some); err != nil {
+				return err
 			}
 		}
-		if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
+		return nil
+	}
+	for _, family := range families {
+		if err := dump(ctx, family, netip.Addr{}, some); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// dump reads a family of the table. With from, it reads what comes from this address, in whatever VPC. The kernel walks through all for that
+// too, but it writes only these.
+func dump(ctx context.Context, family int, from netip.Addr, f func(*connection) error) error {
+	// A change of the table while it is read: from the beginning. After some of those, what was there all the time was
+	// seen all the same.
+	var err error
+	for range 5 {
+		var wrong error
+		r := request(msgGet, unix.NLM_F_DUMP, uint8(family)) //nolint:gosec // a family
+		if from.IsValid() {
+			kind := ctaSource4
+			if from.Is6() {
+				kind = ctaSource6
+			}
+			original, filter := nl.NewRtAttr(ctaOriginal|unix.NLA_F_NESTED, nil), nl.NewRtAttr(ctaFilter|unix.NLA_F_NESTED, nil)
+			original.AddRtAttr(ctaIP|unix.NLA_F_NESTED, nil).AddRtAttr(kind, from.AsSlice())
+			filter.AddRtAttr(ctaFilterOriginal, nl.Uint32Attr(filterSource))
+			r.AddData(original)
+			r.AddData(filter)
+		}
+		err = r.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool {
+			if c := read(m); c != nil {
+				wrong = f(c)
+			}
+			return wrong == nil && ctx.Err() == nil
+		})
+		if wrong != nil || ctx.Err() != nil {
+			return errors.Join(wrong, ctx.Err())
+		}
+		if !errors.Is(err, nl.ErrDumpInterrupted) {
+			break
+		}
+	}
+	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
+		return err
 	}
 	return nil
 }
@@ -184,30 +252,40 @@ func (c *connection) end() error {
 
 func padded(b []byte) []byte { return append(append([]byte{}, b...), make([]byte, (4-len(b)%4)%4)...) }
 
-type key struct {
-	vpc   int
-	inner netip.Addr
-}
+// from is whose it is.
+func (c *connection) from() nat.From { return nat.From{VPC: c.vpc, Inner: c.inner} }
 
-func index(all []nat.Mapping) map[key]int {
-	at := map[key]int{}
-	for i, m := range all {
-		at[key{m.VPC, m.Inner}] = i
+// blocks are those of each address of a VPC.
+type blocks map[nat.From][]nat.Block
+
+func blocksOf(all []nat.Mapping) blocks {
+	of := blocks{}
+	for _, m := range all {
+		of[m.From()] = append(of[m.From()], m.Block)
 	}
-	return at
+	return of
 }
 
-// endOthers ends each connection that is not of one of these. The rules have to be as they should be by then. A packet that
+// of is the block that a connection goes by.
+func (b blocks) of(c *connection) (nat.Block, bool) {
+	for _, b := range b[c.from()] {
+		if b.Address == c.public && b.First <= c.port && c.port <= b.Last {
+			return b, true
+		}
+	}
+	return nat.Block{}, false
+}
+
+// endOthers ends each connection that is not of one of these. If only some have others, of says whose to look at. The rules have to be as they should be by then. A packet that
 // met the old ones may be on its way still, and gets into the table a moment later: so it looks again until there is nothing
 // to end.
-func endOthers(ctx context.Context, stay []nat.Mapping) error {
-	at := index(stay)
+func endOthers(ctx context.Context, stay []nat.Mapping, of []nat.From) error {
+	has := blocksOf(stay)
 	quiet := 0
 	for range 50 {
 		var others []*connection
-		if err := connections(ctx, func(c *connection) error {
-			i, there := at[key{c.vpc, c.inner}]
-			if there && c.public == stay[i].Address && stay[i].First <= c.port && c.port <= stay[i].Last {
+		if err := connectionsOf(ctx, of, func(c *connection) error {
+			if _, stays := has.of(c); stays {
 				return nil
 			}
 			c.original, c.id = padded(c.original), padded(c.id) // a copy

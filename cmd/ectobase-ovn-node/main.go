@@ -102,10 +102,12 @@ func parse(args []string) (*options, error) {
 		o.nat.First, o.nat.Last = uint16(a), uint16(b)
 		return errors.Join(err1, err2)
 	})
-	fs.IntVar(&o.nat.PortsPerVM, "nat-ports-per-vm", o.nat.PortsPerVM, "How many of them each interface of a VM gets: a power of two. It can have as many connections to one destination, and as many again to the next one.")
+	fs.IntVar(&o.nat.StartPorts, "nat-start-ports", o.nat.StartPorts, "How many of them each interface of a VM gets at first: a power of two, from 64 to 4096. When half of them are in use for one destination, it gets as many again as it has.")
+	fs.IntVar(&o.nat.MaxPorts, "nat-max-ports", o.nat.MaxPorts, "How many of them each interface of a VM can have at most: a power of two, up to 32768. It can have as many connections to one destination.")
 	fs.IntVar(&o.nat.VMsPerHost, "nat-vms-per-host", o.nat.VMsPerHost, "How many interfaces have to get out. With fewer blocks of ports than that, none does, and the HostState says which values would fit.")
 	prefixes(&o.nat.AllowPrivate, "nat-allow-private", "Private ranges that VMs may reach by it: prefixes, separated by commas. Never the hosts themselves. Default: none.")
 	fs.DurationVar(&o.nat.Wait, "nat-wait", o.nat.Wait, "For how long nobody else gets the ports of a VM that is gone, as late answers may come for it.")
+	fs.DurationVar(&o.nat.Idle, "nat-idle", o.nat.Idle, "For how long a VM has not needed some of its ports before they go back to the host.")
 	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
