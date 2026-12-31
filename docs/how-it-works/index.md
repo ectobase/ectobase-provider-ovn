@@ -147,8 +147,11 @@ flowchart LR
 
 - **An isolated VPC has nothing of this on the host**: no port, no route, no rule and no block of ports. If its `NATGateway` goes, its port, rules and connections go too. A host that was told nothing, or a
   word that it does not know, takes the VPC for isolated.
-- **Each interface has a block of ports of its own**, and nobody else uses these. So the port of an answer says whose it is, though all VPCs may have the same addresses.
-- **The host gives them out**, without asking anybody. So a wait for one ends also while the provider is away. Who has which block is on the disk of the host before the first packet goes, and outlives restarts of the
+- **Each interface has blocks of ports of its own**, and nobody else uses these. So the port of an answer says whose it is, though all VPCs may have the same addresses.
+- **It has few at first, and more as it needs them.** A rule in the kernel notes who opens many connections for the ports that it has. The agent asks for that list twice a second, which costs next to nothing, and counts
+  only the connections of those that are on it. All connections are counted every 10 seconds.
+- **Who does not need a block gives it back while it runs:** it takes no new connections, it gets empty, its rule goes, and then it waits for ten minutes as one of a VM that went.
+- **The host gives them out**, without asking anybody. So a wait for one ends also while the provider is away. Who has which blocks is on the disk of the host before the first packet goes, and outlives restarts of the
   agent and of the host.
 - **When a VM goes, the order counts:** first its rule goes, then its connections are ended, and only then the block counts as free. After that, everybody but the same interface waits for ten minutes, as an answer may
   still be on its way. If the agent finds a rule or a connection that its record does not know, it ends it, and the block waits too.

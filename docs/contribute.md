@@ -56,7 +56,7 @@ etcd, has to be in the packages of `nix/lab/default.nix` as well.
 
 `make test-ovn` runs the Go tests of `test/ovn` in a new VM, in about 25 minutes, and throws it away. It also checks that they fail when the
 OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. `RUN=TestMeasureFlood`
-measures how many new flows a host manages, `RUN=TestMeasureGroups` what security groups cost, `RUN=TestMeasureBalancers` what load balancers do, and `RUN=TestMeasureWayOut` what the way out does. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
+measures how many new flows a host manages, `RUN=TestMeasureGroups` what security groups cost, `RUN=TestMeasureBalancers` what load balancers do, `RUN=TestMeasureWayOut` what the way out does, and `RUN=TestMeasureBlocks` what it costs that VMs get more ports as they need them. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
 ## The images and the chart { #chart }
@@ -66,7 +66,7 @@ chart, `make chart-golden` writes down what it renders, so that the change is se
 
 `make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
 Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
-the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, gives the VPC a `NATGateway`, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
+the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, gives the VPC a `NATGateway`, reads the metrics of the agent, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
 ## With VMs of customers on two hosts { #hosts }
 
@@ -79,11 +79,11 @@ nested virtualization. It takes about 33 minutes and 9 GB of memory. CI does not
 | `moves` | two VMs in two Subnets of a VPC reach each other over IPv4 and IPv6, before and after one of them moves to the other host and back. A customer with the same addresses reaches neither |
 | `groups` | a security group closes a VM to all but the members of another group, over IPv4 and IPv6. It does so while both run, and after a move |
 | `restarts` | Open vSwitch, and then OVN with the agent on each host, start again. Pings go on, with at most two seconds lost, and a TCP connection stays open |
-| `way-out` | a VPC is isolated until it has a `NATGateway`, and again without it, also beside another one that gets out. With it, VMs of both customers on both hosts reach a third machine, each by the address of its host and a block of its own, and neither a host nor its Kubernetes. When a VM is on the other host, its open connections get a reset, and new ones get out |
+| `way-out` | a VPC is isolated until it has a `NATGateway`, and again without it, also beside another one that gets out. With it, VMs of both customers on both hosts reach a third machine, each by the address of its host and ports of its own, and neither a host nor its Kubernetes. When a VM is on the other host, its open connections get a reset, and new ones get out |
 | `closed` | a host is lost for core, but its agent runs. The VM starts again on the other host, and the old one, which still runs, is off the network |
 | `dropped` | the same without the agent and OVN on the lost host: the other hosts drop what the old VM sends |
 | `balancer` | VMs on both hosts are targets of a load balancer. A client gets the same targets from both hosts, over TCP and UDP. Open connections go on when the client or a target is on the other host. Then a host with targets loses its power: they go, and have their places again when they are back |
-| `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back. It still knows whose ports were whose |
+| `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back. It still knows whose ports were whose, also of a VM that had several blocks |
 
 `make test-hosts RUN="moves power"` runs some of them. It has no live move, which the local ephemeral disks cannot do.
 
@@ -104,10 +104,11 @@ minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 | `TestUnrest` | the controller, the API server or an agent dies every few seconds, wherever it is with its work |
 | `TestRestore` | a backup that is older than some VMs, put back while they run. Since then one moved, one was cut off with its host, and one is new, on a host that hears of nothing while another VM gets its address |
 | `TestWaysOut` | VMs start again, and new ones come in place of others, on hosts with few blocks of ports. Each gets its own block back, or another one after the wait |
+| `TestWaysGrow` | VMs need many ports now and few then, on hosts that have too few for all, while they move and programs die. Each gets what it needs or is told that there is no more, none of its open connections ends for it, and at the end it has given back all but its first block |
 
 In all of them, no two hosts have the port of one interface or of one address open, unless one of them is cut off, and no agent takes the tap of a VM away
 that core did not give back. No block of ports ever has two VMs, or goes to another interface before its wait is over or while a connection by it is open. An interface that comes
-back gets the block that waits for it, and at the end all of them are free.
+back gets a block that waits for it, and at the end all of them are free.
 
 `make test-sim RUN=TestScenarios SCENARIO='host-loss cell-loss'` runs a part. After a failure the logs of our programs and of the
 simulator are in a directory that the test names, or in `$ECTOBASE_SIM_LOGS`. `KEEP=1` keeps ours always.
