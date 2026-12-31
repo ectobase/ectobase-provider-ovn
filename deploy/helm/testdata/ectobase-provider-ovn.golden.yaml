@@ -300,7 +300,7 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
-          # The taps, and what filters at them.
+          # The taps, what filters at them, and the rules of the NAT.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -532,7 +532,7 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
-          # The taps, and what filters at them.
+          # The taps, what filters at them, and the rules of the NAT.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

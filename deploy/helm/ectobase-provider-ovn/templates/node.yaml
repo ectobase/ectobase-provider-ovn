@@ -148,6 +148,14 @@ spec:
 {{- $_ := set $flags "key-file" "/etc/ectobase/host/tls.key" }}
 {{- $_ := set $flags "filled-file" "/run/ovn/filled" }}
 {{- $_ := set $flags "sysctl-dir" "/host/proc/sys/net" }}
+{{- with $.Values.nat }}{{- if .enabled }}
+{{- $_ := set $flags "nat-interface" (required "nat.interface is required with nat.enabled: the interface of the hosts that leads out" .interface) }}
+{{- $_ := set $flags "nat-address-ranges" (join "," .addressRanges) }}
+{{- $_ := set $flags "nat-ports" .ports }}
+{{- $_ := set $flags "nat-ports-per-vm" .portsPerVM }}
+{{- $_ := set $flags "nat-vms-per-host" .vmsPerHost }}
+{{- $_ := set $flags "nat-allow-private" (join "," .allowPrivate) }}
+{{- end }}{{- end }}
 {{- $ovn := include "ectobase.image" (list $ $v.ovnImage) }}
 ---
 # OVN and the agent of host {{ $h.name }}. A DaemonSet cannot give each host its own certificate.
@@ -231,7 +239,7 @@ spec:
           env: *env
           resources:
             {{- toYaml $v.resources | nindent 12 }}
-          # The taps, and what filters at them.
+          # The taps, what filters at them, and the rules of the NAT.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

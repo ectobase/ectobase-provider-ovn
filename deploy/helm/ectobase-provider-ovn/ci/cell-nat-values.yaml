@@ -1,0 +1,16 @@
+# The part of a cell whose VMs get out.
+image: {tag: e2e}
+server: https://172.18.0.2:30643
+apiserver: {enabled: false}
+etcd: {enabled: false}
+controller: {enabled: false}
+node:
+  enabled: true
+  cell: cell-a
+  hosts:
+    - {name: host-1, node: kind-worker}
+nat:
+  enabled: true
+  interface: bond0
+  addressRanges: [203.0.113.0/28, "2001:db8::/64"]
+  allowPrivate: [10.20.0.0/16, 10.30.0.0/16]
