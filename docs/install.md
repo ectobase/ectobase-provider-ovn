@@ -27,9 +27,9 @@ You need central and a cell, [installed with cert-manager](https://ectobase.dev/
 - **The kernel modules `openvswitch`, `geneve` and `tun`.** The chart loads them if they are not there. It was tried on NixOS only, whose modules
   are elsewhere: set `node.modulesPath: /run/booted-system/kernel-modules/lib/modules` and `node.hostNixStore: true`.
 - **No other Open vSwitch.** The provider brings its own, and keeps its database in `/var/lib/openvswitch`.
-- **A DHCP client and a network manager that leave `ovn-*`, `ovs-system`, `br-int` and `genev_sys_*` alone.** `ovn-*` are the network
+- **A DHCP client and a network manager that leave `ovn-*`, `ovnout*`, `ovs-system`, `br-int` and `genev_sys_*` alone.** `ovn-*` are the network
   devices of the VMs: a DHCP client on one asks the VM for an address. For dhcpcd that is
-  `denyinterfaces ovn-* ovs-system br-int genev_sys_*`.
+  `denyinterfaces ovn-* ovnout* ovs-system br-int genev_sys_*`.
 
 **Connections:**
 
@@ -131,6 +131,68 @@ X
 
 Then [make a VPC](use.md).
 
+## 4. Let the VMs out { #way-out }
+
+No VM leaves its VPC until you say so. Then each host translates what its VMs send to the outside to an address of its own (shared NAT), for all VPCs. Users
+write nothing for it, and nobody outside can open a connection to a VM. Add this to the values of a cell, and upgrade its release:
+
+```yaml
+nat:
+  enabled: true
+  interface: bond0        # the interface of the hosts that leads out
+```
+
+**Each host needs:**
+
+- **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent does not switch it on, as it makes the host a router for others
+  too, and says if it is off. A host that gets its IPv6 routes from router advertisements also needs `accept_ra=2` on that interface, or it loses them.
+- **An address on that interface.** The first one of each family is used. To use others or more of them, name their ranges in `nat.addressRanges`.
+- **nftables in the kernel.** The kernel loads what it needs by itself. If it may not, load `nf_tables`, `nft_ct`, `nft_nat`, `nft_chain_nat`, `nft_reject_inet`,
+  `nf_conntrack_netlink`, `sch_ingress`, `cls_matchall` and `act_skbedit`.
+- **A firewall that lets the VMs through.** The agent has a table of its own, `inet ectobase-nat`, and changes no rule of others. What another table drops stays
+  dropped. Docker drops all that it does not forward itself. Then let the devices `ovnout*` through:
+
+    ```sh
+    for c in iptables ip6tables; do $c -I DOCKER-USER -i ovnout+ -j ACCEPT; $c -I DOCKER-USER -o ovnout+ -j ACCEPT; done
+    ```
+
+**How many VMs get out.** Each interface of a VM gets a block of ports, 1,024 by default. That many connections it can have at once **to the same destination**, which is an
+address with a port, and as many again to the next one. This is how many **interfaces** of one host get out at once, with the 32,768 ports of the default. A VM with two
+interfaces takes two:
+
+| `nat.portsPerVM` | one address | two addresses | four addresses |
+|---|---|---|---|
+| 1,024 | 32 | 64 | 128 |
+| 512 | 64 | 128 | 256 |
+| 256 | 128 | 256 | 512 |
+
+**Size it like this.** A block of an interface that is gone waits for ten minutes, as answers to it may still come. Only the same interface gets it back before that, for example when its VM starts again.
+So for each family:
+
+> blocks = interfaces on the host at the same time + different new interfaces that come to it within ten minutes
+
+An interface that moves in from another host counts as new. If this is more than the table gives, take more addresses in `nat.addressRanges`, or a smaller `nat.portsPerVM`.
+
+*Example:* up to 40 interfaces run on a host, and at busy times 20 new ones come within ten minutes, in place of others. That is 60 blocks. One address with 1,024 ports for each has 32, which is too few.
+Two addresses have 64, and so has one address with 512 ports for each.
+
+- **IPv4 and IPv6 count apart**, each with its own addresses.
+- **Set `nat.vmsPerHost` to how many blocks a host has to have**, 24 by default. If the values are not enough for that, no VM of the host gets a way out, and its
+  [`HostState`](operate.md#way-out) says which values would do. The agent never makes the blocks smaller by itself.
+- **`nat.ports` may be ports that the host uses too**, as the default is. Neither gets the answers of the other. What the host has in use for a destination, a VM lacks there.
+
+**What VMs reach:** public addresses. Not private, link-local, shared (`100.64.0.0/10`) and multicast ones, and also not by the detour of an IPv6 address that contains one. Open private
+ranges with `nat.allowPrivate`, for example for your DNS server. **Never open are** the host itself, the addresses at which hosts have their tunnels, UDP ports 4789, 6081 and
+8472 anywhere, and Services of Kubernetes and ports of Docker on the host. No VPC reaches another one this way.
+
+!!! warning "A VM comes from the address of its host"
+
+    Whoever trusts the address of a host, such as an NFS server or a firewall in front of the hosts, trusts all VMs on it. Think of that before you open a private range, and use
+    addresses that nobody trusts in `nat.addressRanges`.
+
+The agent uses these on the host. Leave them to it: the marks and routing tables from `0x5ec00000` to `0x5ec003ff`, the rules of policy routing with the preferences 90 to 93, and the conntrack zones from
+64512 on. OVN gets the zones below. It also sets `fwmark_reflect`.
+
 ## Settings { #settings }
 
 `helm show values deploy/helm/ectobase-provider-ovn` has all of them with a comment. These are worth a look:
@@ -141,6 +203,7 @@ Then [make a VPC](use.md).
 | `node.flags.vm-packets-per-vcpu`, `vm-packets-max` | 0, no limit | [a VM that floods](how-it-works/limits.md#flood) |
 | `node.flags.vm-connections-per-vcpu`, `vm-connections-max` | 8000, 32000 | [how many connections a VM may have](how-it-works/limits.md#connections) |
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
+| `nat.*` | off | [the way out of VMs](#way-out) |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |

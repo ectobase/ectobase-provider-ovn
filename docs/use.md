@@ -45,13 +45,38 @@ interfaces:
 ```
 
 The rest of the Machine is that of [The first Machine](https://ectobase.dev/operate/first-machine/). The guest gets its addresses, the gateway and the MTU
-by DHCP and DHCPv6. It gets no DNS server. There is [no way out of a VPC yet](status.md#order).
+by DHCP and DHCPv6. It gets no DNS server.
 
 The interface and its addresses go with the Machine. Until then they stay the same, also when it moves.
 
 ```sh
 kubectl get networkinterfaces.ovn.ectobase.dev,ipaddresses.ovn.ectobase.dev
 ```
+
+## The way out { #way-out }
+
+If the operator [switched it on](install.md#way-out), every VM reaches public addresses, with IPv4 and IPv6, by TCP, UDP and ping. You write nothing for it.
+
+- **The outside sees an address of the host**, which other VMs have too, of other customers among them. It changes when the VM moves. So do not let anybody trust it.
+- **Nobody outside can open a connection to a VM.**
+- **It ends with the host.** When a VM moves or starts elsewhere, also live, its connections to the outside end. If the VM sends, it gets a reset at once. **One that only listens hears
+  nothing**: use keepalives, or timeouts.
+- **A VM can have about 1,000 connections at once to one destination**, an address with a port, and as many again to the next one. The operator may have chosen another number.
+- **A connection that is silent is forgotten**: UDP after 30 seconds, or 2 minutes if there were answers, and TCP after 5 days.
+- **To say where a VM may send**, use [`egress`](#groups) of a security group. Without a group that has it, everything is allowed.
+
+If a VM does not get out, its interface has the condition `NoWayOut`, and says why. The VM runs all the same, and reaches its VPC:
+
+```sh
+kubectl get networkinterfaces.ovn.ectobase.dev -o json |
+  jq -r '.items[] | .metadata.name as $n | .status.conditions[]? | select(.type == "NoWayOut") | "\($n) \(.reason): \(.message)"'
+```
+
+| Reason | Why | It ends |
+|---|---|---|
+| `NoBlock` | the host has no ports left for one more VM | by itself, as soon as others are free |
+| `NoPort` | nearly all ports of this VM are in use for one destination. Other destinations work | by itself, once some of the connections ended |
+| `HostAddress` | the VM has an address that its host has too | on another host, or with another address |
 
 ## Say who may reach a VM { #groups }
 

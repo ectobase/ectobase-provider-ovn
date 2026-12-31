@@ -7,7 +7,7 @@ description: "An OVN on every host, one control plane above them, and how a VM i
 
 !!! note "Not all of it is built"
 
-    VPCs, subnets, security groups, load balancers inside a VPC, moves and the cut-off are. Gateways are planned. "Tried" means an experiment with OVN alone,
+    VPCs, subnets, security groups, load balancers inside a VPC, the shared way out, moves and the cut-off are. Public addresses are planned. "Tried" means an experiment with OVN alone,
     in VMs on one laptop. [Status and order](../status.md) says what comes when.
 
 **Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of
@@ -130,8 +130,29 @@ waits until Open vSwitch has gone through these.
 
 ## In and out { #gateways }
 
-Everything that leaves or enters a VPC will go through a few **gateway hosts**: NAT, public addresses, and load balancers for the
-outside. The other hosts need no connection to the outside network. [Load balancers inside a VPC](#balancers) need no gateway.
+**Out, by an address of the host** ([shared NAT](../install.md#way-out)): the host of the VM translates by itself, and nothing in the middle can fail.
+
+```mermaid
+flowchart LR
+  subgraph host
+    vm["VM"]:::host --> o["OVN<br/>security groups"]:::cell
+    o -- "one port for<br/>each VPC" --> l["nftables<br/>translates"]:::cell
+  end
+  l -- "an address of the host,<br/>a port of this VM" --> out["outside"]:::neutral
+  classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
+  classDef host fill:#DCE9F5,stroke:#3F6E9A,color:#042D31
+  classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
+```
+
+- **Each interface has a block of ports of its own**, and nobody else uses these. So the port of an answer says whose it is, though all VPCs may have the same addresses.
+- **The host gives them out**, without asking anybody. So a wait for one ends also while the provider is away. Who has which block is on the disk of the host before the first packet goes, and outlives restarts of the
+  agent and of the host.
+- **When a VM goes, the order counts:** first its rule goes, then its connections are ended, and only then the block counts as free. After that, everybody but the same interface waits for ten minutes, as an answer may
+  still be on its way. If the agent finds a rule or a connection that its record does not know, it ends it, and the block waits too.
+- **It is closed where nothing is said.** Whatever has no translation does not leave. A policy rule stops it even without our table, so there is no gap while the agent starts, or when somebody removes all rules. What comes from a
+  VPC never reaches the host itself.
+
+**In, and out by an address of your own**, will go through a few hosts that forward: public addresses, addresses for a VPC, and load balancers for the outside. [Load balancers inside a VPC](#balancers) need none.
 
 ## Read on
 
