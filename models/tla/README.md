@@ -51,7 +51,7 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
 | `FenceEnds`, `WithdrawEnds` | every Fence is answered, whatever is away. A Withdraw waits for its own host at most |
 | `HostComesBack`, `NewHostGetsIn` | a host that works takes part again, by itself, also one that is new |
 | `SilentAtLast`, `ServesAgain` | the gap ends at each receiver that works; the state is served again after a restore |
-| `NoOldRights`, `OneOwner` | a host that counts never has the old owner of an address when there is a new one; an address has one owner |
+| `NoOldRights` | a host that counts never has the old owner of an address when there is a new one, also not a VM that a restored state does not know |
 | `FreeAgain`, `CountsAgain` | an address that was given back becomes free; a host that is back counts again, however much changes meanwhile |
 
 ## The rules that this needs
@@ -65,9 +65,11 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
    confirmed as closed (`leansSilently`, `backOnOldFacts`, `backWithOpenPort`).
 4. **A host that is taken back in has the drops of the others first** (`backBehind`). It says so once the kernel has them, and not when OVN does
    (`ovnsWord`).
-5. **After a restore of the provider's etcd** the state is not served, and no call is answered, before the cells were asked, also not with "I never
-   knew this run" (`servesAtOnce`, `answersUnasked`). What the cells know to be over is cut off once more. A confirmation names the life
-   of the etcd as well as the version, as versions are counted again (`numbersGoOn`).
+5. **After a restore of the provider's etcd each host is as one that was deleted and comes back** (rule 11), and nobody runs. The cells
+   bring the runs back with the Commits that core repeats anyway, and the hosts get the state only after that, or after a limit. Nothing has to
+   be asked, and it does not matter how old the backup is: no host takes part before it closed what the state does not name. A host that took part at once, as the
+   backup says, would have ports open that nobody knows (`keepsHosts`). So a call can be answered at once, also for a run that the record lacks. A
+   confirmation names the life of the etcd as well as the version, as versions are counted again (`numbersGoOn`).
 6. **An agent starts from a fresh read.** From a replica that is behind, it would take a dropped host in again (`staleList`).
 7. **An address is given out again once every host that counts confirmed that its old owner is gone** (`givesAtOnce`). This goes on in the
    background, with what the hosts say anyway. A host without contact is not waited for (`neverGivesUp`).
@@ -78,16 +80,12 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
 9. **A network interface passes to another VM once each run of the VM before is closed or cut off**, by the facts that answer a Fence
    (`handsOverEarly`). The epochs of two VMs say nothing about each other, so the record of the interface decides: it has one holder. It keeps
    its number, its MAC and its addresses, so nobody has to be waited for: a host that still knows the old place sends to a closed port.
-10. **After a restore a run counts as over if its cell asked for its end**, also if the cell got no answer (`saysItRuns`). Its interface may have
-    passed on by then. Core writes down that it wants an end before it asks (a `Fence`, or the deletion of the `NetworkAttachment`).
-    A target of a live move that is over says nothing of the source, which goes on. But if the target was to be the active one, the source is
-    over, also if its cell still says that it runs. So the cells say what a run was to be: that an earlier run is there does not
-    show that the target was never on the network (`goesByEpochs`).
+10. **After a restore a cell repeats a Commit only of a run whose end it did not ask for.** Its interface may have passed on by then. Core writes down
+    that it wants an end before it asks (a `Fence`, or the deletion of the `NetworkAttachment`). The cell of the source of a live move may repeat its Commit
+    until it heard of the switch. It is refused once the target is on record as the active one.
 11. **A host that is new begins as dropped**, also one that was deleted and comes back (`joinsAtOnce`). It gets in once it applied the state, and
     with that closed each port that the state does not name: nobody else remembers those (`joinsWithOpenPort`).
-12. **What is wrong with one interface after a restore holds only that one.** If the cells name two VMs for one interface, both are cut off, and
-    the next run of either gets it (`servesBoth`). So `saysItRuns`, a cell that does not follow rule 10, breaks nothing any more: it costs these
-    two VMs their network, and the others are served.
+12. **Who comes first after a restore has the interface.** Another VM that wants it waits until that one is closed or cut off, as always (rule 9).
 
 ## Results
 
@@ -96,29 +94,29 @@ TLC 2.18, 4 workers, on a laptop that did other work too. "States" are distinct 
 | Configuration | Set | What it has | Gives | States | Time |
 |---|---|---|---|---|---|
 | `CutOffTwoVMs` | quick | two VMs on one host, a receiver, a lost host | pass | 27,829 | 2 s |
-| `CutOffMove` | quick | a live move, a lost host | pass | 49,489 | 3 s |
-| `CutOffNextRun` | quick | the next run elsewhere, a lost host | pass | 18,331 | 1 s |
-| `CutOffRestore` | quick | one run, a lost host, a restore | pass | 13,903 | 2 s |
+| `CutOffMove` | quick | a live move, a lost host | pass | 49,489 | 2 s |
+| `CutOffNextRun` | quick | the next run elsewhere, a lost host | pass | 18,331 | 2 s |
+| `CutOffRestore` | quick | one run, a lost host, a restore | pass | 5,648 | 2 s |
 | `CutOffHandOver` | quick | the network interface passes to another VM, a lost host | pass | 48,204 | 2 s |
-| `CutOffLeave` | quick | a host is deleted with an open port and comes back, a lost host | pass | 213,493 | 5 s |
+| `CutOffLeave` | quick | a host is deleted with an open port and comes back, a lost host | pass | 213,493 | 6 s |
 | `CutOffGap` | quick | that no receiver takes anything after the answer | **`NoGap` breaks** | 100 | 1 s |
-| `CutOffLive` | quick | nothing waits for ever: two VMs, a silent host | pass | 18,048 | 9 s |
+| `CutOffLive` | quick | nothing waits for ever: two VMs, a silent host | pass | 18,048 | 10 s |
 | `CutOffLiveFaults` | quick | the same: every fault | pass | 4,127 | 3 s |
-| `CutOffLiveLeave` | quick | the same: a host is deleted and comes back | pass | 4,296 | 2 s |
-| `AddressReuse`, `AddressReuseLive` | quick | 2 hosts, a restore | pass | 24,080 | 2 s, 14 s |
-| `CutOffMoveLarge` | full | a live move, 3 hosts, a lost host | pass | 609,107 | 15 s |
-| `CutOffNextRunLarge` | full | the next run, 3 hosts, a lost host | pass | 202,109 | 6 s |
-| `CutOffAllRuns` | full | a live move beside another VM, a lost host | pass | 2,046,291 | 63 s |
-| `CutOffRestoreLarge` | full | two VMs on one host, a lost host, a restore | pass | 1,760,531 | 36 s |
-| `CutOffMoveRestore` | full | a live move, a lost host, a restore | pass | 4,792,416 | 119 s |
-| `CutOffNextRunRestore` | full | the next run, a lost host, a restore | pass | 1,366,740 | 29 s |
-| `CutOffHandOverMove` | full | the interface passes on after a live move | pass | 1,224,342 | 37 s |
-| `CutOffHandOverRestore` | full | the interface passes on, a lost host, a restore | pass | 4,538,446 | 105 s |
-| `CutOffLeaveRestore` | full | a host is deleted and comes back, a restore | pass | 230,496 | 5 s |
-| `CutOffLiveMove` | full | nothing waits for ever: a live move, a silent host | pass | 46,168 | 26 s |
+| `CutOffLiveLeave` | quick | the same: a host is deleted and comes back | pass | 3,872 | 2 s |
+| `AddressReuse`, `AddressReuseLive` | quick | 2 hosts, a restore | pass | 24,592 | 1 s, 16 s |
+| `CutOffMoveLarge` | full | a live move, 3 hosts, a lost host | pass | 609,107 | 16 s |
+| `CutOffNextRunLarge` | full | the next run, 3 hosts, a lost host | pass | 202,109 | 7 s |
+| `CutOffAllRuns` | full | a live move beside another VM, a lost host | pass | 2,046,291 | 52 s |
+| `CutOffRestoreLarge` | full | two VMs on one host, a lost host, a restore | pass | 197,546 | 5 s |
+| `CutOffMoveRestore` | full | a live move, a lost host, a restore | pass | 1,212,005 | 23 s |
+| `CutOffNextRunRestore` | full | the next run, a lost host, a restore | pass | 595,290 | 12 s |
+| `CutOffHandOverMove` | full | the interface passes on after a live move | pass | 1,224,342 | 33 s |
+| `CutOffHandOverRestore` | full | the interface passes on, a lost host, a restore | pass | 1,158,706 | 22 s |
+| `CutOffLeaveRestore` | full | a host is deleted and comes back, a restore | pass | 11,405 | 1 s |
+| `CutOffLiveMove` | full | nothing waits for ever: a live move, a silent host | pass | 46,168 | 18 s |
 | `CutOffLiveNextRun` | full | the same: the next run | pass | 15,228 | 7 s |
-| `CutOffLiveRestore` | full | the same: a restore | pass | 15,812 | 3 s |
-| `AddressReuseLarge` | full | 3 hosts, a restore | pass | 1,649,600 | 12 s |
+| `CutOffLiveRestore` | full | the same: a restore | pass | 5,492 | 2 s |
+| `AddressReuseLarge` | full | 3 hosts, a restore | pass | 1,662,912 | 11 s |
 
 
 The mutations take two to three minutes together. `check.sh` has the property that each must break:
@@ -127,17 +125,15 @@ The mutations take two to three minutes together. `check.sh` has the property th
 |---|---|---|
 | `byTime` | the limit alone answers a Fence | `AnswerHolds` |
 | `saysFirst` | the old host confirms before the port is closed | `AnswerHolds` |
-| `openAtAttach`, `forgetsSource`, `answersUnasked` | rules 1, 2 and 5 | `AnswerHolds` |
-| `staleList`, `servesAtOnce` | rules 6 and 5 | `StaysSilent` |
+| `openAtAttach`, `forgetsSource`, `keepsHosts` | rules 1, 2 and 5 | `AnswerHolds` |
+| `staleList` | rule 6 | `StaysSilent` |
 | `leansSilently`, `backOnOldFacts`, `backWithOpenPort` | rule 3 | `NoOldPortBack` |
 | `backBehind`, `ovnsWord`, `numbersGoOn` | rules 4 and 5 | `BackUpToDate` |
-| `handsOverEarly`, `servesBoth` | rules 9 and 12 | `OneMachine` |
-| `saysItRuns` | rule 10 | nothing, by rule 12 |
-| `goesByEpochs` | rule 10, for a target | `NoOldPortBack` |
+| `handsOverEarly` | rule 9 | `OneMachine` |
 | `joinsAtOnce`, `joinsWithOpenPort` | rule 11 | `NoOldPortBack` |
 | `waitsForAll` | a Fence waits for the other hosts, without a limit | `FenceEnds` |
 | of `AddressReuse`: `givesAtOnce`, `ovnsWord`, `countsAtOnce`, `skipsSilently` | rules 7 and 8 | `NoOldRights` |
-| `claimsFromBackup` | after a restore the claims of the backup count | `OneOwner` |
+| `keepsHosts` | rule 5: the hosts of the backup count at once, and an address that is free there is given out | `NoOldRights` |
 | `neverGivesUp` | rule 7 | `FreeAgain` |
 | `chasesNewest` | rule 8 | `CountsAgain` |
 
@@ -161,9 +157,10 @@ reads never names a closed run again. The note on the host stays as a second gua
   has one holder at any time, so the first one asks for it like anybody else.
 - **That a Fence is for all epochs up to one.** Here each run is over by itself, so the models do not show that a Fence of a target would end its
   source too. The tests of `pkg/fabric` do.
-- What an interface has wrong but for two owners: a record that cannot be read, or a delegation that cannot be. The tests have those.
+- What an interface has wrong: a record that cannot be read, or a delegation that cannot be. The tests have those.
 - Delegated ranges of epochs. Core's models have them (`Delegation.tla`, `CellAnswers.tla`), and `eri/subject` keeps them.
-- A cell that does not answer after a restore. The state stays closed until it does, or an operator says that it is gone.
+- Who may commit after a restore: central's delegations say it, and a VM whose network the backup does not have gets no Commit through. Here any run may
+  stay away, and one that commits has its network. The tests of `pkg/fabric` and `pkg/controller` have the others.
 - `Detach`, security groups, load balancers and gateways.
 - Hosts or agents that lie. Hosts are trusted.
 - Small numbers only: three hosts, three runs of two VMs and one restore at most, and not all of these at once.
