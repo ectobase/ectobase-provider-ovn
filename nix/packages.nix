@@ -31,7 +31,7 @@ let
       };
     };
   });
-  ours = name: user: image { inherit name; config = { Entrypoint = [ "${bin name}/bin/${name}" ]; User = user; }; };
+  ours = name: user: config: image { inherit name; config = { Entrypoint = [ "${bin name}/bin/${name}" ]; User = user; } // config; };
 
   start = pkgs.runCommand "ectobase-ovn-start" { nativeBuildInputs = [ pkgs.shellcheck-minimal ]; } ''
     shellcheck ${./images/start.sh}
@@ -61,10 +61,10 @@ let
 in
 lib.genAttrs binaries bin // {
   ectobase-provider-ovn = ovn;
-  image-ectobase-ovn-apiserver = ours "ectobase-ovn-apiserver" "65532:65532";
-  image-ectobase-ovn-controller = ours "ectobase-ovn-controller" "65532:65532";
-  # Root, for the taps.
-  image-ectobase-ovn-node = ours "ectobase-ovn-node" "0:0";
+  image-ectobase-ovn-apiserver = ours "ectobase-ovn-apiserver" "65532:65532" { };
+  image-ectobase-ovn-controller = ours "ectobase-ovn-controller" "65532:65532" { };
+  # Root, for the taps. nft is for the way out of VMs.
+  image-ectobase-ovn-node = ours "ectobase-ovn-node" "0:0" { Env = [ "PATH=${lib.makeBinPath [ pkgs.nftables ]}" ]; };
   # Open vSwitch and OVN are two images, as they restart apart.
   image-ectobase-ovn-openvswitch = switch {
     name = "ectobase-ovn-openvswitch";

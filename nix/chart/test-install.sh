@@ -35,6 +35,23 @@ for pods in daemonset/ovn-openvswitch deployment/ovn-node-host-1; do
   say "ready again after a restart of $pods"
 done
 
+# The way out of VMs. There is none until the operator says so.
+says() { host host-1 | jq -e ".status | .ready and ($1)"; }
+upgrade() { helm upgrade ovn "$CHART" -n "$ns" --reuse-values "$@" --wait --timeout 2m > /dev/null; }
+table() { kubectl -n "$ns" exec deployment/ovn-node-host-1 -c node -- nft list table inet ectobase-nat; }
+no_table() { ! nft_says=$(table 2>&1) && grep -q "No such file" <<< "$nft_says"; }
+says ".wayOut == null"
+no_table || fail "there are rules for a way out, and nobody wants one"
+upgrade "${way_out[@]}"
+until_ok 60 "the host has no blocks for VMs" says ".wayOut | (.message // \"\") == \"\" and (.blocks | length == 2 and all(.total == 32 and .free == 32))"
+table | grep -q "chain translate"
+upgrade --set nat.vmsPerHost=40
+until_ok 60 "the host does not say which values would fit" says ".wayOut.message // \"\" | test(\"portsPerVM 512\")"
+upgrade --set nat.enabled=false
+until_ok 60 "the way out stays" says ".wayOut == null"
+until_ok 30 "its rules stay" no_table
+say "the way out came and went"
+
 # What docs/how-it-works/limits.md tells an operator to run.
 on_host() { kubectl -n "$ns" exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
 on_host ovs-appctl dpctl/show | grep "lookups:"

@@ -148,6 +148,57 @@ If that fails, or a limit does not come into effect in the kernel, the VMs go on
 **Why not more for each VM?** With a limit, the kernel walks through the VM's connections for each new one. In our measurement a new one took 0.15 ms with 16,000
 open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.02 ms, whatever the number.
 
+## The way out { #way-out }
+
+[How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
+
+- **Which address a VM has outside is not fixed**, and several VMs share it. An address for one VPC or one VM is [planned](../status.md#order).
+- **What gets out:** TCP, UDP and ping. No other protocols. FTP and others that name an address inside their data do not work.
+- **Nothing of it is offloaded to a network card.** The kernel of the host translates each packet, also if a card could take the traffic inside a VPC.
+- **A VM whose address its host has too has no way out there.** Linux takes a packet to an address of its own for itself, before any rule. The interface says `HostAddress`. So give the hosts
+  addresses that customers do not use, or IPv6.
+- **A port is looked for by chance.** With more than nine tenths of its ports in use for one destination, a new connection of a VM may get none, though there is one. Most programs try again.
+- **"No port free" is looked at every 10 seconds.** A shorter time without a port is not reported.
+- **UDP to port 53 gives its port back after 5 seconds**, as a DNS client uses a new one for each question.
+- **Each connection to the outside takes two places** in [the host's table](#connections), one for OVN and one for the translation.
+
+**Who gets the ports of a VM that is gone.** Its connections are ended first. Then the ports are kept from everybody for ten minutes, as an answer may still come from outside, and must not reach another VM, also not one
+of the same VPC. Only the same interface gets them back at once, for example when its VM starts again. All others get the block that is free for the longest time. So [plan some spare blocks](../install.md#way-out)
+for new VMs. Three cases differ:
+
+- **After a restart of the host** all waits begin anew, as nobody knows for how long it was off.
+- **During a restore** of the provider's etcd no wait ends, until the host has read everything anew.
+- **After another `nat.portsPerVM`**, a block of the old size waits for its own interface too, which gets a free one of the new size.
+
+An answer that comes after more than ten minutes may reach the next VM with these ports, if that asks the same destination from the same port. And if you give the `NetworkInterface` of a VM to another VM, that one gets
+its ports at once too, as it gets its addresses.
+
+What ends connections to the outside ([when something fails](../operate.md#way-out) says for how long, and who mends it):
+
+| What happens | Open connections |
+|---|---|
+| the VM moves, also live, or starts elsewhere | end. If the VM sends, TCP gets a reset. If it only listens, it hears nothing |
+| the agent, OVN or Open vSwitch starts again | go on |
+| the provider is away, or its etcd is restored | go on |
+| a security group takes the right away | end, [as inside the VPC](#groups) |
+| the host is lost or starts again | end |
+| the way out is switched off, or the host loses the address | end |
+
+**What it costs**, measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
+differ a lot. **With a kernel for each host, nothing of this was measured.**
+
+| Measured, one kernel | To the outside | Same host, inside the VPC | Another host, inside the VPC |
+|---|---|---|---|
+| one TCP connection, IPv4 | 26 to 27 Gbit/s | 35 to 40 Gbit/s | 25 to 26 Gbit/s |
+| one TCP connection, IPv6 | 25 to 26 Gbit/s | 34 to 38 Gbit/s | 24 to 25 Gbit/s |
+| a new TCP connection, IPv4: median, slowest of 100 | 62 µs, 193 µs | 48 µs, 151 µs | 68 µs, 299 µs |
+| a new TCP connection, IPv6: median, slowest of 100 | 68 µs, 164 µs | 50 µs, 115 µs | 68 µs, 196 µs |
+
+- **Connections to one destination:** all 1,024 of a block, and 1,024 more to the next destination. The first attempt that failed was number 936 to 997.
+- **Rules:** about 6 lines and 4 kB of memory for each interface with IPv4 and IPv6. To write them took 0.1 s for 24 interfaces, 0.2 s for 128 and 0.6 s for 500.
+- **The look at the open connections**, each 10 seconds: 33 ms for 23,000 entries in the host's table, and 0.3 s for 202,000.
+- **Memory:** 60 to 80 MB for 100,000 connections to the outside.
+
 ## Inside a subnet { #subnet }
 
 **VMs in one subnet trust each other's IPv6 router and neighbour messages.** A VM can say that it is the router, or that another VM's
@@ -168,7 +219,7 @@ Most open connections go on, but not all:
 | one through a load balancer, and the client moves | goes on if the client is the next to send: its new host then chooses the same target. If only the target sends, such as in a **download, it hangs** or is reset, and has to be started again. It also ends if its target got ill or went since it was opened, as the new host then chooses another one |
 | any other that the VM opened, and in which only the other side sends, such as a download | goes on with TCP, by [the help](#help). With UDP it hangs until the VM sends again |
 | one through private service connect | ends. A new one works at once |
-| one through NAT or a public address | should go on, as a gateway host translates it, and that does not move. Not tried |
+| one to the [outside](#way-out) | ends. The new host has another address |
 | any other that a rule allows | goes on |
 
 ### The help for open TCP connections { #help }

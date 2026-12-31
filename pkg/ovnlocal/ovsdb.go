@@ -33,6 +33,7 @@ type (
 		UUID        string            `ovsdb:"_uuid"`
 		Name        string            `ovsdb:"name"`
 		Ports       []string          `ovsdb:"ports"`
+		Routes      []string          `ovsdb:"static_routes"`
 		Copp        *string           `ovsdb:"copp"`
 		Options     map[string]string `ovsdb:"options"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
@@ -43,6 +44,12 @@ type (
 		MAC           string            `ovsdb:"mac"`
 		Networks      []string          `ovsdb:"networks"`
 		Ipv6RaConfigs map[string]string `ovsdb:"ipv6_ra_configs"`
+	}
+	staticRoute struct {
+		UUID       string  `ovsdb:"_uuid"`
+		Prefix     string  `ovsdb:"ip_prefix"`
+		Nexthop    string  `ovsdb:"nexthop"`
+		OutputPort *string `ovsdb:"output_port"`
 	}
 	logicalSwitch struct {
 		UUID              string            `ovsdb:"_uuid"`
@@ -184,6 +191,9 @@ type (
 		UUID         string            `ovsdb:"_uuid"`
 		Name         string            `ovsdb:"name"`
 		ExternalIDs  map[string]string `ovsdb:"external_ids"`
+		Type         string            `ovsdb:"type"`
+		MAC          *string           `ovsdb:"mac"`
+		MTU          *int              `ovsdb:"mtu_request"`
 		KbitRate     int               `ovsdb:"ingress_policing_rate"`
 		KbitBurst    int               `ovsdb:"ingress_policing_burst"`
 		KpacketRate  int               `ovsdb:"ingress_policing_kpkts_rate"`
@@ -193,7 +203,7 @@ type (
 
 var (
 	northbound = map[string]model.Model{
-		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{},
+		"NB_Global": &nbGlobal{}, "Logical_Router": &logicalRouter{}, "Logical_Router_Port": &logicalRouterPort{}, "Logical_Router_Static_Route": &staticRoute{},
 		"Logical_Switch": &logicalSwitch{}, "Logical_Switch_Port": &logicalSwitchPort{},
 		"DHCP_Options": &dhcpOptions{}, "ACL": &acl{}, "Port_Group": &portGroup{}, "Address_Set": &addressSet{}, "QoS": &qos{}, "Copp": &copp{}, "Meter": &meter{}, "Meter_Band": &meterBand{},
 		"Load_Balancer": &loadBalancer{}, "Load_Balancer_Group": &loadBalancerGroup{}, "Load_Balancer_Health_Check": &loadBalancerHealthCheck{},

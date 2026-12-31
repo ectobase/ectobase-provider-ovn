@@ -332,3 +332,22 @@ func TestChecked(t *testing.T) {
 	h.Status.Refused = []types.UID{"b", "b"}
 	wants(t, h.ValidateUpdate(ctx, h), "status.refused[1]: Duplicate")
 }
+
+func TestWayOutStatus(t *testing.T) {
+	x := WithoutWayOut{Endpoint: "e", Family: "IPv4", Attachment: "a", Reason: "NoBlock"}
+	y := x
+	y.Family = "IPv6"
+	h := &HostState{Status: HostStateStatus{WayOut: &WayOutStatus{Blocks: []WayOutBlocks{{Family: "IPv4", Total: 32, Free: 30}, {Family: "IPv6", Total: 32}}, Without: []WithoutWayOut{x, y}}}}
+	h.Name = "a.b"
+	if errs := h.Validate(context.Background()); len(errs) != 0 {
+		t.Errorf("a good one: %v", errs)
+	}
+	h.Status.WayOut.Without = []WithoutWayOut{x, x}
+	if errs := h.Validate(context.Background()); len(errs) != 1 {
+		t.Errorf("one that is there twice: %v", errs)
+	}
+	h.Status.WayOut.Without = []WithoutWayOut{{}}
+	if errs := h.Validate(context.Background()); len(errs) != 4 {
+		t.Errorf("an empty one: %v", errs)
+	}
+}

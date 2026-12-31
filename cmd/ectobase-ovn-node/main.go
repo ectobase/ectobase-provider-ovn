@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +33,8 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
@@ -46,6 +49,7 @@ type options struct {
 	renew         time.Duration
 	patience      time.Duration
 	limits        node.Limits
+	nat           nat.Config
 	level         slog.Level
 }
 
@@ -76,6 +80,32 @@ func parse(args []string) (*options, error) {
 	fs.IntVar(&o.limits.ConnectionsPerVCPU, "vm-connections-per-vcpu", d.ConnectionsPerVCPU, "How many connections each interface of a VM may have at once for each of its vCPUs, those to it among them. At the limit new ones fail, and open ones go on. 0: no limit, and one VM can fill the host's table for all others.")
 	fs.IntVar(&o.limits.ConnectionsMax, "vm-connections-max", d.ConnectionsMax, "The most connections, however many vCPUs it has. With more, each new one takes the host longer.")
 	fs.IntVar(&o.ovn.GroupFlows, "vpc-group-flows", 200_000, "The most flows that the security groups and load balancers of one VPC may take on this host, so that no customer fills it for all others. The agent counts two for each address of a group that a rule names, for each subnet with a VM of the group with the rule, and for each address and port of a load balancer one for each target and two for each subnet. What does not fit stays closed, the largest first, and the SecurityGroup or LoadBalancer says so. 0: no limit.")
+	o.nat = nat.DefaultConfig
+	fs.StringVar(&o.nat.Interface, "nat-interface", "", "The interface of the host that VMs leave their VPCs by, with one of its addresses. Each interface of a VM gets some of the ports. Default: none, and VMs do not get out.")
+	prefixes := func(to *[]netip.Prefix, name, usage string) {
+		fs.Func(name, usage, func(s string) error {
+			for p := range strings.FieldsFuncSeq(s, func(r rune) bool { return r == ',' }) {
+				prefix, err := netip.ParsePrefix(p)
+				if err != nil {
+					return err
+				}
+				*to = append(*to, prefix)
+			}
+			return nil
+		})
+	}
+	prefixes(&o.nat.Ranges, "nat-address-ranges", "Which of the addresses of that interface are used: prefixes, separated by commas. Default: the first one of IPv4 and of IPv6.")
+	fs.Func("nat-ports", fmt.Sprintf("The ports of each address that VMs get, <first>-<last>. The host may use them too: what it takes, a VM lacks. Default: %d-%d.", o.nat.First, o.nat.Last), func(s string) error {
+		first, last, _ := strings.Cut(s, "-")
+		a, err1 := strconv.ParseUint(first, 10, 16)
+		b, err2 := strconv.ParseUint(last, 10, 16)
+		o.nat.First, o.nat.Last = uint16(a), uint16(b)
+		return errors.Join(err1, err2)
+	})
+	fs.IntVar(&o.nat.PortsPerVM, "nat-ports-per-vm", o.nat.PortsPerVM, "How many of them each interface of a VM gets: a power of two. It can have as many connections to one destination, and as many again to the next one.")
+	fs.IntVar(&o.nat.VMsPerHost, "nat-vms-per-host", o.nat.VMsPerHost, "How many interfaces have to get out. With fewer blocks of ports than that, none does, and the HostState says which values would fit.")
+	prefixes(&o.nat.AllowPrivate, "nat-allow-private", "Private ranges that VMs may reach by it: prefixes, separated by commas. Never the hosts themselves. Default: none.")
+	fs.DurationVar(&o.nat.Wait, "nat-wait", o.nat.Wait, "For how long nobody else gets the ports of a VM that is gone, as late answers may come for it.")
 	fs.TextVar(&o.level, "log-level", slog.LevelInfo, "debug, info, warn or error.")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -96,6 +126,9 @@ func parse(args []string) (*options, error) {
 	}
 	if err := o.limits.Check(); err != nil {
 		return nil, fmt.Errorf("--vm-bandwidth-*, --vm-packets-* or --vm-connections-*: %w", err)
+	}
+	if err := o.nat.Check(); err != nil {
+		return nil, fmt.Errorf("--nat-*: %w", err)
 	}
 	if o.ovn.GroupFlows < 0 {
 		return nil, errors.New("--vpc-group-flows is below 0")
@@ -136,9 +169,10 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 	o.ovn.Host, o.ovn.Log = o.host, log.WithName("ovn")
 	n, err := node.New(node.Config{
 		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
-		Connect:  func(ctx context.Context) (node.Local, error) { return ovnlocal.New(ctx, o.ovn) },
-		Table:    func() error { return node.ConnectionTable(o.sysctl) },
-		Filled:   o.filled,
+		Connect: func(ctx context.Context) (node.Local, error) { return ovnlocal.New(ctx, o.ovn) },
+		Table:   func() error { return node.ConnectionTable(o.sysctl) },
+		Filled:  o.filled,
+		NAT:     o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
 		Renew:    o.renew,
 		Patience: o.patience,
 		Limits:   o.limits,

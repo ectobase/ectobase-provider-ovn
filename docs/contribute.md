@@ -54,9 +54,9 @@ program. Each program is a unit of systemd, so `journalctl -u h1-ovn-controller`
 A new program needs a line in `nix/lab/programs`, which says where it runs and with which arguments. A program from nixpkgs, such as
 etcd, has to be in the packages of `nix/lab/default.nix` as well.
 
-`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in about 20 minutes, and throws it away. It also checks that they fail when the
+`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in about 25 minutes, and throws it away. It also checks that they fail when the
 OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. `RUN=TestMeasureFlood`
-measures how many new flows a host manages, `RUN=TestMeasureGroups` what security groups cost, and `RUN=TestMeasureBalancers` what load balancers do. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
+measures how many new flows a host manages, `RUN=TestMeasureGroups` what security groups cost, `RUN=TestMeasureBalancers` what load balancers do, and `RUN=TestMeasureWayOut` what the way out does. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
 
 ## The images and the chart { #chart }
@@ -66,23 +66,24 @@ chart, `make chart-golden` writes down what it renders, so that the change is se
 
 `make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
 Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, waits until
-the host is ready, restarts Open vSwitch and the agent, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
+the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
 ## With VMs of customers on two hosts { #hosts }
 
 `make test-hosts` has all of ectobase in a small Kubernetes over two VMs, and each of them is a host with a kernel of its own. Core, this
 provider, Cloud Hypervisor and the local ephemeral disks come from their charts, and the VMs of customers are real, so the machine needs
-nested virtualization. It takes about 32 minutes and 9 GB of memory. CI does not run it.
+nested virtualization. It takes about 33 minutes and 9 GB of memory. CI does not run it.
 
 | Part | What it shows |
 |---|---|
 | `moves` | two VMs in two Subnets of a VPC reach each other over IPv4 and IPv6, before and after one of them moves to the other host and back. A customer with the same addresses reaches neither |
 | `groups` | a security group closes a VM to all but the members of another group, over IPv4 and IPv6. It does so while both run, and after a move |
 | `restarts` | Open vSwitch, and then OVN with the agent on each host, start again. Pings go on, with at most two seconds lost, and a TCP connection stays open |
+| `way-out` | VMs of both customers on both hosts reach a third machine, each by the address of its host and a block of its own, and neither a host nor its Kubernetes. When a VM is on the other host, its open connections get a reset, and new ones get out |
 | `closed` | a host is lost for core, but its agent runs. The VM starts again on the other host, and the old one, which still runs, is off the network |
 | `dropped` | the same without the agent and OVN on the lost host: the other hosts drop what the old VM sends |
 | `balancer` | VMs on both hosts are targets of a load balancer. A client gets the same targets from both hosts, over TCP and UDP. Open connections go on when the client or a target is on the other host. Then a host with targets loses its power: they go, and have their places again when they are back |
-| `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back |
+| `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back. It still knows whose ports were whose |
 
 `make test-hosts RUN="moves power"` runs some of them. It has no live move, which the local ephemeral disks cannot do.
 
@@ -93,7 +94,7 @@ as that is only for a move without a stop in between.
 ## With all of ectobase, but no OVN { #sim }
 
 `make test-sim` runs the three programs in [core's simulator](https://ectobase.dev/providers/simulator/): central, two or more cells
-and their hosts, with VMs that are not real. Each host has our agent, with a fake in place of OVN and the taps. It needs Nix, about 31
+and their hosts, with VMs that are not real. Each host has our agent, with a fake in place of OVN and the taps. It needs Nix, about 40
 minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 
 | Test | What it shows |
@@ -102,9 +103,11 @@ minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 | `TestCutOff` | the hosts of a cell that is cut off cannot reach us either, and their VMs run on |
 | `TestUnrest` | the controller, the API server or an agent dies every few seconds, wherever it is with its work |
 | `TestRestore` | a backup that is older than some VMs, put back while they run |
+| `TestWaysOut` | VMs start again, and new ones come in place of others, on hosts with few blocks of ports. Each gets its own block back, or another one after the wait |
 
 In all of them, no two hosts have the port of one interface open, unless one of them is cut off, and no agent takes the tap of a VM away
-that core did not give back.
+that core did not give back. No block of ports ever has two VMs, or goes to another interface before its wait is over or while a connection by it is open. An interface that comes
+back gets the block that waits for it, and at the end all of them are free.
 
 `make test-sim RUN=TestScenarios SCENARIO='host-loss cell-loss'` runs a part. After a failure the logs of our programs and of the
 simulator are in a directory that the test names, or in `$ECTOBASE_SIM_LOGS`. `KEEP=1` keeps ours always.

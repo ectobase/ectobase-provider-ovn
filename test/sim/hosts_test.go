@@ -63,6 +63,7 @@ func newWire(w *world) *wire {
 	var all sync.WaitGroup
 	all.Go(func() { x.power(ctx) })
 	all.Go(func() { x.silence(ctx) })
+	all.Go(func() { x.traffic(ctx) })
 	w.t.Cleanup(func() {
 		cancel()
 		all.Wait()
@@ -157,12 +158,14 @@ func (x *wire) add(w *world, c *sim.Cell, h *sim.Host) {
 	defer x.mu.Unlock()
 	s := &host{wire: x, name: name, cell: c.Name(), sim: h, link: l, state: filepath.Join(w.dir, "state-"+h.Name())}
 	s.empty()
+	s.ways = newWays(s, len(x.hosts)+1)
 	s.cfg = node.Config{
 		Host: name, TunnelAddress: fmt.Sprintf("192.0.2.%d", len(x.hosts)+1), StateDir: s.state, API: api, Taps: s,
 		Connect: func(context.Context) (node.Local, error) { return s, nil },
 		Renew:   time.Second, Repair: 10 * time.Second, Patience: 5 * time.Second,
 		BootID: func() (string, error) { return s.boot(), nil },
 		Log:    logr.FromSlogHandler(slog.NewTextHandler(log, nil)),
+		NAT:    natConfig(), Translator: s.ways,
 	}
 	x.hosts[name] = s
 }
@@ -186,6 +189,11 @@ func (x *wire) ready(ctx context.Context) error {
 func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error {
 	nic := &ovnv1alpha1.NetworkInterface{}
 	if err := x.w.central.Get(ctx, client.ObjectKey{Namespace: m.Namespace, Name: string(m.UID) + ".eth0"}, nic); err != nil {
+		return err
+	}
+	says := meta.IsStatusConditionTrue(nic.Status.Conditions, ovnv1alpha1.ConditionNoWayOut)
+	lacks, err := x.lacks(ctx, m.Status.Host, string(nic.Status.ID))
+	if err != nil {
 		return err
 	}
 	x.mu.Lock()
@@ -212,7 +220,11 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 			return fmt.Errorf("%s does not talk to %s", h.name, open)
 		}
 	}
-	_, err := x.placeLocked(string(nic.Status.ID), !x.ill[string(nic.Status.ID)])
+	// Its host has a block for it, or says that it has none, and then the interface says so too.
+	if err := x.hosts[open].ways.getsOutLocked(string(nic.Status.ID)); (err != nil) != (lacks && says) {
+		return fmt.Errorf("the way out of %s: %w. The host says that there is none: %v, the interface: %v", m.Name, err, lacks, says)
+	}
+	_, err = x.placeLocked(string(nic.Status.ID), !x.ill[string(nic.Status.ID)])
 	return err
 }
 
@@ -295,6 +307,7 @@ type host struct {
 	name, cell string
 	sim        *sim.Host
 	link       *link
+	ways       *ways
 	state      string
 	cfg        node.Config
 
@@ -400,6 +413,7 @@ func (h *host) off() {
 	defer h.mu.Unlock()
 	h.booted = ""
 	h.empty()
+	h.ways.offLocked()
 }
 
 func (h *host) Apply(_ context.Context, want ovnlocal.State) (ovnlocal.Mistakes, error) {
@@ -637,6 +651,7 @@ func (x *wire) nothing(ctx context.Context) error {
 			left = append(left, fmt.Sprintf("%s: %+v, %+v", hs.Name, hs.Spec, hs.Status))
 		}
 	}
+	left = append(left, x.unused(hosts.Items)...)
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for _, h := range x.hosts {

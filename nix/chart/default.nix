@@ -7,6 +7,7 @@
 #   kube    central, a cell and its host in one
 #   node    one more host of the cell
 #   guests  what a host needs on top to run VMs, with disks of its own
+#   outside what the VMs reach by the way out, on a network of its own. It answers on port 7000 with who asks
 #
 # core, ch and localEphemeral: the packages of core and of two of its providers, each with its source.
 { pkgs, packages, core, coreSource, ch, chSource, localEphemeral, localEphemeralSource }:
@@ -34,10 +35,18 @@ let
   };
   scripts = lib.fileset.toSource { root = ./.; fileset = lib.fileset.fileFilter (f: f.hasExt "sh") ./.; };
   script = name: pkgs.writeShellScriptBin name ''exec ${pkgs.runtimeShell} ${scripts}/${name}.sh "$@"'';
+  public = n: {
+    ipv4.addresses = [ { address = "203.0.113.${toString n}"; prefixLength = 24; } ];
+    ipv6.addresses = [ { address = "2001:db8:5::${toString n}"; prefixLength = 64; } ];
+  };
   # Not openvswitch, geneve and tun: the chart loads them.
   k3s = { config, ... }: {
     # Not the devices of pods, of Open vSwitch and of the VMs.
     networking.dhcpcd.allowInterfaces = [ "eth0" ];
+    # The way out of the VMs is a network of its own, with public addresses.
+    virtualisation.vlans = [ 1 2 ];
+    networking.interfaces.eth2 = public config.virtualisation.test.nodeNumber;
+    boot.kernel.sysctl = { "net.ipv4.ip_forward" = 1; "net.ipv6.conf.all.forwarding" = 1; };
     services.k3s = {
       enable = true;
       token = "a-test";
@@ -102,9 +111,22 @@ in
     virtualisation.fileSystems."/var/lib/ectobase/local-ephemeral" = { device = "/dev/vdb"; fsType = "xfs"; autoFormat = true; };
   };
 
+  outside = { ... }: {
+    virtualisation = {
+      memorySize = 512;
+      vlans = [ 2 ];
+    };
+    networking.interfaces.eth1 = public 100;
+    networking.firewall.enable = false;
+    systemd.services.answers = {
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig.ExecStart = "${carry} serve 7000 -";
+    };
+  };
+
   # On the machine kube only: the registry with the disk of the guests, which pods too find by the name of the
   # node, and the test.
-  hosts = { ... }: {
+  hosts = { nodes, ... }: {
     systemd.services.registry = {
       wantedBy = [ "multi-user.target" ];
       environment.OTEL_TRACES_EXPORTER = "none";
@@ -115,6 +137,8 @@ in
       })}";
     };
     systemd.tmpfiles.rules = [ "d /var/lib/registry 0755" ];
+    # The addresses of each host on the network outside.
+    environment.etc.ways.text = lib.concatStrings (lib.mapAttrsToList (host: node: let n = toString nodes.${node}.virtualisation.test.nodeNumber; in "${host} 203.0.113.${n} 2001:db8:5::${n}\n") { host-1 = "kube"; host-2 = "hostb"; });
     environment.systemPackages = [ core.ectoctl pkgs.oras (script "test-hosts") ];
     environment.variables = {
       CH = "${chSource}/deploy/helm/ectobase-provider-cloud-hypervisor";

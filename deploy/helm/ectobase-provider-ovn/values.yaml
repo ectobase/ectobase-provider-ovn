@@ -170,3 +170,25 @@ node:
   databaseResources:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 1Gi}
+
+# The way of VMs to the outside: each host translates to an address of its own (shared NAT), for all VPCs. It is a value of
+# the part of a cell. Outside addresses reach no VM by it, and VMs reach neither their host nor private ranges.
+# docs/install.md says how to choose the values.
+nat:
+  enabled: false
+  # The interface of the hosts that leads out, for example bond0. Required. The hosts have to forward packets
+  # (net.ipv4.ip_forward and net.ipv6.conf.all.forwarding): the agent does not switch that on, and says if it is off.
+  interface: ""
+  # Which of the host's own addresses on that interface are used, as prefixes. Empty: the first one of IPv4 and of IPv6.
+  addressRanges: []
+  # The ports of each address that VMs get.
+  ports: 32768-65535
+  # How many of them each interface of a VM gets, a power of two: so many connections it can have to one destination, and
+  # as many again to the next one. Another value counts for new VMs. addresses * ports / portsPerVM is how many
+  # interfaces of one host get out at once. Those that ended in the last ten minutes count too.
+  portsPerVM: 1024
+  # How many interfaces have to get out at once. If the values above are not enough for that, no VM of the host gets
+  # out, and its HostState says which would be.
+  vmsPerHost: 24
+  # Private ranges that VMs may reach by it, as prefixes. Never the hosts themselves.
+  allowPrivate: []

@@ -20,6 +20,12 @@ const ConditionNameTaken = "NameTaken"
 // two VMs may both say that they have it, or one that was cut off runs on. Start it anew.
 const ConditionOffNetwork = "OffNetwork"
 
+// ConditionNoWayOut is on a NetworkInterface while its VM has no way out of its VPC, though the operator
+// switched that on, or not to everywhere. Its reason says why: NoBlock (its host has no ports left for it; it gets
+// some without a restart), NoPort (nearly all of its own are in use for one destination) or HostAddress (its host has
+// the same address). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
+const ConditionNoWayOut = "NoWayOut"
+
 // Finalizer is on each VPC, Subnet, NetworkInterface and IPAddress from the start. One that is
 // deleted stays until nobody uses it, and its condition Ready says who does. So none is ever
 // missing below a running VM, but after a restore.

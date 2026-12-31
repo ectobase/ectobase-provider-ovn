@@ -70,6 +70,8 @@ type VPC struct {
 	Groups map[string]v1alpha1.GroupStateSpec
 	// Balancers are its load balancers.
 	Balancers map[types.UID]v1alpha1.BalancerStateSpec
+	// WayOut is the number of the VPC for its way out on this host (nat.Port). 0: it has none.
+	WayOut int
 }
 
 // Config says where the OVN of the host is.
@@ -171,6 +173,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 		l.closeOthers(ctx, open),
 		l.applyHosts(ctx, want.Hosts),
 		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &mistakes),
+		l.applyWays(ctx, want.VPCs),
 		l.open(ctx, open),
 	)
 	if err == nil {
@@ -216,6 +219,11 @@ func (l *Local) Settled(ctx context.Context) error {
 		}), err
 	}); err != nil {
 		return err
+	}
+	if goesOut(l.want.VPCs) {
+		if err := l.zonesKept(ctx); err != nil {
+			return err
+		}
 	}
 	// ... ovs-vswitchd has followed, and the kernel has forgotten what it remembered from before.
 	if err := l.vswitchdFollowed(ctx); err != nil {
@@ -269,6 +277,10 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	missing, wrong, err := l.wrongWays(ctx, l.want.VPCs)
+	if err != nil {
+		return err
+	}
 	l.taps.Lock()
 	defer l.taps.Unlock()
 	for _, p := range open {
@@ -277,7 +289,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || limit == nil {
+	if len(hosts)+len(vpcs)+len(have)+len(limits)+len(missing)+len(wrong) > 0 || limit == nil {
 		return errors.New("the databases were changed since")
 	}
 	return nil

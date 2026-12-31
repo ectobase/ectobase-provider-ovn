@@ -6,6 +6,7 @@ package ovn
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -23,6 +24,7 @@ import (
 	"github.com/vishvananda/netns"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/insecure"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
@@ -37,6 +39,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/pkitest"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 )
@@ -51,7 +54,8 @@ type provider struct {
 	t      *testing.T
 	dir    string
 	client client.Client
-	agents map[string]*agent // of each host of the lab
+	agents map[string]*agent  // of each host of the lab
+	of     map[string]network // by attachment
 }
 
 // daemon starts a program that ends with the test.
@@ -89,12 +93,21 @@ func eventually(t *testing.T, what string, f func() error) {
 	t.Fatalf("%s: %v", what, err)
 }
 
-func newProvider(t *testing.T) *provider {
+// network is the VPC of an attachment, with its subnet.
+type network struct {
+	vpc, subnet types.UID
+	number      int32
+}
+
+// theNetwork is that of all attachments that provider.of does not name.
+var theNetwork, otherNetwork = network{theVPC, "s", vpcNumber}, network{"w", "s-w", vpcNumber + 10}
+
+func newProvider(t *testing.T, flags ...string) *provider {
 	names := hosts(t)
 	if len(names) < 2 {
 		t.Skip("needs two hosts")
 	}
-	p := &provider{t: t, dir: t.TempDir(), agents: map[string]*agent{}}
+	p := &provider{t: t, dir: t.TempDir(), agents: map[string]*agent{}, of: map[string]network{}}
 	write := func(name string, b []byte) string {
 		f := filepath.Join(p.dir, name)
 		must(t, os.WriteFile(f, b, 0o600))
@@ -123,14 +136,13 @@ func newProvider(t *testing.T) *provider {
 			ObjectMeta: metav1.ObjectMeta{Name: recordv1alpha1.HistoryName}, Spec: recordv1alpha1.HistorySpec{ID: "one", Served: true}}))
 	})
 	p.create(&recordv1alpha1.ClientCA{ObjectMeta: metav1.ObjectMeta{Name: "cell.a"}, Spec: recordv1alpha1.ClientCASpec{Cell: "a", CABundle: cell.PEM}},
-		&v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(theVPC)}, Spec: v1alpha1.VPCStateSpec{Number: vpcNumber, MTU: 1400,
-			Subnets: []v1alpha1.SubnetState{{UID: "s", Number: vpcNumber + 1, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"}}}})
+		theNetwork.state(), otherNetwork.state())
 	for _, h := range names {
 		pair := cell.Issue(t, "system:hypervisor:"+h, "ectobase:hypervisors")
 		at := strings.Trim(strings.TrimSpace(on(t, h, "ovs-vsctl", "get", "open_vswitch", ".", "external_ids:ovn-encap-ip")), `"`)
 		name := "a." + h
 		p.create(&v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.TunnelHostSpec{Address: at}},
-			&v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostStateSpec{VPCs: []types.UID{theVPC}}})
+			&v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostStateSpec{VPCs: []types.UID{theVPC, otherNetwork.vpc}}})
 		p.rename(h, name)
 		t.Cleanup(func() { p.rename(h, h) })
 		run, state := "/run/lab/hosts/"+h, filepath.Join(p.dir, h)
@@ -140,8 +152,11 @@ func newProvider(t *testing.T) *provider {
 			"--northbound=unix:" + run + "/nb.sock", "--southbound=unix:" + run + "/sb.sock", "--openvswitch=unix:" + run + "/db.sock", "--openvswitch-run-dir=" + run,
 			"--endpoint=unix://" + filepath.Join(state, "s"), "--state-dir=" + state, "--renew-interval=500ms", "--ovn-timeout=3s", "--filled-file=" + filepath.Join(state, "filled"),
 		}}
+		a.flags = append(a.flags, flags...)
 		p.agents[h] = a
-		conn, err := grpc.NewClient("unix://"+a.sock, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient("unix://"+a.sock, grpc.WithTransportCredentials(insecure.NewCredentials()),
+			// An agent that is killed again and again is not there for long.
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.Config{BaseDelay: 50 * time.Millisecond, Multiplier: 1, MaxDelay: 100 * time.Millisecond}, MinConnectTimeout: time.Second}))
 		must(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
 		a.plugin = networkpluginv1alpha1.NewNetworkPluginClient(conn)
@@ -152,6 +167,18 @@ func newProvider(t *testing.T) *provider {
 		a.says("that it is ready", ready)
 	}
 	return p
+}
+
+func (n network) state() *v1alpha1.VPCState {
+	return &v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(n.vpc)}, Spec: v1alpha1.VPCStateSpec{Number: n.number, MTU: 1400,
+		Subnets: []v1alpha1.SubnetState{{UID: n.subnet, Number: n.number + 1, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"}}}}
+}
+
+func (p *provider) networkOf(attachment string) network {
+	if n, there := p.of[attachment]; there {
+		return n
+	}
+	return theNetwork
 }
 
 // rename gives the OVN of a host of the lab another name.
@@ -199,6 +226,18 @@ func (a *agent) clean() {
 		output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-port", "br-int", tap)
 		output("ip", "-n", a.host, "link", "del", tap)
 	}
+	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-nat")
+	for _, port := range a.ports() {
+		if strings.HasPrefix(port, nat.PortPrefix) {
+			output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-port", "br-int", port)
+		}
+	}
+	for _, family := range []string{"-4", "-6"} {
+		for _, pref := range []string{"90", "91", "92", "93"} {
+			for exec.Command("ip", "-n", a.host, family, "rule", "del", "pref", pref).Run() == nil {
+			}
+		}
+	}
 	for _, table := range []string{"Logical_Switch", "Logical_Router", "DHCP_Options"} {
 		output("lab", "on", a.host, "ovn-nbctl", "--all", "destroy", table)
 	}
@@ -236,7 +275,8 @@ func (a *agent) says(what string, f func(v1alpha1.HostState) bool) {
 	eventually(a.p.t, a.name+" says "+what, func() error {
 		hs, err := a.state()
 		if err == nil && !f(hs) {
-			err = fmt.Errorf("it says %+v", hs.Status)
+			b, _ := json.Marshal(hs.Status)
+			err = fmt.Errorf("it says %s", b)
 		}
 		return err
 	})
@@ -266,9 +306,10 @@ func (a *agent) attach(id string, number int32) (got *networkpluginv1alpha1.Atta
 
 func (a *agent) tryAttach(id string, number int32) (*networkpluginv1alpha1.AttachResponse, error) {
 	a.p.t.Helper()
+	n := a.p.networkOf(id)
 	b, err := ovncontext.Context{
-		Namespace: "n", VPC: ovncontext.Numbered{UID: theVPC, Number: vpcNumber, Name: "v"},
-		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: "s", Number: vpcNumber + 1, Name: "s"}, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"},
+		Namespace: "n", VPC: ovncontext.Numbered{UID: n.vpc, Number: n.number, Name: "v"},
+		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: n.subnet, Number: n.number + 1, Name: "s"}, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"},
 		Interface: ovncontext.Numbered{UID: types.UID(id), Number: number, Name: id},
 		Addresses: []ovncontext.Address{{Name: "v4", Address: fmt.Sprintf("10.0.1.%d", number)}, {Name: "v6", Address: fmt.Sprintf("fd00:0:0:1::%x", number)}},
 	}.Encode()
@@ -294,7 +335,7 @@ func (a *agent) detach(id string) {
 }
 
 func (p *provider) endpoint(name string, number int32, a *agent, id string) *v1alpha1.Endpoint {
-	return &v1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.EndpointSpec{VPC: theVPC, Subnet: "s", Number: number, Holder: "m-" + id + ".eth0",
+	return &v1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.EndpointSpec{VPC: p.networkOf(id).vpc, Subnet: p.networkOf(id).subnet, Number: number, Holder: "m-" + id + ".eth0",
 		Addresses: []string{fmt.Sprintf("10.0.1.%d", number), fmt.Sprintf("fd00:0:0:1::%x", number)}, Place: &v1alpha1.Place{Host: a.name, Attachment: id}}}
 }
 
@@ -356,6 +397,8 @@ func (a *agent) run(name string, number int32, dev *networkpluginv1alpha1.Attach
 	run(t, "ip", "-n", g.ns, "link", "set", "eth0", "address", dev.GetMac(), "mtu", fmt.Sprint(dev.GetMtu()), "up")
 	run(t, "ip", "-n", g.ns, "addr", "add", g.v4.String()+"/24", "dev", "eth0")
 	run(t, "ip", "-n", g.ns, "addr", "add", g.v6.String()+"/64", "dev", "eth0")
+	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", "10.0.1.1")
+	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", "fd00:0:0:1::1")
 	for _, d := range [][2]*os.File{{outside, inside}, {inside, outside}} {
 		go func() {
 			b := make([]byte, 70000)
@@ -482,22 +525,24 @@ func TestNodeBrokenVPC(t *testing.T) {
 	one, two := p.agents["h1"], p.agents["h2"]
 	x := one.run("x", 5, one.attach("x-1", 5))
 	p.create(p.endpoint("x", 5, one, "x-1"))
-	p.create(&v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: "w"}, Spec: v1alpha1.VPCStateSpec{Number: vpcNumber + 10, MTU: 1400,
-		Subnets: []v1alpha1.SubnetState{{UID: "s", Number: vpcNumber + 11, IPv4: "10.0.1.0/24"}}}})
+	p.create(&v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: "broken"}, Spec: v1alpha1.VPCStateSpec{Number: vpcNumber + 20, MTU: 1400,
+		Subnets: []v1alpha1.SubnetState{{UID: "s", Number: vpcNumber + 21, IPv4: "10.0.1.0/24"}}}})
 	eventually(t, "the hosts may read the other VPC", func() error {
 		for _, a := range p.agents {
 			hs, err := a.state()
 			if err != nil {
 				return err
 			}
-			hs.Spec.VPCs = []types.UID{theVPC, "w"}
+			hs.Spec.VPCs = []types.UID{theVPC, "broken"}
 			if err := p.client.Update(t.Context(), &hs); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	named := func(hs v1alpha1.HostState) bool { return ready(hs) && strings.Contains(hs.Status.Message, "VPC w ") }
+	named := func(hs v1alpha1.HostState) bool {
+		return ready(hs) && strings.Contains(hs.Status.Message, "VPC broken ")
+	}
 	one.says("which VPC is broken, and that it is ready", named)
 	for i := range 2 {
 		id, number := fmt.Sprintf("y-%d", i), int32(6+i)

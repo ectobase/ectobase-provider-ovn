@@ -53,6 +53,9 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.VPCStateList{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_VPCStateList(ref),
 		v1alpha1.VPCStateSpec{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_VPCStateSpec(ref),
 		v1alpha1.Version{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Version(ref),
+		v1alpha1.WayOutBlocks{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutBlocks(ref),
+		v1alpha1.WayOutStatus{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutStatus(ref),
+		v1alpha1.WithoutWayOut{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WithoutWayOut(ref),
 		ovnv1alpha1.AddressUser{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref),
 		ovnv1alpha1.EgressRule{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref),
 		ovnv1alpha1.HealthCheck{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_HealthCheck(ref),
@@ -1253,11 +1256,17 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 							},
 						},
 					},
+					"wayOut": {
+						SchemaProps: spec.SchemaProps{
+							Description: "WayOut is how VMs get out of their VPCs here. Nil: they do not, as it is switched off.",
+							Ref:         ref(v1alpha1.WayOutStatus{}.OpenAPIModelName()),
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			v1alpha1.Checked{}.OpenAPIModelName(), v1alpha1.LeftOut{}.OpenAPIModelName(), v1alpha1.Version{}.OpenAPIModelName(), metav1.MicroTime{}.OpenAPIModelName()},
+			v1alpha1.Checked{}.OpenAPIModelName(), v1alpha1.LeftOut{}.OpenAPIModelName(), v1alpha1.Version{}.OpenAPIModelName(), v1alpha1.WayOutStatus{}.OpenAPIModelName(), metav1.MicroTime{}.OpenAPIModelName()},
 	}
 }
 
@@ -1711,6 +1720,153 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Version(ref common.Refe
 					},
 				},
 				Required: []string{"history", "resourceVersion"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutBlocks(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WayOutBlocks are the blocks of ports that a host has for its VMs, of one family.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"family": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Family is IPv4 or IPv6.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"total": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Total is how many there are, and Free how many every VM may have. The others are in use, or wait after that.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"free": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+				},
+				Required: []string{"family", "total", "free"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WayOutStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WayOutStatus is how VMs of a host get out of their VPCs.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"blocks": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"family",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Blocks are those of each family that the host has addresses for.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.WayOutBlocks{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"message": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Message says what is missing for it on the host.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"without": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"endpoint",
+									"family",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Without are the interfaces that have none.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.WithoutWayOut{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.WayOutBlocks{}.OpenAPIModelName(), v1alpha1.WithoutWayOut{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_WithoutWayOut(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "WithoutWayOut is an interface on the host that has no way out of its VPC, or not everywhere.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is the name of the Endpoint.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"family": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Family is IPv4 or IPv6.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"attachment": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Attachment is the one that it is said of. What is said of another one counts for nothing.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+				},
+				Required: []string{"endpoint", "family", "attachment", "reason"},
 			},
 		},
 	}

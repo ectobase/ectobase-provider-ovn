@@ -363,6 +363,57 @@ type Checked struct {
 	Healthy []Check `json:"healthy,omitempty"`
 }
 
+// WayOutBlocks are the blocks of ports that a host has for its VMs, of one family.
+type WayOutBlocks struct {
+	// Family is IPv4 or IPv6.
+	Family string `json:"family"`
+	// Total is how many there are, and Free how many every VM may have. The others are in use, or wait after that.
+	Total int32 `json:"total"`
+	Free  int32 `json:"free"`
+}
+
+// WayOutReason says why an interface has no way out.
+type WayOutReason string
+
+const (
+	// WayOutNoBlock: the host has no block of ports left for it. It gets one as soon as one is free.
+	WayOutNoBlock WayOutReason = "NoBlock"
+	// WayOutNoPort: it has a block, and nearly all ports of that are in use for one destination. New connections to that may get no
+	// answer.
+	WayOutNoPort WayOutReason = "NoPort"
+	// WayOutHostAddress: the address of the interface is also one of the host.
+	WayOutHostAddress WayOutReason = "HostAddress"
+)
+
+// WithoutWayOut is an interface on the host that has no way out of its VPC, or not everywhere.
+type WithoutWayOut struct {
+	// Endpoint is the name of the Endpoint.
+	Endpoint types.UID `json:"endpoint"`
+	// Family is IPv4 or IPv6.
+	Family string `json:"family"`
+	// Attachment is the one that it is said of. What is said of another one counts for nothing.
+	Attachment string       `json:"attachment"`
+	Reason     WayOutReason `json:"reason"`
+}
+
+// WayOutStatus is how VMs of a host get out of their VPCs.
+type WayOutStatus struct {
+	// Blocks are those of each family that the host has addresses for.
+	// +optional
+	// +listType=map
+	// +listMapKey=family
+	Blocks []WayOutBlocks `json:"blocks,omitempty"`
+	// Message says what is missing for it on the host.
+	// +optional
+	Message string `json:"message,omitempty"`
+	// Without are the interfaces that have none.
+	// +optional
+	// +listType=map
+	// +listMapKey=endpoint
+	// +listMapKey=family
+	Without []WithoutWayOut `json:"without,omitempty"`
+}
+
 // HostStateStatus is what the host says of itself. It writes it every few seconds as a sign
 // of life, and at once when it closed a port.
 type HostStateStatus struct {
@@ -403,6 +454,9 @@ type HostStateStatus struct {
 	// +listType=map
 	// +listMapKey=endpoint
 	Checked []Checked `json:"checked,omitempty"`
+	// WayOut is how VMs get out of their VPCs here. Nil: they do not, as it is switched off.
+	// +optional
+	WayOut *WayOutStatus `json:"wayOut,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

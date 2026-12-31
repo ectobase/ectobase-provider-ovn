@@ -42,6 +42,42 @@ kubectl --context cell-a -n ectobase-system exec deployment/ovn-node-host-1 -c o
 
 Do not change anything in OVN by hand: the agent puts it back.
 
+## The way out of the VMs { #way-out }
+
+How many blocks of ports a host has, how many are free, and which VMs have none, [as the controller](#as-controller):
+
+```sh
+ovn get hoststates.dataplane.ovn.ectobase.dev cell-a.host-1 -o jsonpath='{.status.wayOut}'
+```
+
+`free` counts what every VM may have. The others are in use, or wait for ten minutes after their VM went. If something is wrong, such as forwarding that is off, `message` says so. The host
+stays ready for VMs, as they still reach their VPC.
+
+**If `free` gets near 0**, the next new VM may find no block. It runs, its interface says `NoBlock`, and it gets one by itself when a wait ends. To have more, name more addresses in
+`nat.addressRanges`, or set a smaller `nat.portsPerVM`: [how to size it](install.md#way-out).
+
+| What you do | What happens |
+|---|---|
+| restart or update the agent, OVN or Open vSwitch | open connections go on |
+| change `nat.portsPerVM` or `nat.ports` | it counts for new VMs. One that runs keeps its ports |
+| take away an address of the host, or leave it out of `nat.addressRanges` | the connections by that address end, and its VMs get ports of another one |
+| `nat.enabled: false` | all connections to the outside end, and all rules go |
+
+**When something fails**, all of this mends itself:
+
+| What fails | What breaks | For how long |
+|---|---|---|
+| a host is lost | the connections of its VMs to the outside end | they get out again once they run on another host |
+| a host starts again | the same. All blocks that were in use or waited there wait anew, each for its own interface. Others get only those that were free | ten minutes from the start |
+| the agent stops | nothing that is open. New VMs, changes, and the repair of rules that somebody removed wait | until it runs again |
+| the provider is away | nothing that is open. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
+| [a restore](#restore) of the provider's etcd | nothing that is open. New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew, about half a minute in the simulator |
+
+A block never goes to somebody else too early in any of these cases: a wait may only take longer.
+
+**Something on the host removes all rules**, such as `nft flush ruleset` or a restart of `nftables.service`: the agent puts its own back within 10 seconds. Until then nothing of a VM gets out, not even
+with its inner address, but **a VM may reach services of its host in this time**. So reload your firewall in a way that touches only your own tables.
+
 ## A lost host { #lost-host }
 
 **There is nothing to do.** ectobase orders a [Fence](https://ectobase.dev/operate/fences/) for each VM of the host. If the host does not confirm within

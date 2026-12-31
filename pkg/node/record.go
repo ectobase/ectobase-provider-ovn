@@ -20,6 +20,7 @@ import (
 	"github.com/ectobase/ectobase/eri/subject"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 )
 
@@ -73,6 +74,8 @@ type record struct {
 	Subjects map[string]subject.SubjectState `json:"subjects,omitempty"`
 	// Applied is the last version that was in effect. The agent takes no older one of the same history.
 	Applied *v1alpha1.Version `json:"applied,omitempty"`
+	// NAT is who has which ports of the host, for the way out. Nil: nobody, and nobody had.
+	NAT *nat.Record `json:"nat,omitempty"`
 }
 
 func newRecord(boot string) *record {
@@ -101,9 +104,17 @@ func loadRecord(dir, boot string) (*record, error) {
 		return nil, fmt.Errorf("%s has the version %d, and this agent knows %d", recordFile(dir), r.Version, recordVersion)
 	}
 	if r.Boot != boot {
-		// Only the version counts beyond a reboot.
+		// Only the version counts beyond a reboot, and which blocks others may not have yet.
 		fresh := newRecord(boot)
 		fresh.Applied = r.Applied
+		if r.NAT != nil {
+			now, err := uptime()
+			if err != nil {
+				return nil, err
+			}
+			fresh.NAT = r.NAT
+			fresh.NAT.Restarted(now)
+		}
 		return fresh, nil
 	}
 	_, err = r.tracker()

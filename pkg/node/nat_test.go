@@ -1,0 +1,336 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+)
+
+// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk.
+type kernel struct {
+	t      *testing.T
+	dir    string
+	boot   string
+	out    []netip.Addr
+	own    []netip.Addr
+	before bool
+	rules  []nat.Mapping
+	fails  error
+	stays  error         // the rules are written, and the connections do not end
+	takes  time.Duration // how long the connections take to end
+	ended  time.Duration // when they had, the first time that it took long
+}
+
+func (k *kernel) Host(context.Context) (nat.Host, error) {
+	return nat.Host{Out: k.out, Own: append(slices.Clone(k.out), k.own...)}, k.fails
+}
+
+func (k *kernel) Found(context.Context) (blocks []nat.Block, before bool, err error) {
+	for _, m := range k.rules {
+		blocks = append(blocks, m.Block)
+	}
+	return blocks, k.before, nil
+}
+
+func (k *kernel) Apply(_ context.Context, want nat.State) error {
+	k.t.Helper()
+	r, err := loadRecord(k.dir, k.boot)
+	must(k.t, err)
+	for _, m := range want.Mappings {
+		if r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool { return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC }) {
+			k.t.Errorf("%+v is translated, and the record on the disk does not have it", m)
+		}
+	}
+	if k.fails != nil {
+		return k.fails
+	}
+	k.before, k.rules = true, want.Mappings
+	if time.Sleep(k.takes); k.takes > 0 && k.ended == 0 {
+		k.ended, err = uptime()
+		must(k.t, err)
+	}
+	return k.stays
+}
+
+func (k *kernel) Full(context.Context) ([]nat.Mapping, error) { return nil, nil }
+
+func (k *kernel) Remove(ctx context.Context) error {
+	err := k.Apply(ctx, nat.State{})
+	k.before = k.before && err != nil
+	return err
+}
+
+// waysHost is a Node of which only the way out works.
+type waysHost struct {
+	*Node
+	*kernel
+	cfg Config
+	vms map[string]vmOfWays
+}
+
+type vmOfWays struct {
+	vpc     types.UID
+	address string
+}
+
+// newWaysHost is a host with two blocks, for IPv4 only.
+func newWaysHost(t *testing.T) *waysHost {
+	dir := t.TempDir()
+	h := &waysHost{kernel: &kernel{t: t, dir: dir, boot: "one", out: []netip.Addr{netip.MustParseAddr("203.0.113.1")}}, vms: map[string]vmOfWays{}}
+	h.cfg = Config{Host: "c.h", StateDir: dir, Taps: noOVN{map[string]bool{}}, BootID: func() (string, error) { return h.boot, nil }, Translator: h.kernel,
+		NAT: nat.Config{Interface: "out", First: 40000, Last: 40127, PortsPerVM: 64, VMsPerHost: 2, Wait: time.Hour}}
+	h.restart()
+	return h
+}
+
+func (h *waysHost) restart() {
+	h.t.Helper()
+	n, err := New(h.cfg)
+	must(h.t, err)
+	h.Node = n
+}
+
+// pass is what the agent does with each change, and what it says after it.
+func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
+	h.t.Helper()
+	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Taps: map[string]string{}}
+	for id, vm := range h.vms {
+		if want.VPCs[vm.vpc].Endpoints == nil {
+			want.VPCs[vm.vpc] = ovnlocal.VPC{Endpoints: map[string]v1alpha1.EndpointSpec{}}
+		}
+		i, _, _ := strings.Cut(id, "#")
+		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: &v1alpha1.Place{Host: "c.h", Attachment: id}}
+		want.Taps[id] = "tap-" + id
+	}
+	if w := h.beginWays(h.t.Context(), &want); w != nil {
+		h.finishWays(h.t.Context(), w)
+	}
+	if h.wayOut == nil {
+		return v1alpha1.WayOutStatus{}, want
+	}
+	return *h.wayOut, want
+}
+
+// has checks which VMs have a block that is translated.
+func (h *waysHost) has(ids ...string) {
+	h.t.Helper()
+	says, want := h.pass()
+	for id, vm := range h.vms {
+		number := h.rec.NAT.Numbers[vm.vpc]
+		has := slices.ContainsFunc(h.rules, func(m nat.Mapping) bool { return m.VPC == number && m.Inner.String() == vm.address })
+		lacks := slices.ContainsFunc(says.Without, func(w v1alpha1.WithoutWayOut) bool { return w.Attachment == id })
+		if has != slices.Contains(ids, id) || lacks == has {
+			h.t.Errorf("%s has a way out: %v. The host says that it has none: %v", id, has, lacks)
+		}
+		if has && want.VPCs[vm.vpc].WayOut != number {
+			h.t.Errorf("the VPC of %s has the port %d, not %d", id, want.VPCs[vm.vpc].WayOut, number)
+		}
+	}
+}
+
+// over ends all waits.
+func (h *waysHost) over() {
+	r := h.rec.NAT.Clone()
+	r.Expire(1<<62, 0)
+	must(h.t, h.keepWays(r))
+}
+
+// starts a VM. After a # in its id is the number of the run, and what is before stays the same.
+func (h *waysHost) starts(id string, vpc types.UID) {
+	i, _, _ := strings.Cut(id, "#")
+	h.vms[id] = vmOfWays{vpc, "10.0.0." + i}
+}
+
+// A block is free for others only once its rules and connections are gone, and the wait is over.
+func TestBlockGoesOn(t *testing.T) {
+	h := newWaysHost(t)
+	h.starts("1", "v")
+	h.starts("2", "v")
+	h.has("1", "2")
+	delete(h.vms, "1")
+	h.starts("3", "w")
+	h.fails = errors.New("nft does not work")
+	if says, _ := h.pass(); !strings.Contains(says.Message, "nft does not work") {
+		t.Errorf("the host says %q", says.Message)
+	}
+	if n := len(h.rec.NAT.Taken()); n != 2 {
+		t.Errorf("the rules are as they were, and %d blocks are taken", n)
+	}
+	h.restart() // it knows nothing of the failure
+	h.pass()
+	h.fails = nil
+	h.has("2") // the block waits for v
+	h.restart()
+	h.has("2")
+	h.over()
+	h.has("2", "3")
+}
+
+// A VM that starts again gets its block back at once. Another one waits, also of the same VPC, and gets one by itself.
+func TestWhoGetsABlockAtOnce(t *testing.T) {
+	h := newWaysHost(t)
+	h.starts("1", "v")
+	h.starts("2", "v")
+	h.has("1", "2")
+	was := h.rules
+	delete(h.vms, "1")
+	h.starts("3", "v")
+	h.has("2")
+	h.starts("1#2", "v")
+	h.has("1#2", "2")
+	for _, m := range was {
+		if !slices.Contains(h.rules, m) {
+			t.Errorf("%+v is not translated any more, but %+v", m, h.rules)
+		}
+	}
+	delete(h.vms, "1#2")
+	h.has("2")
+	h.over()
+	h.has("2", "3")
+}
+
+// The host lost its record, but not its rules: nobody gets anything before the wait is over.
+func TestRecordIsLost(t *testing.T) {
+	h := newWaysHost(t)
+	h.starts("1", "v")
+	h.has("1")
+	h.dir = t.TempDir()
+	h.cfg.StateDir = h.dir
+	h.restart()
+	h.has()
+	if len(h.rules) > 0 {
+		t.Errorf("%v is translated", h.rules)
+	}
+	h.over()
+	h.has("1")
+	// A new host has nothing to wait for.
+	h = newWaysHost(t)
+	h.starts("1", "v")
+	h.has("1")
+}
+
+// The host starts again. Its kernel has forgotten everything, and only the record knows who had a block.
+func TestWaysAfterAReboot(t *testing.T) {
+	h := newWaysHost(t)
+	h.starts("1", "v")
+	h.starts("2", "v")
+	h.has("1", "2")
+	h.boot, h.before, h.rules, h.vms = "two", false, nil, map[string]vmOfWays{}
+	h.restart()
+	h.starts("3", "w")
+	h.has()
+	h.starts("4", "v")
+	h.has()
+	h.starts("1#2", "v")
+	h.has("1#2")
+	delete(h.vms, "4")
+	h.over()
+	h.has("1#2", "3")
+}
+
+func TestWaysSwitchedOff(t *testing.T) {
+	h := newWaysHost(t)
+	h.starts("1", "v")
+	h.starts("2", "v")
+	h.has("1", "2")
+	on := h.cfg.NAT
+	h.cfg.NAT = nat.DefaultConfig
+	h.restart()
+	says, want := h.pass()
+	if h.before || len(h.rules) > 0 || want.VPCs["v"].WayOut != 0 || h.wayOut != nil {
+		t.Errorf("it is off, and there is %v, the port %d and %+v", h.rules, want.VPCs["v"].WayOut, says)
+	}
+	// On again: the waits go on.
+	h.cfg.NAT, h.vms = on, map[string]vmOfWays{}
+	h.restart()
+	h.starts("3", "w")
+	h.has()
+	h.over()
+	h.has("3")
+	// Off, and all waits are over: the record is as before.
+	h.cfg.NAT = nat.DefaultConfig
+	h.restart()
+	h.pass()
+	h.over()
+	if h.pass(); h.rec.NAT != nil {
+		t.Errorf("the record is %+v", h.rec.NAT)
+	}
+}
+
+func TestAddressesOfTheHost(t *testing.T) {
+	h := newWaysHost(t)
+	h.starts("1", "v")
+	h.has("1")
+	// An error while the host is asked changes nothing for who has a block.
+	h.fails = errors.New("the kernel does not answer")
+	if _, want := h.pass(); want.VPCs["v"].WayOut == 0 || len(h.rules) != 1 {
+		t.Error("after an error the VPC has no way out any more")
+	}
+	h.fails = nil
+	// The host gets the address of the VM.
+	h.own = []netip.Addr{netip.MustParseAddr("10.0.0.1")}
+	says, _ := h.pass()
+	if len(h.rules) > 0 || len(says.Without) != 1 || says.Without[0].Reason != v1alpha1.WayOutHostAddress {
+		t.Errorf("%v is translated, and the host says %+v", h.rules, says)
+	}
+	h.own = nil
+	h.has("1")
+	// The host has another address outside. The VM gets a block of that.
+	h.out = []netip.Addr{netip.MustParseAddr("203.0.113.9")}
+	h.has("1")
+	if h.rules[0].Address != h.out[0] {
+		t.Errorf("it is translated to %s, which is not the host's any more", h.rules[0].Address)
+	}
+	// Too few blocks: who has one keeps it.
+	h.cfg.NAT.VMsPerHost = 3
+	h.restart()
+	h.starts("2", "v")
+	h.has("1")
+	if says, _ := h.pass(); !strings.Contains(says.Message, "vmsPerHost 2") {
+		t.Errorf("the host says %q", says.Message)
+	}
+}
+
+// As long as the connections of a VM do not end, its block is not free, and its wait does not begin. Else the wait may be over
+// while the outside still reaches the VM that gets the block next.
+func TestConnectionsDoNotEnd(t *testing.T) {
+	h := newWaysHost(t)
+	h.cfg.NAT.Wait = time.Second
+	h.restart()
+	h.vms["a"], h.vms["b"] = vmOfWays{"one", "10.0.0.5"}, vmOfWays{"one", "10.0.0.6"}
+	h.has("a", "b")
+	delete(h.vms, "a")
+	delete(h.vms, "b")
+	h.vms["c"] = vmOfWays{"two", "10.0.0.5"}
+	h.stays = errors.New("the connections do not end")
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		h.has()
+	}
+	if n := len(h.rec.NAT.Taken()); n != 2 {
+		t.Errorf("%d blocks are taken", n)
+	}
+	h.stays = nil
+	h.takes = 3 * time.Second // longer than the wait, and than what is rounded up
+	h.has()                   // the wait begins when they have ended
+	h.takes = 0
+	for _, l := range h.rec.NAT.Leases {
+		if time.Duration(l.Freed)*time.Second < h.ended {
+			t.Errorf("the wait of %s began before its connections had ended", l)
+		}
+	}
+	time.Sleep(3 * time.Second)
+	h.has("c")
+}
