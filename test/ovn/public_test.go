@@ -172,7 +172,7 @@ func TestPublicSwitchLeavesOthersAlone(t *testing.T) {
 			return p.client.Update(t.Context(), h)
 		})
 	}
-	edge := &v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: v1alpha1.TunnelHostSpec{Address: "10.9.0.77", Forwarder: "edge", ForwarderNumber: 300}}
+	edge := &v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: v1alpha1.TunnelHostSpec{Address: "10.9.0.77", Forwarder: "edge", ForwarderNumber: 300, ForwarderMTU: 1400}}
 	setNAT("")
 	p.settled(a)
 	before := wholeHost(t, a.host)
