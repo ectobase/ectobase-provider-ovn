@@ -371,6 +371,7 @@ func (r *restore) vpcs(ctx context.Context, states []dataplanev1alpha1.VPCState,
 				return err
 			}
 		case anew: // neither its number nor an entry changes
+			w.NAT = s.Spec.NAT
 			if err := r.c.Delete(ctx, s); err != nil {
 				return err
 			}

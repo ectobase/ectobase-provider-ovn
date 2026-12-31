@@ -113,6 +113,8 @@ func shown(o client.Object) (w what) {
 		c(o.Status.Conditions)
 	case *ovnv1alpha1.SecurityGroup:
 		c(o.Status.Conditions)
+	case *ovnv1alpha1.NATGateway:
+		c(o.Status.Conditions)
 	case *ovnv1alpha1.LoadBalancer:
 		w.addresses = strings.Join(o.Status.Addresses, ",")
 		c(o.Status.Conditions)
@@ -176,6 +178,10 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 		}
 		return rs
 	}
+	// gatewaysOf are the NATGateways of a VPC.
+	gatewaysOf := func(ctx context.Context, ns, vpc string) []reconcile.Request {
+		return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.InNamespace(ns), client.MatchingFields{byVPC: vpc})
+	}
 	// balancerWith is the LoadBalancer of a BalancerState, and balancersOf those that have an Endpoint as a target.
 	balancerWith := func(ctx context.Context, state string) []reconcile.Request {
 		return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.MatchingFields{byID: state})
@@ -233,6 +239,9 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}), builder.WithPredicates(shows())).
 			Watches(&ovnv1alpha1.NetworkInterface{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return vpcOf(ctx, o.GetNamespace(), o.(*ovnv1alpha1.NetworkInterface).Spec.SubnetRef.Name, false)
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.NATGateway{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				return named(o.GetNamespace(), o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name)
 			}), builder.WithPredicates(shows())).
 			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.VPCList{}, client.MatchingFields{byID: o.GetName()})
@@ -342,6 +351,23 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return list(ctx, &dataplanev1alpha1.GroupStateList{}, client.MatchingFields{inVPC: string(o.(*ovnv1alpha1.VPC).Status.ID)})
 			}), builder.WithPredicates(deletions())),
 			1, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileGroupState(ctx, k.Name) })),
+
+		run(add("natgateways").For(&ovnv1alpha1.NATGateway{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// The oldest one of a VPC counts.
+			Watches(&ovnv1alpha1.NATGateway{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return gatewaysOf(ctx, o.GetNamespace(), o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name)
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return gatewaysOf(ctx, o.GetNamespace(), o.GetName())
+			}), builder.WithPredicates(shows())).
+			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				for _, v := range list(ctx, &ovnv1alpha1.VPCList{}, client.MatchingFields{byID: o.GetName()}) {
+					rs = append(rs, gatewaysOf(ctx, v.Namespace, v.Name)...)
+				}
+				return rs
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+				return e.ObjectOld.(*dataplanev1alpha1.VPCState).Spec.NAT != e.ObjectNew.(*dataplanev1alpha1.VPCState).Spec.NAT
+			}})), 1, plain(n.reconcileGateway)),
 
 		run(add("balancers").For(&ovnv1alpha1.LoadBalancer{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {

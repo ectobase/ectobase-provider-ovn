@@ -390,6 +390,7 @@ var wayOutSays = map[dataplanev1alpha1.WayOutReason]string{
 	dataplanev1alpha1.WayOutNoBlock:     "the host has no ports left for its %s address. It gets some as soon as those of others are free",
 	dataplanev1alpha1.WayOutNoPort:      "nearly all ports for its %s address are in use for one destination. New connections to that may get no answer until others end",
 	dataplanev1alpha1.WayOutHostAddress: "its %s address is also one of the host, so it has no way out there",
+	dataplanev1alpha1.WayOutNotOffered:  "the host offers no way out for its %s address. That is up to the operator",
 }
 
 // noWayOut sets the condition NoWayOut, by what the host of the VM says of the attachment that is on the network.
