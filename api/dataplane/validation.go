@@ -325,6 +325,9 @@ func (o *HostState) Validate(context.Context) field.ErrorList {
 		seen[c.Endpoint] = true
 		errs = append(errs, validateSet(c.Healthy, p.Child("healthy"))...)
 	}
+	if w := o.Status.WayOut; w != nil {
+		errs = append(errs, w.validate(statusPath.Child("wayOut"))...)
+	}
 	if a := o.Status.TunnelAddress; a != "" {
 		if _, _, err := ovn.ParseAddress(a); err != nil {
 			errs = append(errs, field.Invalid(statusPath.Child("tunnelAddress"), a, err.Error()))
@@ -332,6 +335,31 @@ func (o *HostState) Validate(context.Context) field.ErrorList {
 	}
 	if v := o.Status.Applied; v != nil {
 		errs = append(errs, ValidateVersion(*v, statusPath.Child("applied"))...)
+	}
+	return errs
+}
+
+func (w *WayOutStatus) validate(path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	var families []string
+	for _, b := range w.Blocks {
+		families = append(families, b.Family)
+	}
+	errs = append(errs, validateSet(families, path.Child("blocks"))...)
+	seen := map[WithoutWayOut]bool{}
+	for i, o := range w.Without {
+		p := path.Child("without").Index(i)
+		errs = append(errs, required(o.Endpoint, p.Child("endpoint"))...)
+		for name, v := range map[string]string{"family": o.Family, "attachment": o.Attachment, "reason": string(o.Reason)} {
+			if v == "" {
+				errs = append(errs, field.Required(p.Child(name), ""))
+			}
+		}
+		if k := (WithoutWayOut{Endpoint: o.Endpoint, Family: o.Family}); seen[k] {
+			errs = append(errs, field.Duplicate(p.Child("endpoint"), o.Endpoint))
+		} else {
+			seen[k] = true
+		}
 	}
 	return errs
 }

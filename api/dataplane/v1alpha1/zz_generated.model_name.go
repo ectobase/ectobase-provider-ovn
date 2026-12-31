@@ -157,3 +157,18 @@ func (in VPCStateSpec) OpenAPIModelName() string {
 func (in Version) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.dataplane.v1alpha1.Version"
 }
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in WayOutBlocks) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.WayOutBlocks"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in WayOutStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.WayOutStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in WithoutWayOut) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.dataplane.v1alpha1.WithoutWayOut"
+}

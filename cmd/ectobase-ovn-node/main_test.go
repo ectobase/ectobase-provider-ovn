@@ -4,8 +4,12 @@
 package main
 
 import (
+	"net/netip"
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 )
 
@@ -25,6 +29,28 @@ func TestLimitFlags(t *testing.T) {
 			t.Errorf("%v: %v", c.flags, err)
 		} else if o.limits != c.want || o.ovn.GroupFlows != 200_000 {
 			t.Errorf("%v: %+v and %d flows, not %+v", c.flags, o.limits, o.ovn.GroupFlows, c.want)
+		}
+	}
+}
+
+func TestNATFlags(t *testing.T) {
+	required := []string{"--host=cell-a.host-1", "--tunnel-address=10.0.0.1", "--server=https://ovn", "--server-ca-file=ca", "--cert-file=cert", "--key-file=key"}
+	o, err := parse(required)
+	if err != nil || o.nat.On() {
+		t.Errorf("without a flag there is a way out: %+v, %v", o.nat, err)
+	}
+	// As the chart gives them.
+	o, err = parse(append(required, "--nat-interface=bond0", "--nat-address-ranges=203.0.113.0/28,2001:db8::/64", "--nat-ports=40000-48191", "--nat-ports-per-vm=512", "--nat-vms-per-host=16", "--nat-allow-private=10.20.0.0/16"))
+	want := nat.Config{Interface: "bond0", Ranges: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/28"), netip.MustParsePrefix("2001:db8::/64")}, First: 40000, Last: 48191,
+		PortsPerVM: 512, VMsPerHost: 16, AllowPrivate: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")}, Wait: 10 * time.Minute}
+	if err != nil {
+		t.Error(err)
+	} else if !reflect.DeepEqual(o.nat, want) {
+		t.Errorf("%+v, not %+v", o.nat, want)
+	}
+	for _, wrong := range []string{"--nat-ports=40000", "--nat-ports=5-4", "--nat-ports=1-70000", "--nat-ports-per-vm=1000", "--nat-allow-private=8.8.8.0/24", "--nat-allow-private=127.0.0.0/8", "--nat-address-ranges=x"} {
+		if o, err := parse(append(required, "--nat-interface=bond0", wrong)); err == nil {
+			t.Errorf("%s is taken as %+v", wrong, o.nat)
 		}
 	}
 }

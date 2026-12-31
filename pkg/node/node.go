@@ -32,6 +32,7 @@ import (
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
@@ -75,6 +76,9 @@ type Config struct {
 	// ovn-controller may start only then: else it takes away the flows of running VMs. The file has to
 	// go with the databases.
 	Filled string
+	// NAT says how VMs get out of their VPCs, and Translator does it. nil: they do not.
+	NAT        nat.Config
+	Translator nat.Translator
 	// Renew is how often the host gives a sign of life. It has to be well below the time without contact
 	// after which the provider gives a host up.
 	Renew time.Duration
@@ -178,6 +182,9 @@ type Node struct {
 	refused []types.UID
 	// checked is which health checks the VMs of this host pass.
 	checked []v1alpha1.Checked
+	// wayOut is what there is to say of the way out. waysKnown: what was translated before the agent started is in the record.
+	wayOut    *v1alpha1.WayOutStatus
+	waysKnown bool
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
@@ -454,6 +461,8 @@ func (n *Node) apply(ctx context.Context) error {
 	if err != nil || done {
 		return err
 	}
+	w := n.beginWays(ctx, &want)
+	all := ctx
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience)
 	defer cancel()
 	wrong, err := local.Apply(ctx, want)
@@ -476,6 +485,9 @@ func (n *Node) apply(ctx context.Context) error {
 	}
 	if err := local.Settled(ctx); err != nil {
 		return err
+	}
+	if w != nil {
+		n.finishWays(all, w)
 	}
 	unlimited, err := local.Unlimited(ctx)
 	if err != nil {
@@ -733,10 +745,14 @@ func (n *Node) report(ctx context.Context) error {
 		}
 	}
 	// Each field is there, as one that is missing would stay what it is.
+	var wayOut map[string]any
+	if w := n.wayOut; w != nil {
+		wayOut = map[string]any{"blocks": w.Blocks, "message": w.Message, "without": w.Without}
+	}
 	status := map[string]any{
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
 		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
-		"leftOut": n.leftOut, "refused": n.refused, "checked": n.checked,
+		"leftOut": n.leftOut, "refused": n.refused, "checked": n.checked, "wayOut": wayOut,
 	}
 	n.mu.Unlock()
 	// Only if it is still the same HostState: another one begins anew.

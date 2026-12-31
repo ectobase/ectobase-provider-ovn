@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -49,6 +50,9 @@ func (n *network) reconcileInterface(ctx context.Context, key client.ObjectKey) 
 	}
 	n.nameTaken(&i.Status.Conditions, kindInterface, i, func(g *grant) string { return other(g.network.Interface.UID, i.Status.ID) })
 	if err := n.offNetwork(ctx, i); err != nil {
+		return err
+	}
+	if err := n.noWayOut(ctx, i); err != nil {
 		return err
 	}
 	return n.say(ctx, before, i, &i.Status.Conditions, state)
@@ -378,5 +382,45 @@ func (n *network) offNetwork(ctx context.Context, i *ovnv1alpha1.NetworkInterfac
 	}
 	meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: ovnv1alpha1.ConditionOffNetwork, Status: metav1.ConditionTrue, Reason: "NoPlace", ObservedGeneration: i.Generation,
 		Message: fmt.Sprintf("The Machine %s runs on %s, and this interface is not on the network there. Start it anew.", off.user.Name, off.host)})
+	return nil
+}
+
+// wayOutSays is what a host says of an interface, in words.
+var wayOutSays = map[dataplanev1alpha1.WayOutReason]string{
+	dataplanev1alpha1.WayOutNoBlock:     "the host has no ports left for its %s address. It gets some as soon as those of others are free",
+	dataplanev1alpha1.WayOutNoPort:      "nearly all ports for its %s address are in use for one destination. New connections to that may get no answer until others end",
+	dataplanev1alpha1.WayOutHostAddress: "its %s address is also one of the host, so it has no way out there",
+}
+
+// noWayOut sets the condition NoWayOut, by what the host of the VM says of the attachment that is on the network.
+func (n *network) noWayOut(ctx context.Context, i *ovnv1alpha1.NetworkInterface) error {
+	var says []string
+	var reason string
+	if i.Status.ID != "" {
+		ep, there, err := get(ctx, n.c, "", string(i.Status.ID), &dataplanev1alpha1.Endpoint{})
+		if err != nil {
+			return err
+		}
+		if there && ep.Spec.Place != nil {
+			hs, there, err := get(ctx, n.c, "", ep.Spec.Place.Host, &dataplanev1alpha1.HostState{})
+			if err != nil {
+				return err
+			}
+			if there && hs.Status.WayOut != nil {
+				for _, w := range hs.Status.WayOut.Without {
+					if w.Endpoint == i.Status.ID && w.Attachment == ep.Spec.Place.Attachment && wayOutSays[w.Reason] != "" {
+						reason = string(w.Reason)
+						says = append(says, fmt.Sprintf(wayOutSays[w.Reason], w.Family))
+					}
+				}
+			}
+		}
+	}
+	if len(says) == 0 {
+		meta.RemoveStatusCondition(&i.Status.Conditions, ovnv1alpha1.ConditionNoWayOut)
+		return nil
+	}
+	meta.SetStatusCondition(&i.Status.Conditions, metav1.Condition{Type: ovnv1alpha1.ConditionNoWayOut, Status: metav1.ConditionTrue, Reason: reason, ObservedGeneration: i.Generation,
+		Message: "The VM does not get out of its VPC: " + strings.Join(says, "; ") + "."})
 	return nil
 }

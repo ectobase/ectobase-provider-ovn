@@ -209,6 +209,20 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}
 		}
 	}
+	// wayOutNews are the interfaces about whose way out a host says something else than before.
+	wayOutNews := func(ctx context.Context, was, now client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		of := func(o client.Object) sets.Set[dataplanev1alpha1.WithoutWayOut] {
+			if hs, ok := o.(*dataplanev1alpha1.HostState); ok && hs.Status.WayOut != nil {
+				return sets.New(hs.Status.WayOut.Without...)
+			}
+			return nil
+		}
+		for w := range of(was).SymmetricDifference(of(now)) {
+			for _, r := range list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{byID: string(w.Endpoint)}) {
+				q.Add(r)
+			}
+		}
+	}
 	return errors.Join(
 		run(add("vpcs").For(&ovnv1alpha1.VPC{}).
 			Watches(&ovnv1alpha1.Subnet{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
@@ -284,6 +298,14 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{byID: o.GetName()})
 			})).
+			Watches(&dataplanev1alpha1.HostState{}, handler.Funcs{
+				CreateFunc: func(ctx context.Context, e event.CreateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					wayOutNews(ctx, nil, e.Object, q)
+				},
+				UpdateFunc: func(ctx context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+					wayOutNews(ctx, e.ObjectOld, e.ObjectNew, q)
+				},
+			}).
 			Watches(&ovnv1alpha1.SecurityGroup{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{inGroup: o.GetName()})
 			}), builder.WithPredicates(comesOrGoes())).

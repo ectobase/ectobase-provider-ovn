@@ -319,6 +319,49 @@ type Checked struct {
 	Healthy []Check
 }
 
+// WayOutBlocks are the blocks of ports that a host has for its VMs, of one family.
+type WayOutBlocks struct {
+	// Family is IPv4 or IPv6.
+	Family string
+	// Total is how many there are, and Free how many every VM may have. The others are in use, or wait after that.
+	Total int32
+	Free  int32
+}
+
+// WayOutReason says why an interface has no way out.
+type WayOutReason string
+
+const (
+	// WayOutNoBlock: the host has no block of ports left for it. It gets one as soon as one is free.
+	WayOutNoBlock WayOutReason = "NoBlock"
+	// WayOutNoPort: it has a block, and nearly all ports of that are in use for one destination. New connections to that may get no
+	// answer.
+	WayOutNoPort WayOutReason = "NoPort"
+	// WayOutHostAddress: the address of the interface is also one of the host.
+	WayOutHostAddress WayOutReason = "HostAddress"
+)
+
+// WithoutWayOut is an interface on the host that has no way out of its VPC, or not everywhere.
+type WithoutWayOut struct {
+	// Endpoint is the name of the Endpoint.
+	Endpoint types.UID
+	// Family is IPv4 or IPv6.
+	Family string
+	// Attachment is the one that it is said of. What is said of another one counts for nothing.
+	Attachment string
+	Reason     WayOutReason
+}
+
+// WayOutStatus is how VMs of a host get out of their VPCs.
+type WayOutStatus struct {
+	// Blocks are those of each family that the host has addresses for.
+	Blocks []WayOutBlocks
+	// Message says what is missing for it on the host.
+	Message string
+	// Without are the interfaces that have none.
+	Without []WithoutWayOut
+}
+
 // HostStateStatus is what the host says of itself. It writes it every few seconds as a sign
 // of life, and at once when it closed a port.
 type HostStateStatus struct {
@@ -344,6 +387,8 @@ type HostStateStatus struct {
 	// Checked are the targets of load balancers on the host whose checks are done. It changes only when
 	// one of them does.
 	Checked []Checked
+	// WayOut is how VMs get out of their VPCs here. Nil: they do not, as it is switched off.
+	WayOut *WayOutStatus
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

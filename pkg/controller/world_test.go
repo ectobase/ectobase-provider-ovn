@@ -360,6 +360,7 @@ type agent struct {
 	silent        atomic.Bool
 	leftOut       atomic.Pointer[[]dataplanev1alpha1.LeftOut]
 	refused       atomic.Pointer[[]types.UID]
+	wayOut        atomic.Pointer[dataplanev1alpha1.WayOutStatus]
 	mute          atomic.Bool // it does not say what it found out about targets
 	stop          func()
 	done          chan struct{}
@@ -416,6 +417,7 @@ func (a *agent) step(ctx context.Context) error {
 	if l := a.refused.Load(); l != nil {
 		hs.Status.Refused = *l
 	}
+	hs.Status.WayOut = a.wayOut.Load()
 	a.mu.Lock()
 	for _, id := range hs.Spec.Close {
 		delete(a.open, id)
