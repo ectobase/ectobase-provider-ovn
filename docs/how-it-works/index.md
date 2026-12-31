@@ -76,7 +76,7 @@ flowchart LR
 
 - **All hosts choose alike.** The controller gives each target a place in a list, and all hosts have the same list. A host computes the place from the
   addresses and ports of a connection. So a client that moves with an open connection gets the same target on its new host.
-- **A place is kept**, in the record of the provider, over restarts and a restore. If a target goes or gets ill, others fill its place until it is back or a new one takes it.
+- **A place is kept**, in the record of the provider, over restarts. A restore brings back the places of the backup. If a target goes or gets ill, others fill its place until it is back or a new one takes it.
   Only the connections of that place are chosen anew. If more than half of the places are free, the last target takes one of them, so that the list does not stay long for ever.
 - **Only the host of a target checks it**, however many clients there are, and reports only changes. What it says counts only for the run of the VM that it checked. If the host is
   recorded as dropped, its targets count as ill. If the provider is away, the last state stays.

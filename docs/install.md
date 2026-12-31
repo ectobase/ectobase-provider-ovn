@@ -72,8 +72,8 @@ network has more, set `controller.flags.mtu` before you make the first VPC.
 
 !!! danger "The etcd of the provider needs a backup"
 
-    It has who owns which address, and which hosts are cut off. [After a loss](operate.md#restore) the provider finds much of it again from the
-    running VMs, but not addresses that you only reserved, and no VPC without a VM.
+    It has who owns which address, and which hosts are cut off. [After a loss](operate.md#restore) there is only what the last backup has. A VM whose
+    network is newer has none until you make it again. So make a backup often.
 
 ## 2. The hosts of a cell { #hosts }
 

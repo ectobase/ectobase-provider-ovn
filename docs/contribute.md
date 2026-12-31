@@ -102,10 +102,10 @@ minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 | `TestScenarios`, `TestThreeCells`, `TestFourHosts`, `TestByAddress` | core's own scenarios with a network of ours: starts, moves, lost hosts and cells. At the end nothing of the VMs is left. One does not fit, and those that stop the network provider are skipped: see `leftOut` and `special` in `sim_test.go` |
 | `TestCutOff` | the hosts of a cell that is cut off cannot reach us either, and their VMs run on |
 | `TestUnrest` | the controller, the API server or an agent dies every few seconds, wherever it is with its work |
-| `TestRestore` | a backup that is older than some VMs, put back while they run |
+| `TestRestore` | a backup that is older than some VMs, put back while they run. Since then one moved, one was cut off with its host, and one is new, on a host that hears of nothing while another VM gets its address |
 | `TestWaysOut` | VMs start again, and new ones come in place of others, on hosts with few blocks of ports. Each gets its own block back, or another one after the wait |
 
-In all of them, no two hosts have the port of one interface open, unless one of them is cut off, and no agent takes the tap of a VM away
+In all of them, no two hosts have the port of one interface or of one address open, unless one of them is cut off, and no agent takes the tap of a VM away
 that core did not give back. No block of ports ever has two VMs, or goes to another interface before its wait is over or while a connection by it is open. An interface that comes
 back gets the block that waits for it, and at the end all of them are free.
 
