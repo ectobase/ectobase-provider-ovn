@@ -90,6 +90,9 @@ A block never goes to somebody else too early in any of these cases: a wait may 
 **Something on the host removes all rules**, such as `nft flush ruleset` or a restart of `nftables.service`: the agent puts its own back within 10 seconds. Until then nothing of a VM gets out, not even
 with its inner address, but **a VM may reach services of its host in this time**. So reload your firewall in a way that touches only your own tables.
 
+**You install a host anew, and it keeps its address:** wait ten minutes before a VM starts there. The new host does not know which ports the old one gave out, and a late answer to a VM of before could
+reach a new one.
+
 ## A lost host { #lost-host }
 
 **There is nothing to do.** ectobase orders a [Fence](https://ectobase.dev/operate/fences/) for each VM of the host. If the host does not confirm within
