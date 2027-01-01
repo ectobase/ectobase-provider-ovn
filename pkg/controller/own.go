@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -55,7 +54,7 @@ func (o *own) has(x recordv1alpha1.AddressPiece) bool {
 func (n *network) ownerOf(ctx context.Context, r client.Reader, address string) (*own, error) {
 	c, there, err := get(ctx, r, "", record.ClaimName(record.ScopePublic, address), &recordv1alpha1.Claim{})
 	p := strings.Split(c.Spec.Object, "/")
-	if err != nil || !there || len(p) != 3 {
+	if err != nil || !there || len(p) != 3 || p[0] != kindAddress {
 		return nil, err
 	}
 	ns := p[1]
@@ -105,7 +104,7 @@ func (n *network) reconcileOwn(ctx context.Context, address string) (time.Durati
 	if err != nil {
 		return 0, err
 	}
-	p := &pass{n: n, own: address, user: o, gone: map[string]bool{}, now: time.Now()}
+	p := &pass{n: n, whole: address, user: o, gone: map[string]bool{}, now: time.Now()}
 	switch all := p.entries(); {
 	case len(all) > 0 && !isOwn(all[0].AddressPorts):
 		n.book.place(address, o)
@@ -160,8 +159,8 @@ func (p *pass) readHosts(ctx context.Context) (open []int64, err error) {
 		}
 		for _, x := range pieces {
 			if x.Host == host && !x.Waits && slices.ContainsFunc(ports.Spec.Pieces, func(h dataplanev1alpha1.HostPiece) bool {
-				return h.Address == p.own && h.Giving == x.Giving && h.State == dataplanev1alpha1.PieceOpen
-			}) && !slices.ContainsFunc(ports.Status.Closed, func(c dataplanev1alpha1.ClosedPiece) bool { return c.Address == p.own && c.Giving == x.Giving }) {
+				return h.Address == p.whole && h.Giving == x.Giving && h.State == dataplanev1alpha1.PieceOpen
+			}) && !slices.ContainsFunc(ports.Status.Closed, func(c dataplanev1alpha1.ClosedPiece) bool { return c.Address == p.whole && c.Giving == x.Giving }) {
 				open = append(open, x.Giving)
 			}
 		}
@@ -174,8 +173,7 @@ func (p *pass) giveOwn(ctx context.Context) error {
 	if p.user == nil || p.user.vpc == "" || p.n.tables.wait() {
 		return nil
 	}
-	o := &recordv1alpha1.AddressPorts{ObjectMeta: metav1.ObjectMeta{Name: record.AddressPortsName(p.own)},
-		Spec: recordv1alpha1.AddressPortsSpec{Address: p.own, Owner: string(p.user.vpc), Object: p.user.object, Given: 1 + rand.Int64N(1<<40)}} //nolint:gosec // no secret
+	o := newRecord(p.whole, p.user.vpc, p.user.object)
 	for _, e := range p.entries() {
 		if e.Spec.Owner != string(p.user.vpc) {
 			return nil // another VPC had it. The end of that is news

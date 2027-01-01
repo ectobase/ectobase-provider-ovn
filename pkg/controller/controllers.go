@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,6 +202,23 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			rs = append(rs, gatewaysOf(ctx, v.Namespace, v.Name)...)
 		}
 		return rs
+	}
+	// withPools are these NATGateways, and if one of them has shared NAT, also the pools that its VMs get ports of or have some of.
+	withPools := func(ctx context.Context, rs []reconcile.Request) []reconcile.Request {
+		if slices.ContainsFunc(rs, func(r reconcile.Request) bool {
+			g := &ovnv1alpha1.NATGateway{}
+			return c.Get(ctx, r.NamespacedName, g) == nil && g.Spec.Type == ovnv1alpha1.NATGatewayShared
+		}) {
+			rs = append(rs, named("", n.pools()...)...)
+		}
+		return rs
+	}
+	// poolIn is the pool that some key is about, or nobody.
+	poolIn := func(key string) []reconcile.Request {
+		if name, ok := strings.CutPrefix(key, poolKey("")); ok {
+			return named("", name)
+		}
+		return nil
 	}
 	// balancerWith is the LoadBalancer of a BalancerState, and balancersOf those that have an Endpoint as a target.
 	balancerWith := func(ctx context.Context, state string) []reconcile.Request {
@@ -460,42 +478,72 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byName: o.GetName()})
 			}), builder.WithPredicates(shows())).
 			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, _ client.Object) []reconcile.Request {
-				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.MatchingFields{byType: string(ovnv1alpha1.NATGatewayDedicated)})
-			}), builder.WithPredicates(forwarders())), 2, n.reconcileGateway),
+				rs := list(ctx, &ovnv1alpha1.NATGatewayList{}, client.MatchingFields{byType: string(ovnv1alpha1.NATGatewayDedicated)})
+				if n.shared != "" {
+					rs = append(rs, list(ctx, &ovnv1alpha1.NATGatewayList{}, client.MatchingFields{byType: string(ovnv1alpha1.NATGatewayShared)})...)
+				}
+				return rs
+			}), builder.WithPredicates(forwarders())).
+			Watches(&ovnv1alpha1.AddressPool{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				if o.GetName() != n.shared {
+					return nil
+				}
+				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.MatchingFields{byType: string(ovnv1alpha1.NATGatewayShared)})
+			}), builder.WithPredicates(comesOrGoes())), 2, n.reconcileGateway),
 
-		// The ports of public addresses.
+		// The ports of public addresses: those of a NATGateway, or of a pool, which has no namespace.
 		run(add("ports").For(&ovnv1alpha1.NATGateway{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 			// The oldest one of a VPC counts.
 			Watches(&ovnv1alpha1.NATGateway{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return gatewaysOf(ctx, o.GetNamespace(), o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name)
 			}), builder.WithPredicates(comesOrGoes())).
+			Watches(&ovnv1alpha1.NATGateway{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				if o.(*ovnv1alpha1.NATGateway).Spec.Type != ovnv1alpha1.NATGatewayShared {
+					return nil
+				}
+				return named("", n.pools()...)
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			Watches(&ovnv1alpha1.AddressPool{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				if o.GetName() != n.shared {
+					return nil
+				}
+				return named("", n.shared)
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// Another leader may have taken one or given one back. And if the pool has none left, one that somebody else gave back helps.
+			Watches(&recordv1alpha1.Claim{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				spec := o.(*recordv1alpha1.Claim).Spec
+				if spec.Scope == record.ScopePublic && n.shared != "" && n.book.lacking(poolKey(n.shared)) > 0 {
+					return named("", n.shared)
+				}
+				return poolIn(spec.Object)
+			})).
 			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
-				return gatewaysOf(ctx, o.GetNamespace(), o.GetName())
+				return withPools(ctx, gatewaysOf(ctx, o.GetNamespace(), o.GetName()))
 			}), builder.WithPredicates(shows())).
 			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byName: o.GetName()})
 			}), builder.WithPredicates(shows())).
 			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
-				return gatewaysWith(ctx, o.(*dataplanev1alpha1.Endpoint).Spec.VPC)
+				return withPools(ctx, gatewaysWith(ctx, o.(*dataplanev1alpha1.Endpoint).Spec.VPC))
 			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 				a, b := e.ObjectOld.(*dataplanev1alpha1.Endpoint).Spec.Place, e.ObjectNew.(*dataplanev1alpha1.Endpoint).Spec.Place
 				return (a == nil) != (b == nil) || a != nil && a.Host != b.Host
 			}})).
 			Watches(&dataplanev1alpha1.HostState{}, of(func(_ context.Context, o client.Object) (rs []reconcile.Request) {
 				for _, object := range n.book.on(o.GetName()) {
-					rs = append(rs, gatewaysIn(object)...)
+					rs = append(append(rs, gatewaysIn(object)...), poolIn(object)...)
 				}
 				return rs
 			}), builder.WithPredicates(comesOrGoes())).
 			Watches(&dataplanev1alpha1.HostPorts{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
 				s := o.(*dataplanev1alpha1.HostPorts)
 				for _, object := range n.book.closed(s.Status.Closed) {
-					rs = append(rs, gatewaysIn(object)...)
+					rs = append(append(rs, gatewaysIn(object)...), poolIn(object)...)
 				}
 				for _, need := range s.Status.Needs {
 					e := &dataplanev1alpha1.Endpoint{}
 					if err := c.Get(ctx, client.ObjectKey{Name: string(need.Endpoint)}, e, client.UnsafeDisableDeepCopy); err == nil {
-						rs = append(rs, gatewaysWith(ctx, e.Spec.VPC)...)
+						rs = append(rs, withPools(ctx, gatewaysWith(ctx, e.Spec.VPC))...)
 					}
 				}
 				return rs
@@ -504,19 +552,23 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}})).
 			WatchesRawSource(n.book.news.events(n.book.objects, func(key string) (rs []reconcile.Request) {
 				if key == everything {
-					return append(list(context.Background(), &ovnv1alpha1.NATGatewayList{}), gatewaysIn(n.book.objects()...)...)
+					return slices.Concat(list(context.Background(), &ovnv1alpha1.NATGatewayList{}), gatewaysIn(n.book.objects()...), named("", n.pools()...))
 				}
 				if a, ok := strings.CutPrefix(key, addressKey("")); ok { // an interface had it, and a NATGateway waits for it
 					for _, r := range n.addressWith(context.Background(), a) {
 						rs = append(rs, list(context.Background(), &ovnv1alpha1.NATGatewayList{}, client.InNamespace(r.Namespace), client.MatchingFields{byName: r.Name})...)
 					}
+					claim := &recordv1alpha1.Claim{}
+					if err := c.Get(context.Background(), client.ObjectKey{Name: record.ClaimName(record.ScopePublic, a)}, claim); err == nil {
+						rs = append(rs, poolIn(claim.Spec.Object)...)
+					}
 					return rs
 				}
 				if object, ok := strings.CutPrefix(key, lookAt); ok {
 					if p := strings.Split(object, "/"); len(p) == 3 && p[0] == kindVPC {
-						return gatewaysOf(context.Background(), p[1], p[2])
+						return withPools(context.Background(), gatewaysOf(context.Background(), p[1], p[2]))
 					}
-					return gatewaysIn(object)
+					return append(gatewaysIn(object), poolIn(object)...)
 				}
 				return nil
 			})), 4, n.reconcilePorts),

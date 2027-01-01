@@ -99,7 +99,7 @@ func runTests(m *testing.M) int {
 				return
 			}
 			c := admin(name)
-			for _, ns := range []string{runtimev1alpha1.DefaultElectionNamespace, runtimev1alpha1.DefaultProviderLeaseNamespace, runtimev1alpha1.ProviderNamespace, "tenant", "other"} {
+			for _, ns := range []string{runtimev1alpha1.DefaultElectionNamespace, runtimev1alpha1.DefaultProviderLeaseNamespace, runtimev1alpha1.ProviderNamespace, "tenant", "other", "third"} {
 				if err := c.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); client.IgnoreAlreadyExists(err) != nil {
 					fmt.Fprintln(os.Stderr, name, err)
 					failed.Store(true)
@@ -168,7 +168,10 @@ type world struct {
 	// net is for tests of dedicated NAT, and nat how long the ports wait there.
 	net *porttest.Net
 	nat nat.Config
-	mtu int32
+	// shared is the pool for shared NAT, and lines has what the controller logs, if it is set.
+	shared string
+	lines  *lines
+	mtu    int32
 
 	// down is held while the etcd is replaced: no API server runs then.
 	down sync.RWMutex
@@ -317,8 +320,12 @@ func (w *world) lead() {
 	if testing.Verbose() {
 		level = slog.LevelInfo
 	}
-	o := Options{Config: own, Central: rest.CopyConfig(servers["central"].Config), DisableLeaderElection: !w.elect, ResyncInterval: time.Second, CloseTimeout: 2 * time.Second, ContactTimeout: 2 * time.Second, NAT: w.nat, MTU: w.mtu,
-		Log: slog.New(slog.NewTextHandler(output{w.T}, &slog.HandlerOptions{Level: level})),
+	log := slog.Handler(slog.NewTextHandler(output{w.T}, &slog.HandlerOptions{Level: level}))
+	if w.lines != nil {
+		log = slog.NewTextHandler(w.lines, nil)
+	}
+	o := Options{Config: own, SharedPool: w.shared, Central: rest.CopyConfig(servers["central"].Config), DisableLeaderElection: !w.elect, ResyncInterval: time.Second, CloseTimeout: 2 * time.Second, ContactTimeout: 2 * time.Second, NAT: w.nat, MTU: w.mtu,
+		Log: slog.New(log),
 	}
 	o.Cells.BindFlags(flag.NewFlagSet("", flag.PanicOnError)) // its limits have no other name
 	o.Cells.CertificateDir, o.Cells.KnownCells, o.Cells.ConfigMap = w.TempDir(), w.TempDir(), types.NamespacedName{Namespace: "ectobase-system", Name: "known-cells"}

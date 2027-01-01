@@ -48,7 +48,7 @@ func (n *network) natOf(ctx context.Context, v *ovnv1alpha1.VPC) (dataplanev1alp
 	if err != nil || g == nil {
 		return "", err
 	}
-	return dataplanev1alpha1.NATType(g.Spec.Type), nil
+	return n.wayOf(g), nil
 }
 
 // reconcileGateway says of a NATGateway whether it counts. What the hosts get is up to reconcileVPC.
@@ -59,10 +59,14 @@ func (n *network) reconcileGateway(ctx context.Context, key client.ObjectKey) (t
 	}
 	if !there {
 		natPorts.DeletePartialMatch(prometheus.Labels{"namespace": key.Namespace, "name": key.Name})
+		n.book.lacks(objectKey(kindGateway, key), 0)
 		return 0, nil
 	}
 	before := g.DeepCopy()
 	state := n.inEffect(ctx, g)
+	if state == nil && g.Spec.Type == ovnv1alpha1.NATGatewayShared && n.shared != "" {
+		state = n.sharedState(ctx, g)
+	}
 	if g.Spec.Type != ovnv1alpha1.NATGatewayDedicated || state != nil && !errors.As(state, new(why)) {
 		return 0, n.say(ctx, before, g, &g.Status.Conditions, state)
 	}
@@ -146,13 +150,13 @@ func (n *network) countPorts(ctx context.Context, g *ovnv1alpha1.NATGateway) (wr
 	}
 	g.Status.Addresses = is
 	n.gatewayMetrics(g)
-	forwarders := &dataplanev1alpha1.TunnelHostList{}
-	if err := n.c.List(ctx, forwarders, client.MatchingFields{isA: ""}, client.UnsafeDisableDeepCopy); err != nil {
-		return nil, err
+	none := n.noForwarder(ctx)
+	if none != nil && !errors.As(none, new(why)) {
+		return nil, none
 	}
 	switch short := n.book.lacking(object); {
-	case len(forwarders.Items) == 0:
-		return because(reasonNoForwarder, "there is no forwarder, so no VM gets out. That is up to the operator"), nil
+	case none != nil:
+		return none, nil
 	case wrong != nil:
 		return wrong, nil
 	case short > 0:
@@ -161,11 +165,23 @@ func (n *network) countPorts(ctx context.Context, g *ovnv1alpha1.NATGateway) (wr
 	return nil, nil
 }
 
+// noForwarder is a why if there is no forwarder.
+func (n *network) noForwarder(ctx context.Context) error {
+	forwarders := &dataplanev1alpha1.TunnelHostList{}
+	if err := n.c.List(ctx, forwarders, client.MatchingFields{isA: ""}, client.UnsafeDisableDeepCopy); err != nil {
+		return err
+	}
+	if len(forwarders.Items) == 0 {
+		return because(reasonNoForwarder, "there is no forwarder, so no VM gets out. That is up to the operator")
+	}
+	return nil
+}
+
 // addressWith is the IPAddress that has a public address.
 func (n *network) addressWith(ctx context.Context, address string) []reconcile.Request {
 	c, there, err := get(ctx, n.c, "", record.ClaimName(record.ScopePublic, address), &recordv1alpha1.Claim{})
 	p := strings.Split(c.Spec.Object, "/")
-	if err != nil || !there || len(p) != 3 {
+	if err != nil || !there || len(p) != 3 || p[0] != kindAddress {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: p[1], Name: p[2]}}}
@@ -225,7 +241,7 @@ func (n *network) inEffect(ctx context.Context, g *ovnv1alpha1.NATGateway) error
 	if err != nil {
 		return err
 	}
-	if string(state.Spec.NAT) != string(g.Spec.Type) {
+	if state.Spec.NAT != n.wayOf(g) {
 		return because(reasonNotReady, "the hosts are not told of it yet")
 	}
 	return nil
