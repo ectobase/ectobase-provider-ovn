@@ -107,3 +107,53 @@ func TestPublicAddresses(t *testing.T) {
 		})
 	}
 }
+
+func aPublicBalancer() *LoadBalancer {
+	b := aBalancer()
+	b.Spec.SubnetRef, b.Spec.PoolRef, b.Spec.DrainSeconds = LocalReference{}, LocalReference{Name: "internet"}, ptr.To[int32](60)
+	return b
+}
+
+func TestPublicBalancer(t *testing.T) {
+	ctx := context.Background()
+	defer func(was bool) { OffersPublicBalancers = was }(OffersPublicBalancers)
+	OffersPublicBalancers = true
+	for name, c := range map[string]struct {
+		change           func(*LoadBalancerSpec)
+		create, onUpdate string
+	}{
+		"all of it":           {func(*LoadBalancerSpec) {}, "", ""},
+		"no time given":       {func(s *LoadBalancerSpec) { s.DrainSeconds = nil }, "", ""},
+		"at once":             {func(s *LoadBalancerSpec) { s.DrainSeconds = ptr.To[int32](0) }, "", ""},
+		"a day":               {func(s *LoadBalancerSpec) { s.DrainSeconds = ptr.To[int32](86400) }, "", ""},
+		"a negative time":     {func(s *LoadBalancerSpec) { s.DrainSeconds = ptr.To[int32](-1) }, "spec.drainSeconds: Invalid", "spec.drainSeconds: Invalid"},
+		"more than a day":     {func(s *LoadBalancerSpec) { s.DrainSeconds = ptr.To[int32](86401) }, "spec.drainSeconds: Invalid", "spec.drainSeconds: Invalid"},
+		"no address by name":  {func(s *LoadBalancerSpec) { s.Addresses = nil }, "", "spec.addresses"},
+		"another pool":        {func(s *LoadBalancerSpec) { s.PoolRef.Name = "other" }, "", "spec.poolRef"},
+		"a name that is none": {func(s *LoadBalancerSpec) { s.PoolRef.Name = "a b" }, "spec.poolRef.name: Invalid", "spec.poolRef"},
+		"a Subnet too":        {func(s *LoadBalancerSpec) { s.SubnetRef.Name = "front" }, "spec.poolRef: Forbidden", "spec.subnetRef"},
+		"neither":             {func(s *LoadBalancerSpec) { s.PoolRef, s.DrainSeconds = LocalReference{}, nil }, "spec.subnetRef.name: Required", "spec.poolRef"},
+		"a Subnet in place": {func(s *LoadBalancerSpec) {
+			s.SubnetRef.Name, s.PoolRef, s.DrainSeconds = "front", LocalReference{}, nil
+		}, "", "spec.poolRef"},
+		"a Subnet, and the time": {func(s *LoadBalancerSpec) { s.SubnetRef.Name, s.PoolRef = "front", LocalReference{} }, "spec.drainSeconds: Forbidden", "spec.poolRef"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := aPublicBalancer()
+			c.change(&b.Spec)
+			wants(t, b.Validate(ctx), c.create)
+			wants(t, b.ValidateUpdate(ctx, aPublicBalancer()), c.onUpdate)
+		})
+	}
+	// The provider makes those that a load balancer does not name.
+	a := &IPAddress{Spec: IPAddressSpec{PoolRef: LocalReference{Name: "internet"}, Family: IPv4, Ephemeral: true}}
+	wants(t, a.Validate(ctx), "")
+}
+
+// Nothing passes packets on for them yet.
+func TestPublicBalancersAreNotOffered(t *testing.T) {
+	ctx := context.Background()
+	const want = "spec.poolRef: Forbidden: this version does not offer public load balancers yet"
+	wants(t, aPublicBalancer().Validate(ctx), want)
+	wants(t, aPublicBalancer().ValidateUpdate(ctx, aPublicBalancer()), want)
+}

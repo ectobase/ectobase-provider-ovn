@@ -47,6 +47,7 @@ type edge struct {
 	w          *world
 	net        *porttest.Net
 	hosts      map[*host]*porttest.Host // what each has in its kernel and its OVN
+	shares     map[*host]*shares        // and for public load balancers
 	forwarders map[string]*forwarder
 }
 
@@ -57,7 +58,7 @@ type forwarder struct {
 
 func (w *world) withEdge(names ...string) *edge {
 	w.t.Helper()
-	e := &edge{w: w, net: porttest.New(late), hosts: map[*host]*porttest.Host{}, forwarders: map[string]*forwarder{}}
+	e := &edge{w: w, net: porttest.New(late), hosts: map[*host]*porttest.Host{}, shares: map[*host]*shares{}, forwarders: map[string]*forwarder{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
 	w.t.Cleanup(func() {
@@ -69,6 +70,9 @@ func (w *world) withEdge(names ...string) *edge {
 	})
 	for _, h := range w.wire.all() {
 		e.hosts[h] = e.net.Host(h.name, h.cfg.TunnelAddress)
+		x := &shares{h: h}
+		e.shares[h] = x
+		all.Go(func() { every(ctx, 50*time.Millisecond, func() { x.step(ctx, w.ours) }) })
 	}
 	for i, name := range names {
 		address := fmt.Sprintf("192.0.2.%d", 200+i)
@@ -95,8 +99,17 @@ func (e *edge) look() {
 	for h, n := range e.hosts {
 		h.wire.mu.Lock()
 		number, known, pieces := h.publicLocked()
+		here := map[types.UID]bool{}
+		for name := range h.open {
+			here[types.UID(name)] = true
+		}
+		held, lists := e.shares[h].now()
+		if number == 0 && len(held) > 0 { // so far the agent has a port for forwarders only if a VPC here has a NATGateway with addresses of its own
+			number = h.sees.Hosts[h.name].Number
+		}
 		h.wire.mu.Unlock()
-		n.Has(number, known, pieces)
+		n.Has(number, known, append(pieces, held...))
+		n.Balances(lists, here)
 	}
 }
 

@@ -368,17 +368,10 @@ func TestOwn(t *testing.T) {
 	a.gone(pool)
 }
 
-// TestOwnHostDeleted: an operator forces the deletion of a host that is off. The address follows its VM, and another VPC gets it only after the wait.
-func TestOwnHostDeleted(t *testing.T) {
-	w := start(t, sim.Options{BlockByAddress: true}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
-	w.pool()
-	e := w.withEdge("e1", "e2")
-	a, b := e.owns("own-", ovnv1alpha1.NATGatewayShared, "web"), e.owns("other-", isolated, "far")
-	one := w.reserve(a.ns, "one", "")
-	a.names("web", "one")
-	a.reached(one, "web")
-	dead := a.hostOf("web")
-	w.ok(dead.sim.PowerOff(t.Context()))
+// deletes switches a host off, and forces its deletion as an operator does.
+func (w *world) deletes(dead *host) {
+	w.t.Helper()
+	w.ok(dead.sim.PowerOff(w.t.Context()))
 	w.until("the Host is deleted", func(ctx context.Context) error {
 		for _, c := range w.env.Cells() {
 			for _, h := range c.Hosts() {
@@ -401,6 +394,19 @@ func TestOwnHostDeleted(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// TestOwnHostDeleted: an operator forces the deletion of a host that is off. The address follows its VM, and another VPC gets it only after the wait.
+func TestOwnHostDeleted(t *testing.T) {
+	w := start(t, sim.Options{BlockByAddress: true}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+	w.pool()
+	e := w.withEdge("e1", "e2")
+	a, b := e.owns("own-", ovnv1alpha1.NATGatewayShared, "web"), e.owns("other-", isolated, "far")
+	one := w.reserve(a.ns, "one", "")
+	a.names("web", "one")
+	a.reached(one, "web")
+	dead := a.hostOf("web")
+	w.deletes(dead)
 	a.elsewhere("web", dead)
 	a.reached(one, "web")
 	w.until("the provider knows that the host is gone", func(ctx context.Context) error {

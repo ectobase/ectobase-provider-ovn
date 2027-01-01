@@ -27,20 +27,23 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 )
 
-// What follows gives public addresses to single interfaces (NetworkInterface.spec.publicAddresses). Each is one piece with all ports, and its
+// What follows gives public addresses to those that have one alone: single interfaces (NetworkInterface.spec.publicAddresses) and load balancers
+// (outside.go). That of an interface is one piece with all ports, and its
 // AddressPorts is of the VPC. What is different from the ports of a NATGateway, as in models/tla/Translate.tla with the kind "whole":
 //
 //   - It follows its interface at once, also away from a host that says nothing. The target of a live move has it before the switch, as Resting.
 //   - Another interface of the same VPC gets it at once too, when each host that had it closed it, is cut off by all others, or was deleted.
 //   - Everybody else waits as for ports, until the AddressPorts is gone.
+//
+// A load balancer owns the AddressPorts itself. It has one such piece on each host with a target, and all are open.
 
-// own is who has a public address of its own, and where.
+// own is who has a public address alone, and where.
 type own struct {
-	endpoint types.UID
-	// vpc and object are the owner of its AddressPorts. They are empty while the interface is on no host.
-	vpc    types.UID
+	endpoint types.UID // or the UID of the load balancer
+	// owner and object are those of its AddressPorts: the VPC, or the load balancer. They are empty while an interface is on no host.
+	owner  types.UID
 	object string
-	// place is the host where it is on the network, or empty. hosts are those where it has the address: the target of a live move too.
+	// place is the host where the interface is on the network, or empty. hosts are those where it has the address: the target of a live move too.
 	place string
 	hosts sets.Set[string]
 }
@@ -50,7 +53,7 @@ func (o *own) has(x recordv1alpha1.AddressPiece) bool {
 	return o != nil && x.Endpoint == o.endpoint && o.hosts.Has(x.Host)
 }
 
-// ownerOf is the interface that has a public address, by what r reads, or nil. IPAddress.status.usedBy says who that is.
+// ownerOf is the interface or the load balancer that has a public address, by what r reads, or nil. IPAddress.status.usedBy says who that is.
 func (n *network) ownerOf(ctx context.Context, r client.Reader, address string) (*own, error) {
 	c, there, err := get(ctx, r, "", record.ClaimName(record.ScopePublic, address), &recordv1alpha1.Claim{})
 	p := strings.Split(c.Spec.Object, "/")
@@ -60,15 +63,17 @@ func (n *network) ownerOf(ctx context.Context, r client.Reader, address string) 
 	ns := p[1]
 	a, there, err := get(ctx, r, ns, p[2], &ovnv1alpha1.IPAddress{})
 	u := a.Status.UsedBy
-	if err != nil || !there || string(a.UID) != c.Spec.Owner || a.Status.Address != address || u == nil || u.Kind != kindInterface {
+	if err != nil || !there || string(a.UID) != c.Spec.Owner || a.Status.Address != address || u == nil || u.Kind != kindInterface && u.Kind != kindBalancer {
 		return nil, err
+	}
+	if u.Kind == kindBalancer {
+		return n.balancerAt(ctx, r, ns, u)
 	}
 	i, there, err := get(ctx, r, ns, u.Name, &ovnv1alpha1.NetworkInterface{})
 	if err != nil || !there || i.UID != u.UID || i.Status.ID == "" {
 		return nil, err
 	}
 	o := &own{endpoint: i.Status.ID, hosts: sets.New[string]()}
-	// The Endpoint before the record: after a switch the record has both hosts for a moment longer.
 	e, there, err := get(ctx, r, "", string(o.endpoint), &dataplanev1alpha1.Endpoint{})
 	if err != nil || !there {
 		return o, err
@@ -77,21 +82,29 @@ func (n *network) ownerOf(ctx context.Context, r client.Reader, address string) 
 	if err != nil || !there {
 		return o, err
 	}
-	o.vpc, o.object = e.Spec.VPC, objectKey(kindVPC, client.ObjectKey{Namespace: ns, Name: s.Spec.VPCRef.Name})
+	o.owner, o.object = e.Spec.VPC, objectKey(kindVPC, client.ObjectKey{Namespace: ns, Name: s.Spec.VPCRef.Name})
 	if e.Spec.Place != nil {
 		o.place = e.Spec.Place.Host
-		o.hosts.Insert(o.place)
+	}
+	return o, n.hostsOf(ctx, r, e, o.hosts)
+}
+
+// hostsOf adds the hosts where an interface is or is coming to. The record is read after the Endpoint: after a switch it has both hosts for a
+// moment longer.
+func (n *network) hostsOf(ctx context.Context, r client.Reader, e *dataplanev1alpha1.Endpoint, hosts sets.Set[string]) error {
+	if e.Spec.Place != nil {
+		hosts.Insert(e.Spec.Place.Host)
 	}
 	runs, _, err := get(ctx, r, "", e.Spec.Holder, &recordv1alpha1.InterfaceRecord{})
 	for _, x := range runs.Spec.Runs {
-		if x.NetworkInterface == o.endpoint && x.State != recordv1alpha1.RunClosing {
-			o.hosts.Insert(x.Host)
+		if x.NetworkInterface == types.UID(e.Name) && x.State != recordv1alpha1.RunClosing {
+			hosts.Insert(x.Host)
 		}
 	}
-	return o, err
+	return err
 }
 
-// reconcileOwn sees to one public address that an interface has, or had, alone. It is also for one whose IPAddress, interface or VPC is
+// reconcileOwn sees to one public address that an interface or a load balancer has, or had. It is also for one whose IPAddress, user or VPC is
 // gone, as long as a host has or had it. It returns when to come again.
 func (n *network) reconcileOwn(ctx context.Context, address string) (time.Duration, error) {
 	if !n.served.Load() {
@@ -106,7 +119,7 @@ func (n *network) reconcileOwn(ctx context.Context, address string) (time.Durati
 	}
 	p := &pass{n: n, whole: address, user: o, gone: map[string]bool{}, now: time.Now()}
 	switch all := p.entries(); {
-	case len(all) > 0 && !isOwn(all[0].AddressPorts):
+	case len(all) > 0 && !isWhole(all[0].AddressPorts):
 		n.book.place(address, o)
 		return 0, nil // a NATGateway had it. The end of that is news
 	case len(all) == 0 && o == nil:
@@ -167,15 +180,15 @@ func (p *pass) readHosts(ctx context.Context) (open []int64, err error) {
 	return open, nil
 }
 
-// giveOwn gives the address to each host of its interface that does not have it.
+// giveOwn gives the address to each host of its user that does not have it.
 func (p *pass) giveOwn(ctx context.Context) error {
-	if p.user == nil || p.user.vpc == "" || p.n.tables.wait() {
+	if p.user == nil || p.user.owner == "" || p.n.tables.wait() {
 		return nil
 	}
-	o := newRecord(p.whole, p.user.vpc, p.user.object)
+	o := newRecord(p.whole, p.user.owner, p.user.object)
 	for _, e := range p.entries() {
-		if e.Spec.Owner != string(p.user.vpc) {
-			return nil // another VPC had it. The end of that is news
+		if e.Spec.Owner != string(p.user.owner) {
+			return nil // somebody else had it. The end of that is news
 		}
 		o = e.DeepCopy()
 	}
@@ -323,14 +336,10 @@ func (n *network) publicAddress(ctx context.Context, i *ovnv1alpha1.NetworkInter
 	}
 	for _, e := range n.book.one(a.Status.Address) {
 		var hosts []string // that did not close it
-		var until time.Time
 		last := recordv1alpha1.AddressPiece{Endpoint: o.endpoint}
 		for _, x := range e.Spec.Pieces {
 			switch {
 			case x.Waits:
-				if at := e.since[x.Giving].Add(n.ports.Wait); at.After(until) {
-					until = at
-				}
 			case x.Endpoint == o.endpoint && x.Host == o.place && !e.closing.Has(x.Giving):
 				if since := e.opens[x.Giving]; !since.IsZero() {
 					return verdict{reason: reasonNotOpen, message: fmt.Sprintf("the host %s has not taken it yet, since %s", x.Host, moment(since)), state: "not_open"}, nil
@@ -344,15 +353,9 @@ func (n *network) publicAddress(ctx context.Context, i *ovnv1alpha1.NetworkInter
 			}
 		}
 		slices.Sort(hosts)
-		before := "a VM of another VPC"
-		if !isOwn(e.AddressPorts) {
-			before = "a NATGateway"
-		}
 		switch {
-		case e.Spec.Owner != string(o.vpc) && len(hosts) > 0:
-			return waits("%s had it, and %s did not close it yet. It is free %v after that", before, some(slices.Compact(hosts)), n.ports.Wait)
-		case e.Spec.Owner != string(o.vpc):
-			return waits("%s had it. It is free at %s", before, moment(until))
+		case e.Spec.Owner != string(o.owner):
+			return waits("%s", n.had(e, "a VM of another VPC"))
 		case last.Endpoint != o.endpoint && len(hosts) > 0:
 			return waits("another VM had it, and %s did not close it yet", some(hosts))
 		case slices.Contains(hosts, o.place):
@@ -365,6 +368,29 @@ func (n *network) publicAddress(ctx context.Context, i *ovnv1alpha1.NetworkInter
 		return verdict{reason: reasonNotOpen, message: fmt.Sprintf("the VM is on the host %s, which the provider does not know", o.place), state: "not_open"}, nil
 	}
 	return verdict{}, errNotYet // it gets it now
+}
+
+// had says of an address that somebody else had when it is free. vm are the words for one.
+func (n *network) had(e entry, vm string) string {
+	hosts, until := sets.New[string](), time.Time{}
+	for _, x := range e.Spec.Pieces {
+		if at := e.since[x.Giving].Add(n.ports.Wait); !x.Waits {
+			hosts.Insert(x.Host)
+		} else if at.After(until) {
+			until = at
+		}
+	}
+	who := "a NATGateway"
+	switch {
+	case isBalancers(e.AddressPorts):
+		who = "a LoadBalancer"
+	case isOwn(e.AddressPorts):
+		who = vm
+	}
+	if len(hosts) > 0 {
+		return fmt.Sprintf("%s had it, and %s did not close it yet. It is free %v after that", who, some(sets.List(hosts)), n.ports.Wait)
+	}
+	return fmt.Sprintf("%s had it. It is free at %s", who, moment(until))
 }
 
 func moment(t time.Time) string { return t.UTC().Format(time.RFC3339) }

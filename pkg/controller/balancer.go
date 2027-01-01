@@ -9,14 +9,18 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
@@ -24,56 +28,62 @@ import (
 
 // reconcileBalancer passes a LoadBalancer on to the hosts, with the places of its targets and what is known
 // of their health, and says whether it takes connections. reconcileBalancerState takes it from the hosts when
-// it is deleted.
-func (n *network) reconcileBalancer(ctx context.Context, key client.ObjectKey) error {
+// it is deleted. It returns when to come again.
+func (n *network) reconcileBalancer(ctx context.Context, key client.ObjectKey) (time.Duration, error) {
 	b, there, err := get(ctx, n.c, key.Namespace, key.Name, &ovnv1alpha1.LoadBalancer{})
-	if err != nil || !there || gone(b) {
-		return err
+	if err != nil {
+		return 0, err
 	}
-	return n.say(ctx, b.DeepCopy(), b, &b.Status.Conditions, n.balancerOf(ctx, b))
+	if !there || gone(b) {
+		balancerTargets.DeletePartialMatch(prometheus.Labels{"namespace": key.Namespace, "name": key.Name})
+		return 0, nil
+	}
+	before := b.DeepCopy()
+	next, state := n.balancerOf(ctx, b)
+	return next, n.say(ctx, before, b, &b.Status.Conditions, state)
 }
 
-func (n *network) balancerOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer) error {
+func (n *network) balancerOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer) (next time.Duration, err error) {
 	state, has, err := get(ctx, n.live, "", string(b.UID), &dataplanev1alpha1.BalancerState{})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	v, there, err := get(ctx, n.c, b.Namespace, b.Spec.VPCRef.Name, &ovnv1alpha1.VPC{})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := usable(kindVPC, b.Spec.VPCRef.Name, there, gone(v) && !has); err != nil {
-		return err
+		return 0, err
 	}
 	if v.Status.ID == "" {
-		return because(reasonNotReady, "the VPC %s: it was not looked at yet", v.Name)
+		return 0, because(reasonNotReady, "the VPC %s: it was not looked at yet", v.Name)
 	}
-	s, there, err := get(ctx, n.c, b.Namespace, b.Spec.SubnetRef.Name, &ovnv1alpha1.Subnet{})
+	want := dataplanev1alpha1.BalancerStateSpec{VPC: v.Status.ID, ClientIP: b.Spec.SessionAffinity == ovnv1alpha1.SessionAffinityClientIP}
+	var families sets.Set[ovnv1alpha1.IPFamily]
+	from := "the Subnet " + b.Spec.SubnetRef.Name
+	if want.Public = b.Spec.PoolRef.Name != ""; want.Public {
+		from = "the AddressPool " + b.Spec.PoolRef.Name
+		families, err = n.publicFamilies(ctx, b, state.Spec.Addresses)
+	} else {
+		want.Subnet, families, err = n.balancerSubnet(ctx, b, has)
+	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := usable(kindSubnet, b.Spec.SubnetRef.Name, there, gone(s) && !has); err != nil {
-		return err
-	}
-	if s.Spec.VPCRef.Name != v.Name {
-		return because(reasonWrong, "the Subnet %s is of the VPC %s", s.Name, s.Spec.VPCRef.Name)
-	}
-	if why, ok := isReady(s.Status.Conditions, has); !ok {
-		return because(reasonNotReady, "the Subnet %s: %s", s.Name, why)
-	}
-	addresses, err := n.addressesOf(ctx, addressee{Object: b, kind: kindBalancer, subnet: s.Name, names: b.Spec.Addresses, onlyNamed: len(b.Spec.Addresses) > 0, prefix: b.Name + ofBalancer}, s)
+	addresses, err := n.addressesOf(ctx, addressee{Object: b, kind: kindBalancer, subnet: b.Spec.SubnetRef.Name, pool: b.Spec.PoolRef.Name, names: b.Spec.Addresses,
+		onlyNamed: len(b.Spec.Addresses) > 0, prefix: b.Name + ofBalancer}, families)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	b.Status.Addresses = nil
 	for _, a := range addresses {
 		b.Status.Addresses = append(b.Status.Addresses, a.Status.Address)
 	}
 	if len(b.Status.Addresses) == 0 {
-		return because(reasonWrong, "the Subnet %s has no range for it", s.Name)
+		return 0, because(reasonWrong, "%s has no range for it", from)
 	}
 
-	want := dataplanev1alpha1.BalancerStateSpec{VPC: v.Status.ID, Subnet: s.Status.ID, Addresses: b.Status.Addresses, ClientIP: b.Spec.SessionAffinity == ovnv1alpha1.SessionAffinityClientIP}
+	want.Addresses = b.Status.Addresses
 	for _, p := range b.Spec.Ports {
 		want.Ports = append(want.Ports, dataplanev1alpha1.BalancerPort{Protocol: string(p.Protocol), Port: p.Port, TargetPort: cmp.Or(p.TargetPort, p.Port)})
 	}
@@ -82,20 +92,26 @@ func (n *network) balancerOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer) e
 	}
 	nics, subnets, err := n.targetsOf(ctx, b, v)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	names, ids := map[types.UID]string{}, make([]types.UID, 0, len(nics))
 	for _, i := range nics {
 		names[i.Status.ID], ids = i.Name, append(ids, i.Status.ID)
 	}
-	want.Targets = places(state.Spec.Targets, ids)
+	if want.Public {
+		want.Targets, next = n.withLeaving(b, state.Spec.Targets, ids, time.Now())
+	} else {
+		want.Targets = places(state.Spec.Targets, ids)
+	}
 	healthy, err := n.healthOf(ctx, &want)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	// One that left and is nowhere has no connections any more.
+	want.Targets = slices.DeleteFunc(want.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return t.Leaving && t.Host == "" })
 	problem := ""
 	if want.Sources, problem, err = n.checkSources(ctx, subnets, want.Addresses); err != nil {
-		return err
+		return 0, err
 	}
 	switch {
 	case !has:
@@ -105,12 +121,17 @@ func (n *network) balancerOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer) e
 		err = n.c.Update(ctx, state)
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	b.Status.Targets, b.Status.Unhealthy = 0, nil
+	leaving := 0
 	for _, t := range want.Targets {
 		if t.Endpoint == "" {
+			continue
+		}
+		if t.Leaving {
+			leaving++
 			continue
 		}
 		b.Status.Targets++
@@ -119,16 +140,49 @@ func (n *network) balancerOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer) e
 		}
 	}
 	slices.Sort(b.Status.Unhealthy)
-	return n.takes(ctx, b, &want, len(nics), problem)
+	for state, all := range map[string]int{"healthy": int(b.Status.Targets) - len(b.Status.Unhealthy), "ill": len(b.Status.Unhealthy), "leaving": leaving} {
+		balancerTargets.WithLabelValues(b.Namespace, b.Name, state).Set(float64(all))
+	}
+	return next, n.takes(ctx, b, &want, nics, problem)
+}
+
+// balancerTargets is for an alert: a load balancer without a healthy target serves nobody.
+var balancerTargets = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ectobase_ovn_load_balancer_targets",
+	Help: "Targets of a LoadBalancer, by state: healthy, ill or leaving (not a target any more, but its open connections go on)."}, []string{"namespace", "name", "state"})
+
+func init() { metrics.Registry.MustRegister(balancerTargets) }
+
+// balancerSubnet is the ID of the Subnet that the addresses of a load balancer inside the VPC are from, and the families of that.
+func (n *network) balancerSubnet(ctx context.Context, b *ovnv1alpha1.LoadBalancer, has bool) (types.UID, sets.Set[ovnv1alpha1.IPFamily], error) {
+	s, there, err := get(ctx, n.c, b.Namespace, b.Spec.SubnetRef.Name, &ovnv1alpha1.Subnet{})
+	if err != nil {
+		return "", nil, err
+	}
+	if err := usable(kindSubnet, b.Spec.SubnetRef.Name, there, gone(s) && !has); err != nil {
+		return "", nil, err
+	}
+	if s.Spec.VPCRef.Name != b.Spec.VPCRef.Name {
+		return "", nil, because(reasonWrong, "the Subnet %s is of the VPC %s", s.Name, s.Spec.VPCRef.Name)
+	}
+	if why, ok := isReady(s.Status.Conditions, has); !ok {
+		return "", nil, because(reasonNotReady, "the Subnet %s: %s", s.Name, why)
+	}
+	return s.Status.ID, sets.KeySet(ranges(s)), nil
 }
 
 // takes says whether the load balancer takes connections, or why not.
-func (n *network) takes(ctx context.Context, b *ovnv1alpha1.LoadBalancer, s *dataplanev1alpha1.BalancerStateSpec, selected int, problem string) error {
+func (n *network) takes(ctx context.Context, b *ovnv1alpha1.LoadBalancer, s *dataplanev1alpha1.BalancerStateSpec, nics []ovnv1alpha1.NetworkInterface, problem string) error {
+	selected := len(nics)
 	if selected == 0 {
 		return because(reasonNoTarget, "no NetworkInterface of the VPC %s has the labels of spec.targets, so new connections are refused", b.Spec.VPCRef.Name)
 	}
 	if problem != "" {
 		return because(reasonNotReady, "%s", problem)
+	}
+	if s.Public {
+		if err := n.mayServe(ctx, b, s); err != nil {
+			return err
+		}
 	}
 	var closed []string
 	for _, a := range s.Addresses {
@@ -141,6 +195,11 @@ func (n *network) takes(ctx context.Context, b *ovnv1alpha1.LoadBalancer, s *dat
 	}
 	if len(closed) > 0 {
 		return because(reasonUnhealthy, "new connections are refused at %s, as no target passes the health check there. Open ones go on", some(closed))
+	}
+	if s.Public {
+		if err := n.letsIn(ctx, b, s, nics); err != nil {
+			return err
+		}
 	}
 	hosts := &dataplanev1alpha1.HostStateList{}
 	if err := n.c.List(ctx, hosts, client.MatchingFields{refuses: string(b.UID)}, client.UnsafeDisableDeepCopy); err != nil {
@@ -176,7 +235,8 @@ func (n *network) targetsOf(ctx context.Context, b *ovnv1alpha1.LoadBalancer, v 
 	var in []ovnv1alpha1.Subnet
 	nics := slices.DeleteFunc(slices.Clone(l.Items), func(i ovnv1alpha1.NetworkInterface) bool {
 		_, is := of[i.Spec.SubnetRef.Name]
-		return !is || i.Status.ID == ""
+		// What a public one does with a target that leaves is for its clients. Inside a VPC it goes with its interface.
+		return !is || i.Status.ID == "" || b.Spec.PoolRef.Name != "" && gone(&i)
 	})
 	for _, i := range nics {
 		if s := of[i.Spec.SubnetRef.Name]; find(in, func(o ovnv1alpha1.Subnet) bool { return o.Name == s.Name }) == nil {
@@ -242,6 +302,9 @@ func places(was []dataplanev1alpha1.BalancerTarget, ids []types.UID) []dataplane
 //   - Until its host has a verdict, what was said before counts, if the interface goes straight
 //     from one place to another (a live move). A new target is not healthy until then.
 //   - A host that does not say anything new changes nothing.
+//   - One that is leaving is not healthy.
+//
+// In a public load balancer it also sets where each target is.
 func (n *network) healthOf(ctx context.Context, s *dataplanev1alpha1.BalancerStateSpec) (sets.Set[types.UID], error) {
 	type host struct {
 		dropped bool
@@ -268,6 +331,16 @@ func (n *network) healthOf(ctx context.Context, s *dataplanev1alpha1.BalancerSta
 		hosts[name] = h
 		return h, nil
 	}
+	numbers := map[types.UID]int32{} // of the Subnets
+	if s.Public {
+		v, _, err := get(ctx, n.c, "", string(s.VPC), &dataplanev1alpha1.VPCState{})
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range v.Spec.Subnets {
+			numbers[x.UID] = x.Number
+		}
+	}
 	healthy := sets.New[types.UID]()
 	for i := range s.Targets {
 		t := &s.Targets[i]
@@ -279,8 +352,19 @@ func (n *network) healthOf(ctx context.Context, s *dataplanev1alpha1.BalancerSta
 			return nil, err
 		}
 		if !there || ep.Spec.Place == nil {
-			t.Attachment, t.Healthy = "", nil
+			*t = dataplanev1alpha1.BalancerTarget{Endpoint: t.Endpoint, Leaving: t.Leaving}
 			continue
+		}
+		if s.Public {
+			number, known := numbers[ep.Spec.Subnet]
+			if !known {
+				return nil, errNotYet // the cache is behind: the Subnet goes after all that is in it
+			}
+			t.Host, t.MAC = ep.Spec.Place.Host, dataplane.MAC(number, ep.Spec.Number)
+			if t.Leaving {
+				t.Healthy = nil
+				continue
+			}
 		}
 		h, err := at(ep.Spec.Place.Host)
 		if err != nil {
@@ -353,8 +437,12 @@ func (n *network) checkSources(ctx context.Context, subnets []ovnv1alpha1.Subnet
 // for that.
 func (n *network) reconcileBalancerState(ctx context.Context, name string) error {
 	state, there, err := get(ctx, n.c, "", name, &dataplanev1alpha1.BalancerState{})
-	if err != nil || !there {
+	if err != nil {
 		return err
+	}
+	if !there {
+		n.drains.Delete(types.UID(name))
+		return nil
 	}
 	// It was made for one that the cache had.
 	of := &ovnv1alpha1.LoadBalancerList{}

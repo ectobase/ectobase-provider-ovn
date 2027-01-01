@@ -267,11 +267,12 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}
 		}
 	}
-	// userOf is the interface that has a public address, and ownWith are the public addresses of the interface with an ID.
-	userOf := func(ctx context.Context, address string) []reconcile.Request {
+	// userOf is the interface or the load balancer that has a public address, and ownWith are the public addresses of the interface with an ID,
+	// and of the load balancers of which it is a target.
+	userOf := func(ctx context.Context, kind, address string) []reconcile.Request {
 		for _, r := range n.addressWith(ctx, address) {
 			a := &ovnv1alpha1.IPAddress{}
-			if err := c.Get(ctx, r.NamespacedName, a); err == nil && a.Status.UsedBy != nil && a.Status.UsedBy.Kind == kindInterface {
+			if err := c.Get(ctx, r.NamespacedName, a); err == nil && a.Status.UsedBy != nil && a.Status.UsedBy.Kind == kind {
 				return named(r.Namespace, a.Status.UsedBy.Name)
 			}
 		}
@@ -283,7 +284,9 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 		for _, i := range l.Items {
 			rs = append(rs, ownOf(ctx, c, client.InNamespace(i.Namespace), client.MatchingFields{byUser: string(i.UID)})...)
 		}
-		return rs
+		states := &dataplanev1alpha1.BalancerStateList{}
+		_ = list(ctx, states, client.MatchingFields{byTarget: id})
+		return append(rs, named("", balancersIn(states.Items)...)...)
 	}
 	// count has the pools with an address counted again. A second later: many that come at once are one write.
 	count := func(ctx context.Context, o client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
@@ -404,7 +407,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}), builder.WithPredicates(onlyForwarders())).
 			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request {
 				if a, ok := strings.CutPrefix(key, publicKey("")); ok {
-					return userOf(context.Background(), a)
+					return userOf(context.Background(), kindInterface, a)
 				}
 				return nil
 			})).
@@ -573,7 +576,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return nil
 			})), 4, n.reconcilePorts),
 
-		// The public addresses of single interfaces. The name of a request is the address.
+		// The public addresses of single interfaces and of load balancers. The name of a request is the address.
 		run(add("ownaddresses").
 			// Who uses it.
 			Watches(&ovnv1alpha1.IPAddress{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
@@ -599,6 +602,13 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return rs
 			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 				return !equality.Semantic.DeepEqual(e.ObjectOld.(*recordv1alpha1.InterfaceRecord).Spec.Runs, e.ObjectNew.(*recordv1alpha1.InterfaceRecord).Spec.Runs)
+			}})).
+			// Which targets a load balancer has.
+			Watches(&dataplanev1alpha1.BalancerState{}, of(func(_ context.Context, o client.Object) []reconcile.Request {
+				return named("", balancersIn([]dataplanev1alpha1.BalancerState{*o.(*dataplanev1alpha1.BalancerState)})...)
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+				return !slices.EqualFunc(e.ObjectOld.(*dataplanev1alpha1.BalancerState).Spec.Targets, e.ObjectNew.(*dataplanev1alpha1.BalancerState).Spec.Targets,
+					func(a, b dataplanev1alpha1.BalancerTarget) bool { return a.Endpoint == b.Endpoint })
 			}})).
 			// What the hosts that have it say. They give a sign of life every few seconds, and each asks only for what is not open yet.
 			Watches(&dataplanev1alpha1.HostPorts{}, of(func(_ context.Context, o client.Object) (rs []reconcile.Request) {
@@ -691,8 +701,35 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				}
 				return rs
 			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-				return !maps.Equal(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) || shown(e.ObjectOld).id != shown(e.ObjectNew).id
+				return !maps.Equal(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels()) || shown(e.ObjectOld).id != shown(e.ObjectNew).id || gone(e.ObjectOld) != gone(e.ObjectNew) ||
+					!slices.Equal(e.ObjectOld.(*ovnv1alpha1.NetworkInterface).Spec.SecurityGroups, e.ObjectNew.(*ovnv1alpha1.NetworkInterface).Spec.SecurityGroups)
 			}})).
+			// What follows is for public ones: where the addresses are from, who had them, who passes packets on, and who is let in.
+			Watches(&ovnv1alpha1.AddressPool{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.MatchingFields{byPool: o.GetName()})
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			WatchesRawSource(n.namespaces.events(func() []string { return nil }, func(name string) []reconcile.Request {
+				return list(context.Background(), &ovnv1alpha1.LoadBalancerList{}, client.InNamespace(name), client.MatchingFields{byPool: ""})
+			})).
+			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request {
+				if a, ok := strings.CutPrefix(key, publicKey("")); ok {
+					return userOf(context.Background(), kindBalancer, a)
+				}
+				return nil
+			})).
+			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, _ client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.MatchingFields{byPool: ""})
+			}), builder.WithPredicates(onlyForwarders())).
+			Watches(&ovnv1alpha1.SecurityGroup{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				l := &ovnv1alpha1.LoadBalancerList{}
+				_ = list(ctx, l, client.InNamespace(o.GetNamespace()), client.MatchingFields{byVPC: o.(*ovnv1alpha1.SecurityGroup).Spec.VPCRef.Name})
+				for _, b := range l.Items {
+					if b.Spec.PoolRef.Name != "" {
+						rs = append(rs, named(b.Namespace, b.Name)...)
+					}
+				}
+				return rs
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request { return balancersOf(ctx, o.GetName()) }),
 				builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 					return !equality.Semantic.DeepEqual(e.ObjectOld.(*dataplanev1alpha1.Endpoint).Spec.Place, e.ObjectNew.(*dataplanev1alpha1.Endpoint).Spec.Place)
@@ -717,7 +754,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 					hostSays(ctx, e.Object.(*dataplanev1alpha1.HostState).Status, dataplanev1alpha1.HostStateStatus{}, q)
 				},
 			}).
-			Watches(&dataplanev1alpha1.BalancerState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request { return balancerWith(ctx, o.GetName()) })), 4, plain(n.reconcileBalancer)),
+			Watches(&dataplanev1alpha1.BalancerState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request { return balancerWith(ctx, o.GetName()) })), 4, n.reconcileBalancer),
 
 		run(add("balancerstates").For(&dataplanev1alpha1.BalancerState{}).
 			Watches(&ovnv1alpha1.LoadBalancer{}, of(func(_ context.Context, o client.Object) []reconcile.Request { return named("", string(o.GetUID())) }), builder.WithPredicates(deletions())),
@@ -794,14 +831,14 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 	)
 }
 
-// ownOf are the public addresses that interfaces use alone.
+// ownOf are the public addresses that an interface or a load balancer has alone.
 func ownOf(ctx context.Context, c client.Reader, of ...client.ListOption) (rs []reconcile.Request) {
 	l := &ovnv1alpha1.IPAddressList{}
 	if err := c.List(ctx, l, append(of, client.UnsafeDisableDeepCopy)...); err != nil {
 		return nil
 	}
 	for i := range l.Items {
-		if a := &l.Items[i]; a.Spec.PoolRef.Name != "" && a.Status.Address != "" && a.Status.UsedBy != nil && a.Status.UsedBy.Kind == kindInterface {
+		if a := &l.Items[i]; a.Spec.PoolRef.Name != "" && a.Status.Address != "" && a.Status.UsedBy != nil && a.Status.UsedBy.Kind != kindGateway {
 			rs = append(rs, reconcile.Request{NamespacedName: client.ObjectKey{Name: a.Status.Address}})
 		}
 	}

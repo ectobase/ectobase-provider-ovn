@@ -27,7 +27,7 @@ import (
 func TestManyOwnAddresses(t *testing.T) {
 	hosts := manyHosts(t)
 	const perHost = 10
-	k := newCrowd(t, hosts)
+	k := newCrowd(t, hosts, "")
 	k.applies = true
 	ctx, ours, vms := t.Context(), k.ours, hosts*perHost
 	stop := k.leader(t)

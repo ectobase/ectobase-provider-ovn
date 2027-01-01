@@ -313,7 +313,8 @@ kubectl --context central get networkinterfaces.ovn.ectobase.dev -A -o json |
 
 ### Who had this address and port? { #who-was-it }
 
-The controller writes a line for each piece of ports that an interface gets, and one when it is closed. That is so for public addresses of a `NATGateway`, for shared NAT from a pool, and for an address that one interface has alone:
+The controller writes a line for each piece of ports that an interface gets, and one when it is closed. That is so for public addresses of a `NATGateway`, for shared NAT from a pool, and for an address that one interface or one load balancer has alone. A load balancer has
+a line for each host with a target, with `loadbalancer=shop/web` in place of `interface=`:
 
 ```text
 level=INFO msg="ports given" address=203.0.113.7 ports=1024-1087 vpc=shop/main interface=shop/web-1 host=cell-a.host-1 id=0d6c... giving=52

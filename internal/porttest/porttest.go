@@ -9,6 +9,9 @@
 // All VMs use the first port of each piece and talk to the same place. So whenever ports went to somebody else too early, the
 // answer for one VM fits a connection of the other. Of an own address (a whole piece) they all use the same port, and who has one takes also what it
 // does not know. There, only VMs of another VPC are wrong (Together): inside a VPC an address goes on without a wait.
+//
+// So it is for the addresses of load balancers: a forwarder sends a packet to the target that it was for, as long as its list has that, and else to a
+// healthy one. The host takes it only for a target that is there and in its own list, and while it has the address.
 package porttest
 
 import (
@@ -84,6 +87,54 @@ func (n *Net) Reaches(forwarder, address string) types.UID {
 	return ""
 }
 
+// Serves are the targets to which a forwarder sends new connections to a load balancer, and those of them that do not get them.
+func (n *Net) Serves(forwarder, address string) (to, lost []types.UID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, f := range n.forwarders {
+		b := f.balancer(address)
+		if f.Name != forwarder || b == nil {
+			continue
+		}
+		for _, t := range b.Targets {
+			if healthy(t, address) && f.hostOf(t) != nil {
+				if to = append(to, t.Endpoint); !n.delivers(f, address, t) {
+					lost = append(lost, t.Endpoint)
+				}
+			}
+		}
+	}
+	return to, lost
+}
+
+// Goes says whether a packet of an open connection to a target of a load balancer gets there by a forwarder.
+func (n *Net) Goes(forwarder, address string, target types.UID) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, f := range n.forwarders {
+		if b := f.balancer(address); f.Name == forwarder && b != nil {
+			for _, t := range b.Targets {
+				if t.Endpoint == target {
+					return n.delivers(f, address, t)
+				}
+			}
+		}
+	}
+	return false
+}
+
+// delivers says whether a target gets what a forwarder sends it.
+func (n *Net) delivers(f *Forwarder, address string, t dataplanev1alpha1.BalancerTarget) bool {
+	th := f.hostOf(t)
+	return th != nil && slices.ContainsFunc(n.hosts, func(h *Host) bool {
+		return !h.off && h.address == th.Spec.Address && h.number == th.Spec.Number && h.knows(f) && h.takes(address, t.Endpoint)
+	})
+}
+
+func healthy(t dataplanev1alpha1.BalancerTarget, address string) bool {
+	return !t.Leaving && slices.ContainsFunc(t.Healthy, func(c dataplanev1alpha1.Check) bool { return c.Family == dataplanev1alpha1.FamilyOf(address) })
+}
+
 // ownPort is the one that all use of an own address.
 const ownPort = 443
 
@@ -130,9 +181,20 @@ func (n *Net) Talk(now time.Time) {
 	defer n.mu.Unlock()
 	for _, h := range n.hosts {
 		for _, x := range h.held {
+			vms := []types.UID{x.Endpoint}
+			if x.Balancer != "" {
+				vms = nil
+				for vm := range h.here {
+					if h.takes(x.Address, vm) {
+						vms = append(vms, vm)
+					}
+				}
+			}
 			for _, f := range n.forwarders {
 				if h.knows(f) && f.lets(h, x.Address, port(x)) {
-					n.flows[flow{x.Address, port(x), x.Endpoint}] = now
+					for _, vm := range vms {
+						n.flows[flow{x.Address, port(x), vm}] = now
+					}
 				}
 			}
 		}
@@ -151,6 +213,15 @@ func (n *Net) Talk(now time.Time) {
 func (n *Net) answer(f *Forwarder, to flow) {
 	address, number, ok := f.finds(to.address, to.port)
 	if !ok {
+		if b := f.balancer(to.address); b != nil && to.port == ownPort {
+			i := slices.IndexFunc(b.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return t.Endpoint == to.vm })
+			if i < 0 {
+				i = slices.IndexFunc(b.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return healthy(t, to.address) })
+			}
+			if i >= 0 && n.delivers(f, to.address, b.Targets[i]) {
+				n.check(f, to, b.Targets[i].Endpoint, b.Targets[i].Host)
+			}
+		}
 		return
 	}
 	for _, h := range n.hosts {
@@ -158,16 +229,22 @@ func (n *Net) answer(f *Forwarder, to flow) {
 			continue
 		}
 		x, known := h.conn(to.address, to.port)
-		vm := x.Endpoint
-		switch {
-		case !known:
+		if !known {
 			n.unknown++
-		case vm != to.vm && (to.port != ownPort || n.vpc[vm] == "" || n.vpc[vm] != n.vpc[to.vm]):
-			what := fmt.Sprintf("forwarder %s sent what is for %s at %s port %d to %s on %s", f.Name, to.vm, to.address, to.port, vm, h.Name)
-			if !n.told[what] {
-				n.told[what], n.wrong = true, append(n.wrong, what)
-			}
+			continue
 		}
+		n.check(f, to, x.Endpoint, h.Name)
+	}
+}
+
+// check notes a packet that reached a VM that it was not for.
+func (n *Net) check(f *Forwarder, to flow, vm types.UID, host string) {
+	if vm == to.vm || to.port == ownPort && n.vpc[vm] != "" && n.vpc[vm] == n.vpc[to.vm] {
+		return
+	}
+	what := fmt.Sprintf("forwarder %s sent what is for %s at %s port %d to %s on %s", f.Name, to.vm, to.address, to.port, vm, host)
+	if !n.told[what] {
+		n.told[what], n.wrong = true, append(n.wrong, what)
 	}
 }
 
@@ -202,7 +279,9 @@ type Host struct {
 	ran    bool
 	held   map[string]dataplanev1alpha1.HostPiece
 	closed []dataplanev1alpha1.ClosedPiece
-	known  map[string]int32 // the forwarders by tunnel address, and the numbers of their ports
+	known  map[string]int32                                  // the forwarders by tunnel address, and the numbers of their ports
+	lists  map[types.UID]dataplanev1alpha1.BalancerStateSpec // the public load balancers, by name
+	here   map[types.UID]bool                                // the VMs that are on the network here
 	hungry map[types.UID]bool
 	idle   map[types.UID]bool
 	empty  map[types.UID]bool
@@ -237,6 +316,24 @@ func (h *Host) Has(number int32, known map[string]int32, pieces []dataplanev1alp
 	for _, x := range pieces {
 		h.held[key(x)] = x
 	}
+}
+
+// Balances is for a host like that of Has: the load balancers that it knows, and the VMs that are on the network there.
+func (h *Host) Balances(lists map[types.UID]dataplanev1alpha1.BalancerStateSpec, here map[types.UID]bool) {
+	h.n.mu.Lock()
+	defer h.n.mu.Unlock()
+	h.lists, h.here = lists, here
+}
+
+// takes says whether the host has the address for a load balancer with this target, and the target is there.
+func (h *Host) takes(address string, target types.UID) bool {
+	for _, x := range h.held {
+		if b, known := h.lists[x.Balancer]; x.Address == address && known && h.here[target] &&
+			slices.ContainsFunc(b.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return t.Endpoint == target }) {
+			return true
+		}
+	}
+	return false
 }
 
 // On is that machine again.
@@ -304,7 +401,7 @@ func (h *Host) Keeps(vm types.UID) (end func(t testing.TB)) {
 
 func (h *Host) conn(address string, port int32) (dataplanev1alpha1.HostPiece, bool) {
 	for _, x := range h.held {
-		if x.Address == address && x.First <= port && port < x.First+x.Ports {
+		if x.Balancer == "" && x.Address == address && x.First <= port && port < x.First+x.Ports {
 			return x, true
 		}
 	}
@@ -327,7 +424,12 @@ func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]boo
 	if err := c.List(ctx, all); err != nil {
 		return 0, err
 	}
+	lists, err := balancers(ctx, c)
+	if err != nil {
+		return 0, err
+	}
 	h.n.mu.Lock()
+	h.lists, h.here = lists, here
 	h.apply(s, all.Items, here)
 	was := s.Status.DeepCopy()
 	s.Status = dataplanev1alpha1.HostPortsStatus{Needs: h.needs(), Closed: slices.Clone(h.closed)}
@@ -336,6 +438,16 @@ func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]boo
 		return s.Generation, nil
 	}
 	return s.Generation, client.IgnoreNotFound(c.Status().Update(ctx, s))
+}
+
+// balancers are the public ones.
+func balancers(ctx context.Context, c client.Client) (map[types.UID]dataplanev1alpha1.BalancerStateSpec, error) {
+	l, all := &dataplanev1alpha1.BalancerStateList{}, map[types.UID]dataplanev1alpha1.BalancerStateSpec{}
+	err := c.List(ctx, l, client.MatchingFields{"spec.public": "true"})
+	for _, b := range l.Items {
+		all[types.UID(b.Name)] = b.Spec
+	}
+	return all, err
 }
 
 func (h *Host) apply(s *dataplanev1alpha1.HostPorts, all []dataplanev1alpha1.TunnelHost, here map[types.UID]bool) {
@@ -365,11 +477,12 @@ func (h *Host) apply(s *dataplanev1alpha1.HostPorts, all []dataplanev1alpha1.Tun
 		h.ran = true
 	}
 	first := map[string]bool{}
+	runs := func(x dataplanev1alpha1.HostPiece) bool { return x.Balancer != "" || here[x.Endpoint] }
 	for _, k := range slices.Sorted(maps.Keys(h.held)) {
 		x := h.held[k]
 		w, there := want[k]
 		family := fmt.Sprint(x.Endpoint, is4(x.Address))
-		if there && w.State != dataplanev1alpha1.PieceClosing && here[x.Endpoint] && (!h.idle[x.Endpoint] || !first[family]) &&
+		if there && w.State != dataplanev1alpha1.PieceClosing && runs(x) && (!h.idle[x.Endpoint] || !first[family]) &&
 			(!h.empty[x.Endpoint] || w.State != dataplanev1alpha1.PieceResting || w.Ports == dataplane.AllPorts) {
 			h.held[k], first[family] = w, true
 			continue
@@ -386,7 +499,7 @@ func (h *Host) apply(s *dataplanev1alpha1.HostPorts, all []dataplanev1alpha1.Tun
 		switch {
 		case x.State == dataplanev1alpha1.PieceClosing:
 			h.closed = append(h.closed, is(x))
-		case x.State == dataplanev1alpha1.PieceOpen && !s.Spec.Restored && here[x.Endpoint]:
+		case x.State == dataplanev1alpha1.PieceOpen && !s.Spec.Restored && runs(x):
 			h.held[k] = x
 		}
 	}
@@ -418,6 +531,7 @@ type Forwarder struct {
 	life    string
 	hosts   []dataplanev1alpha1.TunnelHost
 	ports   map[string]*dataplanev1alpha1.HostPorts
+	lists   map[types.UID]dataplanev1alpha1.BalancerStateSpec
 }
 
 // Forwarder is a new one at a tunnel address. It has no table yet.
@@ -435,7 +549,7 @@ func (f *Forwarder) Step(ctx context.Context, c client.Client) error {
 	err := c.Get(ctx, client.ObjectKey{Name: f.Name}, own)
 	if apierrors.IsNotFound(err) {
 		f.n.mu.Lock()
-		f.stopped, f.hosts, f.ports = true, nil, nil
+		f.stopped, f.hosts, f.ports, f.lists = true, nil, nil, nil
 		f.n.mu.Unlock()
 		return nil
 	}
@@ -452,7 +566,12 @@ func (f *Forwarder) Step(ctx context.Context, c client.Client) error {
 	if err := c.List(ctx, ports); err != nil {
 		return err
 	}
+	lists, err := balancers(ctx, c)
+	if err != nil {
+		return err
+	}
 	f.n.mu.Lock()
+	f.lists = lists
 	f.stopped, f.life, f.hosts, f.ports, f.number = false, h.Spec.ID, hosts.Items, map[string]*dataplanev1alpha1.HostPorts{}, 0
 	for i := range ports.Items {
 		f.ports[ports.Items[i].Name] = &ports.Items[i]
@@ -494,7 +613,30 @@ func (f *Forwarder) lets(h *Host, address string, port int32) bool {
 	return false
 }
 
-// finds is where it sends what comes from outside. A whole address is at the host where it is open, and of several at that with the highest giving.
+// balancer is the one with an address, unless an interface has that alone.
+func (f *Forwarder) balancer(address string) *dataplanev1alpha1.BalancerStateSpec {
+	if _, _, ok := f.finds(address, ownPort); ok {
+		return nil
+	}
+	for _, b := range f.lists {
+		if slices.Contains(b.Addresses, address) {
+			return &b
+		}
+	}
+	return nil
+}
+
+// hostOf is that of a target, if nobody drops it.
+func (f *Forwarder) hostOf(t dataplanev1alpha1.BalancerTarget) *dataplanev1alpha1.TunnelHost {
+	for i := range f.hosts {
+		if th := &f.hosts[i]; t.Host != "" && th.Name == t.Host && len(th.Spec.DroppedFor) == 0 && th.Spec.Number != 0 {
+			return th
+		}
+	}
+	return nil
+}
+
+// finds is where it sends what comes from outside, but for a load balancer. A whole address is at the host where it is open, and of several at that with the highest giving.
 func (f *Forwarder) finds(address string, port int32) (to string, number int32, ok bool) {
 	last := int64(-1)
 	for _, th := range f.hosts {
@@ -503,7 +645,7 @@ func (f *Forwarder) finds(address string, port int32) (to string, number int32, 
 		}
 		for _, x := range f.ports[th.Name].Spec.Pieces {
 			whole := x.Ports == dataplane.AllPorts
-			if x.Address == address && x.First <= port && port < x.First+x.Ports && x.Giving > last && (!whole || x.State == dataplanev1alpha1.PieceOpen) {
+			if x.Balancer == "" && x.Address == address && x.First <= port && port < x.First+x.Ports && x.Giving > last && (!whole || x.State == dataplanev1alpha1.PieceOpen) {
 				to, number, ok, last = th.Spec.Address, th.Spec.Number, true, x.Giving
 			}
 		}

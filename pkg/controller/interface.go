@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -215,7 +216,7 @@ func (n *network) interfaceOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 			return err
 		}
 	}
-	addresses, err := n.addressesOf(ctx, interfaceAt(i), s)
+	addresses, err := n.addressesOf(ctx, interfaceAt(i), sets.KeySet(ranges(s)))
 	if err != nil {
 		return err
 	}
@@ -239,11 +240,11 @@ func (n *network) interfaceOf(ctx context.Context, i *ovnv1alpha1.NetworkInterfa
 	return nil
 }
 
-// addressee is who gets addresses of a Subnet: a NetworkInterface or a LoadBalancer.
+// addressee is who gets addresses of a Subnet: a NetworkInterface or a LoadBalancer. Or it is a LoadBalancer that gets those of an AddressPool.
 type addressee struct {
 	client.Object
-	kind   string
-	subnet string
+	kind         string
+	subnet, pool string // one of the two
 	// names are the IPAddresses that it names. onlyNamed: it has no others.
 	names     []string
 	onlyNamed bool
@@ -255,9 +256,9 @@ func interfaceAt(i *ovnv1alpha1.NetworkInterface) addressee {
 	return addressee{Object: i, kind: kindInterface, subnet: i.Spec.SubnetRef.Name, names: i.Spec.Addresses, prefix: i.Name}
 }
 
-// addressesOf are the IPAddresses of an addressee, one of each family of its Subnet: those that it
+// addressesOf are the IPAddresses of an addressee, one of each of these families: those that it
 // names, and for the rest those that are made for it. They are its own once they are returned.
-func (n *network) addressesOf(ctx context.Context, i addressee, s *ovnv1alpha1.Subnet) ([]*ovnv1alpha1.IPAddress, error) {
+func (n *network) addressesOf(ctx context.Context, i addressee, has sets.Set[ovnv1alpha1.IPFamily]) ([]*ovnv1alpha1.IPAddress, error) {
 	of := map[ovnv1alpha1.IPFamily]*ovnv1alpha1.IPAddress{}
 	for _, name := range i.names {
 		a, there, err := get(ctx, n.c, i.GetNamespace(), name, &ovnv1alpha1.IPAddress{})
@@ -266,19 +267,20 @@ func (n *network) addressesOf(ctx context.Context, i addressee, s *ovnv1alpha1.S
 			return nil, err
 		case !there:
 			return nil, because(reasonMissing, "there is no IPAddress %s", name)
-		case a.Spec.PoolRef.Name != "":
-			return nil, because(reasonWrong, "the IPAddress %s is of an AddressPool, and only addresses of the Subnet %s can be here", name, s.Name)
-		case a.Spec.SubnetRef.Name != s.Name:
+		case i.pool != "" && a.Spec.PoolRef.Name != i.pool:
+			return nil, because(reasonWrong, "the IPAddress %s is not of the AddressPool %s", name, i.pool)
+		case i.pool == "" && a.Spec.PoolRef.Name != "":
+			return nil, because(reasonWrong, "the IPAddress %s is of an AddressPool, and only addresses of the Subnet %s can be here", name, i.subnet)
+		case a.Spec.SubnetRef.Name != i.subnet:
 			return nil, because(reasonWrong, "the IPAddress %s is of the Subnet %s", name, a.Spec.SubnetRef.Name)
 		case of[a.Spec.Family] != nil:
 			return nil, because(reasonWrong, "the IPAddresses %s and %s are both %s", of[a.Spec.Family].Name, name, a.Spec.Family)
 		}
 		of[a.Spec.Family] = a
 	}
-	has := ranges(s)
 	var all []*ovnv1alpha1.IPAddress
 	for _, f := range []ovnv1alpha1.IPFamily{ovnv1alpha1.IPv4, ovnv1alpha1.IPv6} {
-		if _, ok := has[f]; !ok {
+		if !has.Has(f) {
 			continue // an address of a family that the Subnet has not is not ready, and is found below
 		}
 		if of[f] == nil && !i.onlyNamed {
@@ -325,12 +327,12 @@ func (n *network) made(ctx context.Context, i addressee, f ovnv1alpha1.IPFamily)
 			return nil, because(reasonDeleting, "it is being deleted")
 		}
 		a = &ovnv1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: i.GetNamespace(), Name: i.prefix + suffix(f)},
-			Spec: ovnv1alpha1.IPAddressSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: i.subnet}, Family: f, Ephemeral: true}}
+			Spec: ovnv1alpha1.IPAddressSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: i.subnet}, PoolRef: ovnv1alpha1.LocalReference{Name: i.pool}, Family: f, Ephemeral: true}}
 		if err := n.c.Create(ctx, a); err != nil && !apierrors.IsAlreadyExists(err) {
 			return nil, err
 		}
 	}
-	if a.Spec.SubnetRef.Name != i.subnet || a.Spec.Family != f || a.Status.UsedBy == nil && !a.Spec.Ephemeral {
+	if a.Spec.SubnetRef.Name != i.subnet || a.Spec.PoolRef.Name != i.pool || a.Spec.Family != f || a.Status.UsedBy == nil && !a.Spec.Ephemeral {
 		return nil, because(reasonTaken, "the IPAddress %s is somebody else's: delete it, or name the one that you want in spec.addresses", a.Name)
 	}
 	return a, nil

@@ -6,7 +6,9 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
+	"strconv"
 
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/fields"
@@ -233,15 +235,19 @@ func (o *GroupState) ValidateUpdate(ctx context.Context, old runtime.Object) fie
 	return append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec.VPC, old.(*GroupState).Spec.VPC, specPath.Child("vpc"))...)
 }
 
-// SelectableFields lets a host follow the BalancerStates of a VPC.
+// SelectableFields lets a host follow the BalancerStates of a VPC, and a forwarder the public ones.
 func (o *BalancerState) SelectableFields() fields.Set {
-	return fields.Set{"spec.vpc": string(o.Spec.VPC)}
+	return fields.Set{"spec.vpc": string(o.Spec.VPC), "spec.public": strconv.FormatBool(o.Spec.Public)}
 }
 
 // Validate checks a BalancerState.
 func (o *BalancerState) Validate(context.Context) field.ErrorList {
 	errs := required(o.Spec.VPC, specPath.Child("vpc"))
-	errs = append(errs, required(o.Spec.Subnet, specPath.Child("subnet"))...)
+	if !o.Spec.Public {
+		errs = append(errs, required(o.Spec.Subnet, specPath.Child("subnet"))...)
+	} else if o.Spec.Subnet != "" {
+		errs = append(errs, field.Forbidden(specPath.Child("subnet"), "public addresses are of no Subnet"))
+	}
 	errs = append(errs, ValidateAddresses(o.Spec.Addresses, specPath.Child("addresses"))...)
 	ports := make([]ovn.LoadBalancerPort, 0, len(o.Spec.Ports))
 	for _, p := range o.Spec.Ports {
@@ -267,6 +273,32 @@ func (o *BalancerState) Validate(context.Context) field.ErrorList {
 		}
 		seen[t.Endpoint] = true
 		errs = append(errs, validateSet(t.Healthy, targets.Index(i).Child("healthy"))...)
+		errs = append(errs, t.validatePublic(o.Spec.Public, targets.Index(i))...)
+	}
+	return errs
+}
+
+// validatePublic checks what a target has only in a public load balancer.
+func (t *BalancerTarget) validatePublic(public bool, p *field.Path) field.ErrorList {
+	if !public {
+		if t.Host != "" || t.MAC != "" || t.Leaving {
+			return field.ErrorList{field.Forbidden(p, "only a target of a public one has host, mac and leaving")}
+		}
+		return nil
+	}
+	errs := required(t.Endpoint, p.Child("endpoint"))
+	switch mac, err := net.ParseMAC(t.MAC); {
+	case t.Host == "" && t.MAC == "":
+	case t.Host == "" || t.MAC == "":
+		errs = append(errs, field.Invalid(p, t.MAC, "host and mac, or none of them"))
+	default:
+		errs = append(errs, ValidateHostName(t.Host, p.Child("host"))...)
+		if err != nil || mac.String() != t.MAC {
+			errs = append(errs, field.Invalid(p.Child("mac"), t.MAC, "not a MAC"))
+		}
+	}
+	if len(t.Healthy) > 0 && (t.Leaving || t.Host == "") {
+		errs = append(errs, field.Forbidden(p.Child("healthy"), "one that is leaving, or on no host, gets no new connection"))
 	}
 	return errs
 }
@@ -276,6 +308,7 @@ func (o *BalancerState) ValidateUpdate(ctx context.Context, old runtime.Object) 
 	errs, was := o.Validate(ctx), old.(*BalancerState).Spec
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPC, was.VPC, specPath.Child("vpc"))...)
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Subnet, was.Subnet, specPath.Child("subnet"))...)
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Public, was.Public, specPath.Child("public"))...)
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Addresses, was.Addresses, specPath.Child("addresses"))...)
 }
 
@@ -477,7 +510,14 @@ func (o *HostPorts) Validate(context.Context) field.ErrorList {
 		p := specPath.Child("pieces").Index(i)
 		errs = append(errs, validateAddress(x.Address, p.Child("address"))...)
 		errs = append(errs, validateGiving(x.Giving, p.Child("giving"))...)
-		errs = append(errs, required(x.Endpoint, p.Child("endpoint"))...)
+		switch {
+		case x.Balancer == "":
+			errs = append(errs, required(x.Endpoint, p.Child("endpoint"))...)
+		case x.Endpoint != "":
+			errs = append(errs, field.Forbidden(p.Child("balancer"), "endpoint or balancer, and not both"))
+		case x.Ports != AllPorts:
+			errs = append(errs, field.Invalid(p.Child("ports"), x.Ports, fmt.Sprintf("a load balancer has all of them, %d", AllPorts)))
+		}
 		if !slices.Contains(states, x.State) {
 			errs = append(errs, field.NotSupported(p.Child("state"), x.State, states))
 		}

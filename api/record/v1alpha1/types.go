@@ -157,7 +157,7 @@ type AddressPiece struct {
 	Giving int64 `json:"giving"`
 	// Host is the name of the TunnelHost that has it, or had it last.
 	Host string `json:"host"`
-	// Endpoint is the UID of the NetworkInterface that has it, or had it last.
+	// Endpoint is the UID of the NetworkInterface that has it, or had it last. If the address is of a LoadBalancer, it is the UID of that.
 	Endpoint types.UID `json:"endpoint"`
 	// Waits: the host said that it is closed, or was deleted. Outside, somebody may still answer to it, so it goes only some time
 	// later. There is no time here, as clocks need not agree: a controller that starts anew waits the whole time again.
@@ -171,7 +171,7 @@ type AddressPortsSpec struct {
 	// Address is the public address.
 	Address string `json:"address"`
 	// Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a
-	// NATGateway, or of the VPC (status.id) if it is an own address of VMs. They cannot be changed: for somebody else the last piece
+	// NATGateway or a LoadBalancer, or of the VPC (status.id) if it is an own address of VMs. They cannot be changed: for somebody else the last piece
 	// has to be gone, and this object with it. So as long as an own address waits, this says which VPC had it last.
 	Owner  string `json:"owner"`
 	Object string `json:"object"`
@@ -183,6 +183,7 @@ type AddressPortsSpec struct {
 	// whole, and of several that do not wait, each is on another host. The one with the highest giving is of the VM that has the address now.
 	// A live move needs two for the same interface. For another interface of the VPC there is a new one once each host of the
 	// others closed it, is deleted or is cut off. The controller sees to that: this record does not say who is cut off.
+	// Those of a LoadBalancer are whole too, one for each host with a target.
 	// +optional
 	// +listType=atomic
 	Pieces []AddressPiece `json:"pieces,omitempty"`

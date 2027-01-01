@@ -49,6 +49,9 @@ func TestHostPorts(t *testing.T) {
 		"the ports of the system":    {with(func(p *HostPiece) { p.First = 960 }), "spec.pieces[0].first"},
 		"behind the last port":       {with(func(p *HostPiece) { p.First = 65536 }), "spec.pieces[0].first"},
 		"without a number":           {with(func(p *HostPiece) { p.Giving = 0 }), "spec.pieces[0].giving"},
+		"of a load balancer":         {with(func(p *HostPiece) { p.First, p.Ports, p.Endpoint, p.Balancer = 0, AllPorts, "", "b" }), ""},
+		"ports of a load balancer":   {with(func(p *HostPiece) { p.Endpoint, p.Balancer = "", "b" }), "spec.pieces[0].ports"},
+		"of it and of an interface":  {with(func(p *HostPiece) { p.First, p.Ports, p.Balancer = 0, AllPorts, "b" }), "spec.pieces[0].balancer: Forbidden"},
 		"nobody's":                   {with(func(p *HostPiece) { p.Endpoint = "" }), "spec.pieces[0].endpoint: Required"},
 		"without a state":            {with(func(p *HostPiece) { p.State = "" }), "spec.pieces[0].state"},
 		"of a forwarder": {func() *HostPorts {
@@ -71,13 +74,15 @@ func TestHostPortsUpdate(t *testing.T) {
 		was, is []HostPiece
 		want    string
 	}{
-		"one more":                         {[]HostPiece{state(PieceOpen)}, []HostPiece{state(PieceOpen), piece(1088, 64, 8)}, ""},
-		"it rests":                         {[]HostPiece{state(PieceOpen)}, []HostPiece{state(PieceResting)}, ""},
-		"its address is back":              {[]HostPiece{state(PieceResting)}, []HostPiece{state(PieceOpen)}, ""},
-		"it has to close":                  {[]HostPiece{state(PieceResting)}, []HostPiece{state(PieceClosing)}, ""},
-		"it is closed":                     {[]HostPiece{state(PieceClosing)}, nil, ""},
-		"and not any more":                 {[]HostPiece{state(PieceClosing)}, []HostPiece{state(PieceOpen)}, "spec.pieces[0].state"},
-		"the same giving, another one's":   {[]HostPiece{state(PieceOpen)}, []HostPiece{other}, "spec.pieces[0]: Invalid"},
+		"one more":                       {[]HostPiece{state(PieceOpen)}, []HostPiece{state(PieceOpen), piece(1088, 64, 8)}, ""},
+		"it rests":                       {[]HostPiece{state(PieceOpen)}, []HostPiece{state(PieceResting)}, ""},
+		"its address is back":            {[]HostPiece{state(PieceResting)}, []HostPiece{state(PieceOpen)}, ""},
+		"it has to close":                {[]HostPiece{state(PieceResting)}, []HostPiece{state(PieceClosing)}, ""},
+		"it is closed":                   {[]HostPiece{state(PieceClosing)}, nil, ""},
+		"and not any more":               {[]HostPiece{state(PieceClosing)}, []HostPiece{state(PieceOpen)}, "spec.pieces[0].state"},
+		"the same giving, another one's": {[]HostPiece{state(PieceOpen)}, []HostPiece{other}, "spec.pieces[0]: Invalid"},
+		"the same giving, of a balancer": {[]HostPiece{{Address: "198.51.100.7", Ports: AllPorts, Giving: 7, Endpoint: "b", State: PieceOpen}},
+			[]HostPiece{{Address: "198.51.100.7", Ports: AllPorts, Giving: 7, Balancer: "b", State: PieceOpen}}, "spec.pieces[0]: Invalid"},
 		"the same ports, another giving":   {[]HostPiece{state(PieceClosing)}, []HostPiece{piece(1024, 64, 9)}, ""},
 		"the same giving, another address": {[]HostPiece{{Address: "198.51.100.8", First: 1024, Ports: 64, Giving: 7, Endpoint: "f", State: PieceClosing}}, []HostPiece{state(PieceOpen)}, ""},
 	} {

@@ -44,6 +44,17 @@ func TestForwarderGetsIn(t *testing.T) {
 		return env.http(t, &p)
 	}
 	edge := as(env.edge, "forwarder:edge-1")
+	balancer := func(name string, change func(*dataplanev1alpha1.BalancerStateSpec)) {
+		b := &dataplanev1alpha1.BalancerState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: dataplanev1alpha1.BalancerStateSpec{VPC: "v", Addresses: []string{"198.51.100.9"},
+			Ports: []dataplanev1alpha1.BalancerPort{{Protocol: "TCP", Port: 443, TargetPort: 8443}}}}
+		change(&b.Spec)
+		create(t, b)
+	}
+	balancer("public-web", func(s *dataplanev1alpha1.BalancerStateSpec) { s.Public = true })
+	balancer("inside-web", func(s *dataplanev1alpha1.BalancerStateSpec) { s.Subnet = "s" })
+	if _, body := edge.do("GET", env.server.url+plane+"/balancerstates?fieldSelector=spec.public%3Dtrue", "", nil); !strings.Contains(string(body), `"public-web"`) || strings.Contains(string(body), `"inside-web"`) {
+		t.Errorf("the public ones: %s", body)
+	}
 	const status = `{"apiVersion":"ovn.ectobase.dev/v1alpha1","kind":"Forwarder","spec":{"address":"192.0.2.9"},"status":{"applied":{"history":"life","resourceVersion":"7"},"conditions":[{"type":"Ready","status":"True","reason":"Ready","message":"","lastTransitionTime":"2026-12-31T12:00:00Z"}]}}`
 	merge := map[string]string{"Content-Type": "application/merge-patch+json"}
 	u := env.server.url
@@ -67,6 +78,9 @@ func TestForwarderGetsIn(t *testing.T) {
 		"from a cache":                          {edge, "GET", plane + "/hostports?resourceVersion=0", nil, "", 400},
 		"watched from anywhere":                 {edge, "GET", plane + "/hostports?watch=1", nil, "", 400},
 		"what a host closed":                    {edge, "PATCH", plane + "/hostports/a.edge/status", merge, `{"status":{"closed":[{"address":"198.51.100.7","first":1024,"giving":1}]}}`, 403},
+		"the public balancers":                  {edge, "GET", plane + "/balancerstates?fieldSelector=spec.public%3Dtrue", nil, "", 200},
+		"all balancers":                         {edge, "GET", plane + "/balancerstates", nil, "", 403},
+		"a public balancer, by its name":        {edge, "GET", plane + "/balancerstates/public-web", nil, "", 403},
 		"the VMs":                               {edge, "GET", plane + "/endpoints", nil, "", 403},
 		"the record":                            {edge, "GET", record + "/addressports", nil, "", 403},
 		"a cell's CA":                           {as(env.a, "forwarder:edge-1"), "GET", plane + "/hostports", nil, "", 401},

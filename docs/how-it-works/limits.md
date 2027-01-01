@@ -131,6 +131,26 @@ Which connections end:
 | the host of a target is lost | hang. New ones get to the others once the host is recorded as dropped, and about a second later. Until then those hang too that would get to its targets. A client that tries again gets through then |
 | the load balancer goes | end |
 
+### For the outside { #public-balancers }
+
+The API server does not offer these yet. The controller has them, and with it these limits:
+
+- **A target that leaves keeps its open connections for `drainSeconds`**, 300 by default, but at most 250 that are leaving are kept. If more leave within that time, such as when a large group is replaced twice, those that
+  left first are dropped first, and their connections end. A new target never waits for that.
+- **The address of a load balancer that is deleted is free ten minutes after the last host closed it**, also for another load balancer of the same VPC. Until a lost host is back or you [remove it](../operate.md#remove-host), that is not so.
+  A new one with the same name gets another address at once, unless it names the `IPAddress`.
+- **If all forwarders restart one after the other**, they have forgotten which connection is at which target. Of those that are older than the last change of the targets, about one of n ends, with n targets. So change no targets while you update them.
+- **After a restore** nothing gets to the targets until the forwarders have read the new numbers of the hosts. In tests without packets that was 50 ms.
+
+How fast the controller is was measured with the programs on one machine, 50 hosts that are not real, and 1,000 load balancers with two targets each, the slower of two runs:
+
+| What happens | Until the hosts and forwarders are told |
+|---|---|
+| all 1,000 are made at once | 4.8 s for the last one |
+| one target leaves, or comes back | 11 ms at most, of 50 each |
+| a host with 50 targets is recorded as lost | 88 ms for the last one |
+| another controller leads | 0.6 s |
+
 ## How many connections a VM may have { #connections }
 
 The kernel remembers each open connection of a VM, TCP, UDP and others, in one table for all VMs of a host.

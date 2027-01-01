@@ -39,7 +39,7 @@ type book struct {
 	log   *slog.Logger
 	whose func(context.Context, types.UID) whose
 	// news are the keys of what changed: hostKey for the pieces of a host, objectKey for the numbers of a NATGateway or a pool, that after lookAt if
-	// somebody has to look at its addresses again, addressKey, or everything. For an own address of an interface it is publicKey, and that after
+	// somebody has to look at its addresses again, addressKey, or everything. For an address of an interface or a load balancer it is publicKey, and that after
 	// lookAt if somebody has to look at it again.
 	news topic
 
@@ -82,16 +82,20 @@ type page struct {
 	who map[int64]whose
 }
 
-// whose is an interface and its VPC, each as <namespace>/<name>. They are empty if that is not known.
-type whose struct{ vpc, iface string }
+// whose is an interface and its VPC, or a load balancer, each as <namespace>/<name>. They are empty if that is not known.
+type whose struct{ vpc, iface, balancer string }
 
-// isOwn says whether an address is that of an interface alone.
-func isOwn(o *recordv1alpha1.AddressPorts) bool { return strings.HasPrefix(o.Spec.Object, kindVPC+"/") }
+// isOwn says whether an address is that of an interface alone, and isWhole whether it is that or one of a load balancer.
+func isOwn(o *recordv1alpha1.AddressPorts) bool   { return strings.HasPrefix(o.Spec.Object, kindVPC+"/") }
+func isWhole(o *recordv1alpha1.AddressPorts) bool { return isOwn(o) || isBalancers(o) }
 
 // topics are the keys for what is said of an address, and of whom it serves.
 func topics(o *recordv1alpha1.AddressPorts) []string {
 	if isOwn(o) { // and a VM that has one needs no ports of a NATGateway
 		return []string{publicKey(o.Spec.Address), lookAt + o.Spec.Object}
+	}
+	if isBalancers(o) {
+		return []string{publicKey(o.Spec.Address)}
 	}
 	return []string{o.Spec.Object}
 }
@@ -245,8 +249,12 @@ func (b *book) note(o *recordv1alpha1.AddressPorts, was []recordv1alpha1.Address
 		default:
 			continue
 		}
-		b.log.Info(did, "address", o.Spec.Address, "ports", fmt.Sprintf("%d-%d", x.First, x.First+x.Ports-1), "vpc", who[x.Giving].vpc, "interface", who[x.Giving].iface,
-			"host", x.Host, "id", x.Endpoint, "giving", x.Giving)
+		w := []any{"vpc", who[x.Giving].vpc, "interface", who[x.Giving].iface}
+		if isBalancers(o) {
+			w = []any{"vpc", who[x.Giving].vpc, "loadbalancer", who[x.Giving].balancer}
+		}
+		b.log.With("address", o.Spec.Address, "ports", fmt.Sprintf("%d-%d", x.First, x.First+x.Ports-1)).With(w...).
+			Info(did, "host", x.Host, "id", x.Endpoint, "giving", x.Giving)
 	}
 }
 
@@ -462,7 +470,7 @@ func (b *book) place(address string, o *own, open ...int64) {
 	b.news.tell(changed)
 }
 
-// own are all own addresses on record, and ownAt those that a host has or had.
+// own are all addresses of interfaces and load balancers on record, and ownAt those that a host has or had.
 func (b *book) own() []string { return b.owned(func() map[string]*page { return b.of }) }
 func (b *book) ownAt(host string) []string {
 	return b.owned(func() map[string]*page { return b.with[hostKey(host)] })
@@ -472,14 +480,14 @@ func (b *book) owned(of func() map[string]*page) (all []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for a, p := range of() {
-		if isOwn(p.stored) {
+		if isWhole(p.stored) {
 			all = append(all, a)
 		}
 	}
 	return all
 }
 
-// unopened are the own addresses that a host did not open yet, as far as this leader knows.
+// unopened are those that a host did not open yet, as far as this leader knows.
 func (b *book) unopened(host string) (all []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -527,6 +535,10 @@ func (b *book) at(host string, has []dataplanev1alpha1.HostPiece) (all []datapla
 			if x.Waits || x.Host != host {
 				continue
 			}
+			piece := dataplanev1alpha1.HostPiece{Address: a, First: x.First, Ports: x.Ports, Giving: x.Giving, Endpoint: x.Endpoint}
+			if isBalancers(p.stored) {
+				piece.Endpoint, piece.Balancer = "", x.Endpoint // its BalancerState has that name
+			}
 			state := dataplanev1alpha1.PieceOpen
 			switch {
 			case p.closing.Has(x.Giving):
@@ -548,7 +560,8 @@ func (b *book) at(host string, has []dataplanev1alpha1.HostPiece) (all []datapla
 					own.Insert(outlet{spot{x.Endpoint, host}, is4(a)})
 				}
 			}
-			all = append(all, dataplanev1alpha1.HostPiece{Address: a, First: x.First, Ports: x.Ports, Giving: x.Giving, Endpoint: x.Endpoint, State: state})
+			piece.State = state
+			all = append(all, piece)
 		}
 	}
 	for i, x := range all { // who has an own address uses no ports of a NATGateway for what is new

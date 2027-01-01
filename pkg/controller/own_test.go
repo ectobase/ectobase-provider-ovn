@@ -381,7 +381,7 @@ func TestWhoGetsAnOwnAddress(t *testing.T) {
 		return n.holders(a)
 	}
 	user := func(endpoint, vpc types.UID, host string) *own {
-		return &own{endpoint: endpoint, vpc: vpc, object: "VPC/tenant/main", place: host, hosts: sets.New(host)}
+		return &own{endpoint: endpoint, owner: vpc, object: "VPC/tenant/main", place: host, hosts: sets.New(host)}
 	}
 	had := h1.name + "/" + string(id)
 	if all := gives(user("next", vpcOf, h2.name)); !slices.Equal(all, []string{had}) {

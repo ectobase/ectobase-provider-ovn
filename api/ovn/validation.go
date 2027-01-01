@@ -246,7 +246,7 @@ func (o *IPAddress) Validate(context.Context) field.ErrorList {
 		errs = append(errs, field.Forbidden(pool, "a subnetRef or a poolRef, and not both"))
 	default:
 		errs = append(errs, validateRef(o.Spec.PoolRef, pool)...)
-		if o.Spec.Ephemeral {
+		if o.Spec.Ephemeral && !OffersPublicBalancers { // nothing else makes one
 			errs = append(errs, field.Forbidden(specPath.Child("ephemeral"), "an address of a pool goes only when you delete it"))
 		}
 	}
@@ -511,11 +511,29 @@ func (o *LoadBalancer) SelectableFields() fields.Set {
 	return fields.Set{"spec.vpcRef.name": o.Spec.VPCRef.Name}
 }
 
-// Validate checks a LoadBalancer alone, and not whether its Subnet and its addresses are there and of its
-// VPC.
+// OffersPublicBalancers says whether a LoadBalancer may have a poolRef. Nothing passes packets on for it yet. Tests of what is there set it.
+var OffersPublicBalancers = false
+
+// Validate checks a LoadBalancer alone, and not whether its Subnet or its AddressPool and its addresses are there, and
+// those of its VPC.
 func (o *LoadBalancer) Validate(context.Context) field.ErrorList {
 	errs := validateRef(o.Spec.VPCRef, specPath.Child("vpcRef"))
-	errs = append(errs, validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))...)
+	subnet, pool, drain := specPath.Child("subnetRef"), specPath.Child("poolRef"), specPath.Child("drainSeconds")
+	switch none := (LocalReference{}); {
+	case o.Spec.PoolRef == none:
+		errs = append(errs, validateRef(o.Spec.SubnetRef, subnet)...)
+	case !OffersPublicBalancers:
+		errs = append(errs, field.Forbidden(pool, "this version does not offer public load balancers yet"))
+	case o.Spec.SubnetRef != none:
+		errs = append(errs, field.Forbidden(pool, "a subnetRef or a poolRef, and not both"))
+	default:
+		errs = append(errs, validateRef(o.Spec.PoolRef, pool)...)
+	}
+	if s := o.Spec.DrainSeconds; s != nil && o.Spec.PoolRef.Name == "" {
+		errs = append(errs, field.Forbidden(drain, "only one with a poolRef has it"))
+	} else if s != nil {
+		errs = append(errs, validateDrain(*s, drain)...)
+	}
 	for _, msg := range validation.IsDNS1123Label(o.Name) { // its IPAddresses have it in their names
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
 	}
@@ -567,12 +585,21 @@ func validatePort(port int32, path *field.Path) field.ErrorList {
 	return nil
 }
 
-// ValidateUpdate lets the ports, the targets and how they are checked and chosen change. Its addresses, and
+// validateDrain checks for how long something goes on after it was taken away.
+func validateDrain(seconds int32, path *field.Path) field.ErrorList {
+	if seconds < 0 || seconds > 86400 {
+		return field.ErrorList{field.Invalid(path, seconds, "must be from 0 to 86400")}
+	}
+	return nil
+}
+
+// ValidateUpdate lets the ports, the targets and how they are checked, chosen and drained change. Its addresses, and
 // where they are from, stay.
 func (o *LoadBalancer) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	errs, was := o.Validate(ctx), old.(*LoadBalancer).Spec
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPCRef, was.VPCRef, specPath.Child("vpcRef"))...)
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.SubnetRef, was.SubnetRef, specPath.Child("subnetRef"))...)
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.PoolRef, was.PoolRef, specPath.Child("poolRef"))...)
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Addresses, was.Addresses, specPath.Child("addresses"))...)
 }
 
@@ -609,8 +636,8 @@ func (o *NATGateway) Validate(context.Context) field.ErrorList {
 	if len(o.Spec.Addresses) == 0 {
 		errs = append(errs, field.Required(addresses, "the names of IPAddresses of an AddressPool"))
 	}
-	if s := o.Spec.DrainSeconds; s != nil && (*s < 0 || *s > 86400) {
-		errs = append(errs, field.Invalid(drain, *s, "must be from 0 to 86400"))
+	if s := o.Spec.DrainSeconds; s != nil {
+		errs = append(errs, validateDrain(*s, drain)...)
 	}
 	return append(errs, validateAddressNames(o.Spec.Addresses, MaxNATAddresses, addresses)...)
 }

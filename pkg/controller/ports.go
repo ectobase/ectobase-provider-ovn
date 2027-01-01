@@ -75,7 +75,7 @@ func (n *network) pass(object string) *pass {
 	return &pass{n: n, object: object, uses: sets.New[string](), vms: map[types.UID]dataplanev1alpha1.EndpointSpec{}, own: sets.New[outlet](), gone: map[string]bool{}, now: time.Now()}
 }
 
-// pass is one look at the addresses of a NATGateway or of a pool (shared.go), or at one own address of an interface (own.go).
+// pass is one look at the addresses of a NATGateway or of a pool (shared.go), or at one address of an interface or a load balancer (own.go).
 type pass struct {
 	n      *network
 	object string
@@ -83,7 +83,8 @@ type pass struct {
 	now    time.Time
 	next   time.Duration // when to come again
 
-	user    *own                    // of the own address. nil: there is none
+	user    *own                    // of that address. nil: there is none
+	stored  **own                   // the same by what is stored now, once somebody asked
 	gateway *ovnv1alpha1.NATGateway // nil: there is none that counts
 	shared  *sharing                // of a pool, or nil
 	gives   bool                    // it gives ports to those who ask
@@ -198,7 +199,7 @@ func (p *pass) addresses(ctx context.Context) error {
 		}
 		mine, known := has[a.Status.Address]
 		if !known && len(n.book.one(a.Status.Address)) > 0 {
-			continue // an interface had it alone. The end of that is news
+			continue // somebody had it alone. The end of that is news
 		}
 		if !known {
 			if err := n.book.put(ctx, newRecord(a.Status.Address, g.UID, p.object)); err != nil {
@@ -339,8 +340,14 @@ func (p *pass) here(x recordv1alpha1.AddressPiece) bool {
 // elsewhere says whether it is not, by what is stored now.
 func (p *pass) elsewhere(ctx context.Context, x recordv1alpha1.AddressPiece) (bool, error) {
 	if p.whole != "" {
-		o, err := p.n.ownerOf(ctx, p.n.live, p.whole)
-		return !o.has(x), err
+		if p.stored == nil { // once for all pieces: a load balancer may have hundreds of targets
+			o, err := p.n.ownerOf(ctx, p.n.live, p.whole)
+			if err != nil {
+				return false, err
+			}
+			p.stored = &o
+		}
+		return !(*p.stored).has(x), nil
 	}
 	if p.gateway == nil && p.shared == nil {
 		return true, nil

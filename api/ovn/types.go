@@ -382,8 +382,11 @@ type LoadBalancerSpec struct {
 	VPCRef LocalReference
 	// SubnetRef names the Subnet of the VPC that its addresses are from. It cannot be changed.
 	SubnetRef LocalReference
-	// Addresses are the names of IPAddresses of the subnet, at most one of each family, and the load
-	// balancer has only these. Without any it gets a free one of each family of the subnet, which goes
+	// PoolRef, which cannot be used yet, names the AddressPool that its addresses are from, in place of subnetRef. Then they are public, and
+	// everybody outside reaches it, as far as the SecurityGroups of the targets allow. It cannot be changed.
+	PoolRef LocalReference
+	// Addresses are the names of IPAddresses of the subnet or the pool, at most one of each family, and the load
+	// balancer has only these. Without any it gets a free one of each family of the subnet or the pool, which goes
 	// with it. They cannot be changed.
 	Addresses []string
 	// Ports are the ports that it takes connections at.
@@ -394,6 +397,9 @@ type LoadBalancerSpec struct {
 	HealthCheck *HealthCheck
 	// SessionAffinity is ClientIP, or empty: then each connection may get another target.
 	SessionAffinity SessionAffinity
+	// DrainSeconds is only for one with a poolRef: how long the open connections of a target go on after it was taken from the targets. It gets
+	// no new ones from then on. Default 300. 0: they end at once. At most 86400.
+	DrainSeconds *int32
 }
 
 // LoadBalancerStatus is what the provider says of a LoadBalancer.
@@ -413,8 +419,8 @@ type LoadBalancerStatus struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // LoadBalancer has an address in a VPC, and spreads the connections to it over its targets. Only the
-// VMs of the VPC reach it. A target sees the address of the client, and its SecurityGroups have to let
-// that in.
+// VMs of the VPC reach it, or everybody if it has a poolRef. A target sees the address of the client, and its
+// SecurityGroups have to let that in.
 type LoadBalancer struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -597,7 +603,7 @@ type ForwarderStatus struct {
 // the same work at the same time, and none has an address of its own to pass on: so one more or one less needs no change elsewhere.
 //
 // Its name is a DNS label, and has to be in its certificate as forwarder:<name>, from the CA for forwarders. It reads its own Forwarder, every
-// TunnelHost, HostPorts and AddressPool, and the History, and writes only the status of its own Forwarder.
+// TunnelHost, HostPorts and AddressPool, the BalancerStates of public load balancers, and the History, and writes only the status of its own Forwarder.
 //
 // The hosts know it by a TunnelHost of the same name, or by that of its host. It stops when this object is deleted: it takes its routes back at
 // once, passes packets on for 10 more seconds, and its TunnelHost goes after that.

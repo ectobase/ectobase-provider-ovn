@@ -67,24 +67,9 @@ func (n *network) poolAddress(ctx context.Context, a *ovnv1alpha1.IPAddress) err
 		return n.noRange(ctx, a)
 	}
 	pool := a.Spec.PoolRef.Name
-	labels, known := n.namespaces.labels(a.Namespace)
-	if !known { // the same for every name
-		return because(reasonNotReady, "central did not say yet which labels the namespace %s has", a.Namespace)
-	}
-	// By what is stored now: nothing more comes from a range that was taken away.
-	p, there, err := get(ctx, n.live, "", pool, &ovnv1alpha1.AddressPool{})
+	p, err := n.poolFor(ctx, a.Namespace, pool)
 	if err != nil {
 		return err
-	}
-	may, err := metav1.LabelSelectorAsSelector(p.Spec.Namespaces) // without one it is nobody
-	if err != nil {
-		return err
-	}
-	if !there || !may.Matches(labels) { // nobody learns the names of those that are for others
-		return because(reasonMissing, "there is no AddressPool %s for this namespace", pool)
-	}
-	if gone(p) {
-		return because(reasonMissing, "the AddressPool %s is being deleted", pool)
 	}
 	rs := rangesOf(p, a.Spec.Family)
 	switch wish := a.Spec.Address; {
@@ -99,6 +84,30 @@ func (n *network) poolAddress(ctx context.Context, a *ovnv1alpha1.IPAddress) err
 	}
 	a.Status.Address = got
 	return nil
+}
+
+// poolFor is an AddressPool from which a namespace may take an address now, or why it may not.
+func (n *network) poolFor(ctx context.Context, ns, name string) (*ovnv1alpha1.AddressPool, error) {
+	labels, known := n.namespaces.labels(ns)
+	if !known { // the same for every name
+		return nil, because(reasonNotReady, "central did not say yet which labels the namespace %s has", ns)
+	}
+	// By what is stored now: nothing more comes from a range that was taken away.
+	p, there, err := get(ctx, n.live, "", name, &ovnv1alpha1.AddressPool{})
+	if err != nil {
+		return nil, err
+	}
+	may, err := metav1.LabelSelectorAsSelector(p.Spec.Namespaces) // without one it is nobody
+	if err != nil {
+		return nil, err
+	}
+	if !there || !may.Matches(labels) { // nobody learns the names of those that are for others
+		return nil, because(reasonMissing, "there is no AddressPool %s for this namespace", name)
+	}
+	if gone(p) {
+		return nil, because(reasonMissing, "the AddressPool %s is being deleted", name)
+	}
+	return p, nil
 }
 
 // public says what is wrong with a claim without a word about who has the address: it may be another customer.

@@ -102,6 +102,7 @@ type network struct {
 	ports   nat.Config
 	served  atomic.Bool
 	leaving sync.Map // since when a Forwarder is gone, by its name
+	drains  sync.Map // since when a target is leaving, by the UIDs of the load balancer and the target
 	public  publicCount
 	// identity has the Lease while this process leads. No name: there is no election.
 	lease    client.ObjectKey
@@ -194,6 +195,12 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 		{&ovnv1alpha1.LoadBalancer{}, byName, func(o client.Object) []string {
 			return append([]string{o.GetName() + ofBalancer + ipv4, o.GetName() + ofBalancer + ipv6}, o.(*ovnv1alpha1.LoadBalancer).Spec.Addresses...)
 		}},
+		{&ovnv1alpha1.LoadBalancer{}, byPool, func(o client.Object) []string {
+			if p := o.(*ovnv1alpha1.LoadBalancer).Spec.PoolRef.Name; p != "" {
+				return []string{p, ""} // with "" all that are public
+			}
+			return nil
+		}},
 		{&dataplanev1alpha1.BalancerState{}, byTarget, func(o client.Object) (ids []string) {
 			for _, t := range o.(*dataplanev1alpha1.BalancerState).Spec.Targets {
 				if t.Endpoint != "" {
@@ -241,10 +248,18 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 	return errors.Join(errs...)
 }
 
-// whose says in words who an interface is: also after its VM left the network, but not once it is gone itself.
+// whose says in words who an interface or a load balancer is: also after its VM left the network, but not once it is gone itself.
 func (n *network) whose(ctx context.Context, endpoint types.UID) (w whose) {
 	l := &ovnv1alpha1.NetworkInterfaceList{}
-	if err := n.c.List(ctx, l, client.MatchingFields{byID: string(endpoint)}, client.UnsafeDisableDeepCopy); err != nil || len(l.Items) == 0 {
+	if err := n.c.List(ctx, l, client.MatchingFields{byID: string(endpoint)}, client.UnsafeDisableDeepCopy); err != nil {
+		return w
+	}
+	if len(l.Items) == 0 {
+		bs := &ovnv1alpha1.LoadBalancerList{}
+		if err := n.c.List(ctx, bs, client.MatchingFields{byID: string(endpoint)}, client.UnsafeDisableDeepCopy); err == nil && len(bs.Items) > 0 {
+			b := &bs.Items[0]
+			w.vpc, w.balancer = b.Namespace+"/"+b.Spec.VPCRef.Name, b.Namespace+"/"+b.Name
+		}
 		return w
 	}
 	i := &l.Items[0]
