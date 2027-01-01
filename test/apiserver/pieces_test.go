@@ -86,6 +86,8 @@ func TestNodeFollowsPorts(t *testing.T) {
 	ways := &fakeNAT{}
 	a.kill()
 	a.cfg.NAT, a.cfg.Translator = nat.DefaultConfig, ways // as without --nat-interface
+	r := &reads{WithWatch: a.cfg.API, kind: fmt.Sprintf("%T", &dataplanev1alpha1.EndpointList{})}
+	a.cfg.API = r
 	// The HostPorts is not there at first.
 	ports := &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: a.name}}
 	if err := c.Delete(t.Context(), ports); err != nil {
@@ -156,11 +158,15 @@ func TestNodeFollowsPorts(t *testing.T) {
 	// At once, and not with the version, which comes up to a minute later.
 	inEffect := func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ports == ports.Generation }
 	a.says("that they are in effect", inEffect)
-	// The interfaces of a VPC that it did not read yet may have some of them.
+	// The interfaces of a VPC that it did not read yet may have some of them. It mostly reads one in less than 0.1 seconds, so the answer is held up here.
+	held := make(chan struct{})
+	r.hold(held)
 	a.tell(func(hs *dataplanev1alpha1.HostState) { hs.Spec.VPCs = []types.UID{"np", "np-late"} })
 	a.says("nothing of them", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ports == 0 })
-	a.tell(func(hs *dataplanev1alpha1.HostState) { hs.Spec.VPCs = []types.UID{"np"} })
+	r.hold(nil)
+	close(held)
 	a.says("that they are in effect again", inEffect)
+	a.tell(func(hs *dataplanev1alpha1.HostState) { hs.Spec.VPCs = []types.UID{"np"} })
 
 	tell(piece(1024, 1, dataplanev1alpha1.PieceClosing), piece(2048, 2, dataplanev1alpha1.PieceOpen))
 	translated(2048)
