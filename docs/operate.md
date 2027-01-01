@@ -227,6 +227,7 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | Metric (`ectobase_ovn_...`) | Of | What it is |
 |---|---|---|
 | `nat_gateway_ports{namespace, name, family, state}` | controller | the ports of the addresses of a `NATGateway`: `in_use`, `waiting` or `free` |
+| `shared_nat_ports{pool, family, state}` | controller | the same for [shared NAT from a pool](install.md#shared-pool), of the addresses that it has of the pool now |
 | `forwarder_old_table{forwarder}` | controller | 1 while a forwarder goes by what was there before the last restore |
 | `way_out_forwarder_answers{forwarder}` | each host | 0 for a forwarder that does not answer this host. Only hosts with a VM of a VPC with addresses of its own have it |
 | `way_out_hash_policy_missing` | each host | 1 if all connections from one address to another take the same forwarder |
@@ -260,12 +261,32 @@ groups:
           sum by (namespace, name, family) (ectobase_ovn_nat_gateway_ports{state="free"})
             / sum by (namespace, name, family) (ectobase_ovn_nat_gateway_ports) < 0.2
         for: 10m
+      - alert: SharedNATNearlyFull        # it has few ports left, and the pool no address. Add a range to the pool
+        expr: >
+          sum by (pool, family) (ectobase_ovn_shared_nat_ports{state="free"})
+            / sum by (pool, family) (ectobase_ovn_shared_nat_ports) < 0.2
+          and on (pool, family)
+            ectobase_ovn_address_pool_addresses - ectobase_ovn_address_pool_addresses_in_use == 0
+        for: 10m
       - alert: ConnectionsAreNotSpread    # set net.ipv4.fib_multipath_hash_policy and that of ipv6 to 1
         expr: ectobase_ovn_way_out_hash_policy_missing > 0
         for: 10m
 ```
 
 `WayOutIsMissing` [from above](#way-out-metrics) is for these VPCs too. cert-manager renews a certificate after two thirds of its time, which is 30 days before the end of one of 90 days. The alert for it has to be later than that.
+
+### Who had this address and port? { #who-was-it }
+
+The controller writes a line for each piece of ports that an interface gets, and one when it is closed. That is so for public addresses of a `NATGateway`, for shared NAT from a pool, and for an address that one interface has alone:
+
+```text
+level=INFO msg="ports given" address=203.0.113.7 ports=1024-1087 vpc=shop/main interface=shop/web-1 host=cell-a.host-1 id=0d6c... giving=52
+level=INFO msg="ports closed" address=203.0.113.7 ports=1024-1087 vpc=shop/main interface=shop/web-1 host=cell-a.host-1 id=0d6c... giving=52
+```
+
+`giving` is the same in both, and is never used again for that address. **Keep the log of both replicas for as long as you have to answer that question**, as the provider itself knows only who has the ports now:
+`kubectl logs` ends with the pod. Shared NAT by the addresses of the hosts has no such lines. A line can be missing if the controller is killed in the moment after it gave the ports. After a restore, lines that are newer than the backup are of
+ports that nobody has any more.
 
 ### When something fails { #dedicated-fails }
 

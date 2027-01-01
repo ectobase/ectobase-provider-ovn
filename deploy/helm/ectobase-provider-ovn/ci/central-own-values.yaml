@@ -7,3 +7,5 @@ apiserver:
   etcdSecret: ovn-etcd
   forwarderCASecret: ovn-forwarder-ca
 etcd: {enabled: false}
+nat:
+  shared: {pool: internet}
