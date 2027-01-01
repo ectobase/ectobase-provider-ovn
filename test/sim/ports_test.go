@@ -356,6 +356,18 @@ func TestDedicated(t *testing.T) {
 			f.connected(names...)
 			e.out(f, names...)
 		}
+		// What a VM opens by ports that it gets after the backup ends with the restore. So those that need many have them before.
+		for _, name := range []string{"one", "two"} {
+			w.until(name+" has as many ports as one VM can get, and uses them", func(context.Context) error {
+				h, id := f.hostOf(name), string(w.interfaceOf(f.machines[name]).Status.ID)
+				w.wire.mu.Lock()
+				defer w.wire.mu.Unlock()
+				if _, open := h.ways.blocksOfLocked(id); open < 2*4096 { // with IPv4 and with IPv6, each the default of --nat-max-ports
+					return fmt.Errorf("it has %d", open)
+				}
+				return nil
+			})
+		}
 		backup := w.backup()
 		w.apiReady()
 		extra := fmt.Sprintf("extra%d", i)
@@ -510,17 +522,34 @@ func TestDedicatedScenarios(t *testing.T) {
 
 // TestDedicatedLeaders: a controller stands still in the middle of its work, until another one leads. Then it goes on with what it was about to write, and
 // does not know yet that it leads no more.
-func TestDedicatedLeaders(t *testing.T) {
-	w := start(t, sim.Options{HostsPerCell: 2}, 1, "--nat-wait="+portsWait.String())
-	w.pool()
+func TestDedicatedLeaders(t *testing.T) { leaders(t, false) }
+
+// TestSharedLeaders is the same with shared NAT from a pool. At the end, no address is left that one of them took and nobody knows of.
+func TestSharedLeaders(t *testing.T) { leaders(t, true) }
+
+func leaders(t *testing.T, shared bool) {
+	flags := []string{"--nat-wait=" + portsWait.String()}
+	if shared {
+		flags = append(flags, sharedPool, "--nat-max-ports=32768")
+	}
+	w := start(t, sim.Options{HostsPerCell: 2}, 1, flags...)
 	e, f := w.withEdge("e1", "e2"), w.fleet("leaders-")
-	_, err := e.open(t.Context(), f.ns.Name, 1)
-	w.ok(err)
-	w.controllers = append(w.controllers, w.controller(1, "--nat-wait="+portsWait.String()))
+	if shared {
+		w.natPool("203.0.113.0/29", "2001:db8:e::/120")
+		f.open()
+	} else {
+		w.pool()
+		_, err := e.open(t.Context(), f.ns.Name, 1)
+		w.ok(err)
+	}
+	w.controllers = append(w.controllers, w.controller(1, flags...))
 	f.start("one", "two")
 	f.connected("one", "two")
 	e.out(f, "one", "two")
 	w.wire.hungry(f, "one")
+	if shared { // so that one address is never enough
+		w.wire.hungry(f, "two")
+	}
 	lease := func() (holder string) {
 		t.Helper()
 		l := &coordinationv1.Lease{}
@@ -547,12 +576,18 @@ func TestDedicatedLeaders(t *testing.T) {
 		f.gone(f.machines["two"])
 		f.machines["two"] = f.machines[name]
 		delete(f.machines, name)
+		if shared {
+			w.wire.hungry(f, "two")
+		}
 		w.until("the old one learns it, and ends", func(context.Context) error { return old.over() })
 		old.kill()
 		w.ok(old.start())
 	}
 	f.end()
 	e.free()
+	if shared {
+		e.takes("no address is left", 0)
+	}
 }
 
 // free waits until nobody has a public port any more.

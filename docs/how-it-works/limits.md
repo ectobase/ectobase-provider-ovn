@@ -223,13 +223,13 @@ with a slower clock in the VM, showed no difference.
 What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
 
 - **Only the way out of a whole VPC.** A single VM cannot have an address, and nobody outside can open a connection. Both are [planned](../status.md#order).
-- **The ports of an address are for all hosts together**, 64,512 for each family. Nothing is added by itself when they are full.
+- **The ports of an address are for all hosts together**, 64,512 for each family. Nothing is added by itself when they are full, but for shared NAT from a pool, for which the next address comes from the pool.
 - **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With the shared way out the host gives them out itself, so that one goes on.
 - **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
 - **A host that does not reach one forwarder, which all others reach,** loses the answers that your router sends by that one. The host sends nothing by it, but cannot keep your router from it. An alert says so.
 - **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at its rules, but not at a kernel that is broken in another way.
 - **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
-- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer.
+- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With [shared NAT from a pool](../install.md#shared-pool) it may always be one of another customer, as with the shared way out by the addresses of the hosts.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 

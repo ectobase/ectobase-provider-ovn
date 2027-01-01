@@ -40,6 +40,7 @@ const (
 	kindAddress   = "IPAddress"
 	kindBalancer  = "LoadBalancer"
 	kindGateway   = "NATGateway"
+	kindPool      = "AddressPool"
 	kindForwarder = "Forwarder"
 	kindHost      = "TunnelHost"
 )
@@ -89,6 +90,7 @@ type network struct {
 	machines   *machines
 	namespaces *namespaces
 	plugin     string
+	shared     string // the AddressPool for shared NAT, or "": then it is by the addresses of the hosts
 	mtu        int32
 	log        *slog.Logger
 
@@ -236,6 +238,20 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 		errs = append(errs, i.IndexField(ctx, x.kind, x.field, x.by))
 	}
 	return errors.Join(errs...)
+}
+
+// whose says in words who an interface is: also after its VM left the network, but not once it is gone itself.
+func (n *network) whose(ctx context.Context, endpoint types.UID) (w whose) {
+	l := &ovnv1alpha1.NetworkInterfaceList{}
+	if err := n.c.List(ctx, l, client.MatchingFields{byID: string(endpoint)}, client.UnsafeDisableDeepCopy); err != nil || len(l.Items) == 0 {
+		return w
+	}
+	i := &l.Items[0]
+	w.iface = i.Namespace + "/" + i.Name
+	if s, there, err := get(ctx, n.c, i.Namespace, i.Spec.SubnetRef.Name, &ovnv1alpha1.Subnet{}); err == nil && there {
+		w.vpc = i.Namespace + "/" + s.Spec.VPCRef.Name
+	}
+	return w
 }
 
 // madeFor is the VM that an ephemeral NetworkInterface was made for, by its name

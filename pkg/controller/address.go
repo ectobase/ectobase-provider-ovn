@@ -191,6 +191,12 @@ func (n *network) claimUsed(ctx context.Context, c *recordv1alpha1.Claim) (bool,
 		if o, there, err = get(ctx, n.live, ns, name, &ovnv1alpha1.NetworkInterface{}); there && is(o, o.Status.ID) {
 			return true, nil
 		}
+	case kindPool:
+		// As long as it is the one for shared NAT, it gives its addresses back by itself (shared.go).
+		var o *ovnv1alpha1.AddressPool
+		if o, there, err = get(ctx, n.live, "", name, &ovnv1alpha1.AddressPool{}); there && o.UID == owner && name == n.shared {
+			return true, nil
+		}
 	case kindAddress:
 		var o *ovnv1alpha1.IPAddress
 		if o, there, err = get(ctx, n.live, ns, name, &ovnv1alpha1.IPAddress{}); there && (o.UID == owner || c.Spec.Owner == c.Spec.Object) &&

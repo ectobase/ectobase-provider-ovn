@@ -5,6 +5,9 @@
 {{- $flags := deepCopy $v.flags }}
 {{- include "ectobase.cellFlags" (list . $flags) }}
 {{- $_ := set $flags "api-kubeconfig" "/etc/ectobase/api/kubeconfig" }}
+{{- with .Values.nat.shared.pool }}
+{{- $_ := set $flags "nat-shared-pool" . }}
+{{- end }}
 {{- $cells := printf "%s-cells" $name }}
 {{- $probes := toString (get $flags "health-probe-bind-address") }}
 {{- include "ectobase.cellCertificateIsThere" (list . $cells "ovn.ectobase.dev") }}

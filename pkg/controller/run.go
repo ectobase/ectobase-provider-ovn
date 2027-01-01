@@ -86,8 +86,10 @@ type Options struct {
 	MTU int32
 	// CloseTimeout and ContactTimeout are those of fabric.Config.
 	CloseTimeout, ContactTimeout time.Duration
-	// NAT is how dedicated NAT gives out ports: StartPorts, MaxPorts and Wait. The rest of it is for the hosts.
+	// NAT is how dedicated NAT, and shared NAT from a pool, gives out ports: StartPorts, MaxPorts and Wait. The rest of it is for the hosts.
 	NAT nat.Config
+	// SharedPool is the AddressPool whose addresses shared NAT uses. Empty: each host uses its own.
+	SharedPool string
 	// ResyncInterval is that of core's networkprovider.
 	ResyncInterval time.Duration
 	// ProviderLeaseNamespace is where core looks for the Lease of the provider, in central.
@@ -194,8 +196,9 @@ func Run(ctx context.Context, o Options) error {
 	l := &leader{Options: o, scheme: scheme, m: m, cells: providercell.New(o.Cells), there: &centralCells{}}
 	c, live := m.GetClient(), m.GetAPIReader()
 	l.hosts = &hosts{c: c, central: fromCentral, grants: newGrants(), cells: l.cells, log: o.Log}
-	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, mtu: o.MTU, log: o.Log,
+	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, shared: o.SharedPool, mtu: o.MTU, log: o.Log,
 		book: newBook(c, live), tables: &tables{log: o.Log}, ports: o.NAT}
+	l.network.book.whose, l.network.book.log = l.network.whose, o.Log
 	l.backend, err = fabric.New(fabric.Config{Client: c, Live: live, Groups: l.network.groupsOf, CloseTimeout: o.CloseTimeout, ContactTimeout: o.ContactTimeout, Wait: 2 * time.Second, Log: o.Log.With("component", "backend"),
 		CellName: func(uid string) (string, bool) { name := l.hosts.cellName(types.UID(uid)); return name, name != "" },
 		Machines: func(ctx context.Context) (map[string]bool, error) { return machineUIDs(ctx, fromCentral) },

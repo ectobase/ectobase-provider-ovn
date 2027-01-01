@@ -172,16 +172,20 @@ func (n *network) reconcilePool(ctx context.Context, name string) error {
 	was := p.DeepCopy()
 	var state error
 	if gone(p) {
-		used, err := n.poolUsed(ctx, name)
+		used, shared, err := n.poolUsed(ctx, p)
 		if err != nil {
 			return err
 		}
-		if used == 0 {
+		// Whoever may read the pool may not know the others, so there is no name.
+		switch {
+		case used+shared == 0:
 			forget()
 			return n.letGo(ctx, p)
+		case shared == 0:
+			state = busy("%d of its addresses are still somebody's", used)
+		default:
+			state = busy("%d of its addresses are still somebody's, and shared NAT has %d", used, shared)
 		}
-		// Whoever may read the pool may not know the others, so there is no name.
-		state = busy("%d of its addresses are still somebody's", used)
 	}
 	if err := n.usage(ctx, p); err != nil {
 		return err
@@ -192,23 +196,32 @@ func (n *network) reconcilePool(ctx context.Context, name string) error {
 	return n.say(ctx, was, p, &p.Status.Conditions, state)
 }
 
-// poolUsed is how many IPAddresses have an address of a pool. Only the last look is at what is stored now.
-func (n *network) poolUsed(ctx context.Context, name string) (used int, err error) {
+// poolUsed is how many IPAddresses have an address of a pool, and how many shared NAT has. Only the last look is at what is stored now.
+func (n *network) poolUsed(ctx context.Context, p *ovnv1alpha1.AddressPool) (used, shared int, err error) {
 	for _, r := range []client.Reader{n.c, n.live} {
 		l := &ovnv1alpha1.IPAddressList{}
-		if err := r.List(ctx, l, client.MatchingFields{byPool: name}, client.UnsafeDisableDeepCopy); err != nil {
-			return 0, err
+		if err := r.List(ctx, l, client.MatchingFields{byPool: p.Name}, client.UnsafeDisableDeepCopy); err != nil {
+			return 0, 0, err
 		}
 		for i := range l.Items {
 			if l.Items[i].Status.Address != "" {
 				used++
 			}
 		}
-		if used > 0 {
+		cs := &recordv1alpha1.ClaimList{}
+		if err := r.List(ctx, cs, client.MatchingFields{claims.ByScope: record.ScopePublic}, client.UnsafeDisableDeepCopy); err != nil {
+			return 0, 0, err
+		}
+		for i := range cs.Items {
+			if c := &cs.Items[i].Spec; c.Owner == string(p.UID) && c.FreedAt == nil {
+				shared++
+			}
+		}
+		if used+shared > 0 {
 			break
 		}
 	}
-	return used, nil
+	return used, shared, nil
 }
 
 // usage counts the claims in the ranges of a pool, whichever pool gave them out.

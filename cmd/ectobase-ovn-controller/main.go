@@ -105,9 +105,10 @@ func run(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	fs.DurationVar(&o.ContactTimeout, "contact-timeout", 10*time.Second, "How long after its last sign of life a host gets no VM.")
 	fs.DurationVar(&o.ResyncInterval, "resync-interval", 10*time.Second, "How often the grants of the VMs are looked at again.")
 	o.NAT = controller.DefaultNAT
-	fs.IntVar(&o.NAT.StartPorts, "nat-start-ports", o.NAT.StartPorts, "Dedicated NAT: how many ports each interface of a VM gets at first, a power of two from 64 to 4096. When half of them are in use for one destination, it gets as many again as it has.")
-	fs.IntVar(&o.NAT.MaxPorts, "nat-max-ports", o.NAT.MaxPorts, "Dedicated NAT: how many it can have at most, for each address family.")
-	fs.DurationVar(&o.NAT.Wait, "nat-wait", o.NAT.Wait, "Dedicated NAT: how long nobody else gets ports that are closed. An answer that comes later than that can reach the next VM that has them.")
+	fs.IntVar(&o.NAT.StartPorts, "nat-start-ports", o.NAT.StartPorts, "Public addresses for NAT: how many ports each interface of a VM gets at first, a power of two from 64 to 4096. When half of them are in use for one destination, it gets as many again as it has.")
+	fs.IntVar(&o.NAT.MaxPorts, "nat-max-ports", o.NAT.MaxPorts, "Public addresses for NAT: how many it can have at most, for each address family.")
+	fs.DurationVar(&o.NAT.Wait, "nat-wait", o.NAT.Wait, "Public addresses for NAT: how long nobody else gets ports that are closed. An answer that comes later than that can reach the next VM that has them.")
+	fs.StringVar(&o.SharedPool, "nat-shared-pool", "", "Name of the AddressPool for shared NAT (NATGateway of type Shared): its VMs get ports of addresses of this pool, by the forwarders. Empty: they leave by the addresses of their hosts.")
 	fs.StringVar(&o.ProviderLeaseNamespace, "provider-lease-namespace", runtimev1alpha1.DefaultProviderLeaseNamespace, "Namespace in central where core looks for the Lease of the provider.")
 	fs.StringVar(&o.Namespace, "namespace", controller.DefaultNamespace, "Namespace of the Lease of the leader, in the provider's own API.")
 	elect := fs.Bool("leader-elect", true, "Elect a leader. Only it works.")

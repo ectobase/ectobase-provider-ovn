@@ -374,7 +374,7 @@ func TestWhoGetsAnOwnAddress(t *testing.T) {
 		t.Helper()
 		nw := &network{c: n.own, live: n.own, central: n.central, book: newBook(n.own, n.own), tables: &tables{over: true}, ports: n.nat}
 		must(t, nw.book.load(t.Context()))
-		p := &pass{n: nw, own: a, user: u, gone: map[string]bool{}, now: time.Now()}
+		p := &pass{n: nw, whole: a, user: u, gone: map[string]bool{}, now: time.Now()}
 		_, err := p.readHosts(t.Context())
 		must(t, err)
 		must(t, p.giveOwn(t.Context()))
@@ -440,7 +440,7 @@ func TestWhoGetsAnOwnAddress(t *testing.T) {
 	})
 	nw := &network{c: stale{n.own}, live: n.own, central: n.central, book: newBook(n.own, n.own), tables: &tables{over: true}, ports: n.nat}
 	must(t, nw.book.load(t.Context()))
-	p := &pass{n: nw, own: a, user: user("next", vpcOf, h2.name), gone: map[string]bool{}, now: time.Now()}
+	p := &pass{n: nw, whole: a, user: user("next", vpcOf, h2.name), gone: map[string]bool{}, now: time.Now()}
 	_, err := p.readHosts(t.Context())
 	must(t, err)
 	must(t, p.giveOwn(t.Context()))

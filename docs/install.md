@@ -343,6 +343,33 @@ Your router should spread connections over all forwarders (ECMP), by addresses a
 An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with the shared way out. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
 `nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for the shared one. The customer names more addresses when one is too little.
 
+### Shared NAT from a pool { #shared-pool }
+
+The [shared way out](#way-out) is by an address of the host. With forwarders, it can be by public addresses of a pool instead. Make an [`AddressPool`](operate.md#pools) for it, and name it in the values of **central**:
+
+```yaml
+nat:
+  shared:
+    pool: shared-nat
+```
+
+Nothing changes for the customers: their `NATGateway` is of type `Shared` as before. The controller takes an address from the pool when a VM needs ports and no address in use has any left, and gives it back once nobody has ports of it. VMs of several VPCs share an
+address, and a port belongs to one of them at a time. With 64 ports for each VM, 10,000 VMs need 10 addresses. Those that need more take more.
+
+| | By the address of the host | From a pool |
+|---|---|---|
+| The hosts need | a public address each, and a way out of their own | the tunnel to the forwarders |
+| The outside sees | the address of a machine of yours | an address that is for VMs alone |
+| When a VM needs more ports | its host gives them | the provider gives them. While it is away, nobody gets more |
+| All forwarders are away | nothing changes | no VM gets out |
+| Who had this address and port? | the host knows, as long as it is there | the log of the controller, [for all](operate.md#who-was-it) |
+
+- **A VM never leaves by the address of its host because the pool is full or a forwarder is away.** It has no way out then, and its interface and the `NATGateway` say why.
+- **Let the pool select no namespaces.** If it does, customers and shared NAT take from the same one. That is safe, but it is full sooner.
+- **Look at [how full it is](operate.md#pools)**, as no customer can add an address here.
+- **Turning it on or off while VMs run ends their open connections**, for all VMs that leave by a `NATGateway` of type `Shared`. New ones go the new way as soon as the VM has ports there: within seconds, but not while the pool is full or all forwarders are
+  away. So first check that the [forwarders](#forwarders) are `Ready`, and before you turn it off, that `nat.enabled` is on in the cells. If you only name another pool, what is open goes on by the old addresses.
+
 ## Settings { #settings }
 
 `helm show values deploy/helm/ectobase-provider-ovn` has all of them with a comment. These are worth a look:

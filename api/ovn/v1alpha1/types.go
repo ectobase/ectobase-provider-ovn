@@ -519,7 +519,7 @@ type LoadBalancerList struct {
 type NATGatewayType string
 
 const (
-	// NATGatewayShared is by an address of their host, which VMs of other VPCs have too.
+	// NATGatewayShared is by an address that VMs of other VPCs have too: that of their host, or one of a pool. Which, is up to the operator.
 	NATGatewayShared NATGatewayType = "Shared"
 	// NATGatewayDedicated is by public addresses that no other VPC has, through forwarders.
 	NATGatewayDedicated NATGatewayType = "Dedicated"

@@ -102,7 +102,7 @@ controller:
     metrics-bind-address: "0"
     # The MTU of the VMs: that of the network between the hosts, less 58 for Geneve over IPv4 and 78 over IPv6.
     mtu: 1422
-    # The ports of the public addresses of a NATGateway (type Dedicated), as nat.startPorts and nat.maxPorts of a cell are for shared NAT:
+    # The ports of public addresses (a NATGateway of type Dedicated, and nat.shared.pool), as nat.startPorts and nat.maxPorts of a cell are for those of a host:
     # how many an interface has at first, and at most. nat-wait: how long nobody else gets ports that were closed, as answers may
     # still come from outside. One that is later than that can reach the next VM that has them.
     nat-max-ports: 4096
@@ -211,9 +211,14 @@ node:
     limits: {memory: 1Gi}
 
 # The way of VMs to the outside: each host translates to an address of its own (shared NAT), for the VPCs that have a
-# NATGateway. It is a value of the part of a cell. Outside addresses reach no VM by it, and VMs reach neither their host nor private ranges.
+# NATGateway. These are values of the part of a cell, but for shared.pool. Outside addresses reach no VM by it, and VMs reach neither their host nor private ranges.
 # docs/install.md says how to choose the values.
 nat:
+  shared:
+    # A value of central's part. The name of an AddressPool: then the VMs of all VPCs with a NATGateway of type Shared leave by addresses of this pool and
+    # by the forwarders, and no more by those of their hosts. Empty: by those of the hosts. Turning it on or off ends their open
+    # connections. docs/install.md says what to choose.
+    pool: ""
   enabled: false
   # The interface of the hosts that leads out, for example bond0. Required. The hosts have to forward packets
   # (net.ipv4.ip_forward and net.ipv6.conf.all.forwarding): the agent does not switch that on, and says if it is off.

@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -536,5 +537,44 @@ func TestRandom(t *testing.T) {
 	}
 	if given < 100 {
 		t.Errorf("only %d were given out", given)
+	}
+}
+
+// An owner may have several values, and gives each back by itself: then nobody gets that before each host knows, and the owner is the same as anybody else.
+func TestAnother(t *testing.T) {
+	for _, live := range []bool{true, false} { // the cache may know nothing of it yet
+		w := newWorld(t)
+		w.owners["pool"] = true
+		w.applied["h"] = 0
+		c, _ := w.lead(live)
+		r := Pool([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/31")})
+		scope := record.ScopePublic
+		var got []string
+		for range 2 {
+			a, err := c.Another(t.Context(), scope, "pool", "AddressPool//nat", r)
+			must(t, err)
+			got = append(got, a)
+		}
+		if _, err := c.Another(t.Context(), scope, "pool", "AddressPool//nat", r); !errors.Is(err, ErrFull) {
+			t.Errorf("there is one more: %v", err)
+		}
+		if all, err := c.Of(t.Context(), scope, "pool"); err != nil || !slices.Equal(all, []string{"192.0.2.0", "192.0.2.1"}) {
+			t.Errorf("it has %v, %v", all, err)
+		}
+		must(t, c.GiveBack(t.Context(), scope, "somebody", got[0]))
+		if has, err := c.Has(t.Context(), scope, "pool", got[0]); err != nil || !has {
+			t.Errorf("somebody else gave it back: %v", err)
+		}
+		must(t, c.GiveBack(t.Context(), scope, "pool", got[0]))
+		must(t, c.GiveBack(t.Context(), scope, "pool", got[0]))
+		if has, err := c.Has(t.Context(), scope, "pool", got[0]); err != nil || has {
+			t.Errorf("it still has it: %v", err)
+		}
+		if all, err := c.Of(t.Context(), scope, "pool"); err != nil || live && !slices.Equal(all, got[1:]) {
+			t.Errorf("it has %v, %v", all, err)
+		}
+		if a, err := c.Another(t.Context(), scope, "pool", "AddressPool//nat", r); err == nil {
+			t.Errorf("it gets %s before all hosts know that it was given back", a)
+		}
 	}
 }

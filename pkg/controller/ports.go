@@ -47,7 +47,7 @@ const defaultDrain = 300 * time.Second
 const firstPiecePort = 1024
 
 // reconcilePorts sees to all addresses of a NATGateway in one pass, so whoever asks at the same moment is one write. It is also for one
-// that is gone, as long as a VM has or had ports of it. It returns when to come again.
+// that is gone, as long as a VM has or had ports of it. Without a namespace, it is an AddressPool (shared.go). It returns when to come again.
 func (n *network) reconcilePorts(ctx context.Context, key client.ObjectKey) (time.Duration, error) {
 	if !n.served.Load() {
 		return 0, errNotYet // the VMs do not have their places again, so it would take from all
@@ -55,7 +55,10 @@ func (n *network) reconcilePorts(ctx context.Context, key client.ObjectKey) (tim
 	if err := n.leads(ctx); err != nil { // else what the cache says may be from long ago, and the address somebody else's by now
 		return 0, err
 	}
-	p := &pass{n: n, object: objectKey(kindGateway, key), uses: sets.New[string](), gone: map[string]bool{}, now: time.Now()}
+	if key.Namespace == "" {
+		return n.reconcileShared(ctx, key.Name)
+	}
+	p := n.pass(objectKey(kindGateway, key))
 	if err := p.read(ctx, key); err != nil {
 		return 0, err
 	}
@@ -68,18 +71,25 @@ func (n *network) reconcilePorts(ctx context.Context, key client.ObjectKey) (tim
 	return p.next, p.end(ctx)
 }
 
-// pass is one look at the addresses of a NATGateway, or at one own address of an interface (own.go).
+func (n *network) pass(object string) *pass {
+	return &pass{n: n, object: object, uses: sets.New[string](), vms: map[types.UID]dataplanev1alpha1.EndpointSpec{}, own: sets.New[outlet](), gone: map[string]bool{}, now: time.Now()}
+}
+
+// pass is one look at the addresses of a NATGateway or of a pool (shared.go), or at one own address of an interface (own.go).
 type pass struct {
 	n      *network
 	object string
-	own    string // that address, or empty
+	whole  string // that address, or empty
 	now    time.Time
 	next   time.Duration // when to come again
 
 	user    *own                    // of the own address. nil: there is none
 	gateway *ovnv1alpha1.NATGateway // nil: there is none that counts
+	shared  *sharing                // of a pool, or nil
+	gives   bool                    // it gives ports to those who ask
 	uses    sets.Set[string]        // its addresses
 	vms     map[types.UID]dataplanev1alpha1.EndpointSpec
+	own     sets.Set[outlet] // those of them that have an own address, and need no ports
 	hosts   sets.Set[string]
 	says    map[string]dataplanev1alpha1.HostPortsStatus // by host
 	gone    map[string]bool                              // what central said of a host that has no HostState
@@ -87,8 +97,8 @@ type pass struct {
 
 // entries are those that it is about.
 func (p *pass) entries() []entry {
-	if p.own != "" {
-		return p.n.book.one(p.own)
+	if p.whole != "" {
+		return p.n.book.one(p.whole)
 	}
 	return p.n.book.about(p.object)
 }
@@ -120,10 +130,21 @@ func (p *pass) read(ctx context.Context, key client.ObjectKey) error {
 			return err
 		}
 		if vpc = v.Status.ID; counts != nil && counts.UID == g.UID && vpc != "" {
-			p.gateway = g
+			p.gateway, p.gives = g, true
 		}
 	}
-	hosts, ports := &dataplanev1alpha1.HostStateList{}, &dataplanev1alpha1.HostPortsList{}
+	if err := p.readAllHosts(ctx); err != nil || p.gateway == nil {
+		return err
+	}
+	if err := p.readVMs(ctx, vpc, client.ObjectKey{Namespace: g.Namespace, Name: g.Spec.VPCRef.Name}); err != nil {
+		return err
+	}
+	return p.addresses(ctx)
+}
+
+// readAllHosts reads which hosts there are, and what they say of their pieces.
+func (p *pass) readAllHosts(ctx context.Context) error {
+	n, hosts, ports := p.n, &dataplanev1alpha1.HostStateList{}, &dataplanev1alpha1.HostPortsList{}
 	if err := errors.Join(n.c.List(ctx, hosts, client.UnsafeDisableDeepCopy), n.c.List(ctx, ports, client.UnsafeDisableDeepCopy)); err != nil {
 		return err
 	}
@@ -134,12 +155,13 @@ func (p *pass) read(ctx context.Context, key client.ObjectKey) error {
 	for i := range ports.Items {
 		p.says[ports.Items[i].Name] = ports.Items[i].Status
 	}
-	p.vms = map[types.UID]dataplanev1alpha1.EndpointSpec{}
-	if p.gateway == nil {
-		return nil
-	}
+	return nil
+}
+
+// readVMs adds the interfaces of a VPC that are on the network.
+func (p *pass) readVMs(ctx context.Context, vpc types.UID, name client.ObjectKey) error {
 	endpoints := &dataplanev1alpha1.EndpointList{}
-	if err := n.c.List(ctx, endpoints, client.MatchingFields{inVPC: string(vpc)}, client.UnsafeDisableDeepCopy); err != nil {
+	if err := p.n.c.List(ctx, endpoints, client.MatchingFields{inVPC: string(vpc)}, client.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	for i := range endpoints.Items {
@@ -147,7 +169,10 @@ func (p *pass) read(ctx context.Context, key client.ObjectKey) error {
 			p.vms[types.UID(e.Name)] = e.Spec
 		}
 	}
-	return p.addresses(ctx)
+	for o := range p.n.book.whole(objectKey(kindVPC, name)) {
+		p.own.Insert(o)
+	}
+	return nil
 }
 
 // addresses takes those that the NATGateway names. What is wrong with one is in its status (reconcileGateway), and holds only that one.
@@ -176,9 +201,7 @@ func (p *pass) addresses(ctx context.Context) error {
 			continue // an interface had it alone. The end of that is news
 		}
 		if !known {
-			o := &recordv1alpha1.AddressPorts{ObjectMeta: metav1.ObjectMeta{Name: record.AddressPortsName(a.Status.Address)},
-				Spec: recordv1alpha1.AddressPortsSpec{Address: a.Status.Address, Owner: string(g.UID), Object: p.object, Given: 1 + rand.Int64N(1<<40)}} //nolint:gosec // no secret
-			if err := n.book.put(ctx, o); err != nil {
+			if err := n.book.put(ctx, newRecord(a.Status.Address, g.UID, p.object)); err != nil {
 				return err
 			}
 			mine = true
@@ -188,6 +211,12 @@ func (p *pass) addresses(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// newRecord is the AddressPorts of an address that nobody has ports of. An older one may have been there: it has other numbers.
+func newRecord(address string, owner types.UID, object string) *recordv1alpha1.AddressPorts {
+	return &recordv1alpha1.AddressPorts{ObjectMeta: metav1.ObjectMeta{Name: record.AddressPortsName(address)},
+		Spec: recordv1alpha1.AddressPortsSpec{Address: address, Owner: string(owner), Object: object, Given: 1 + rand.Int64N(1<<40)}} //nolint:gosec // no secret
 }
 
 // gatewayAddress is an IPAddress that a NATGateway names, or why it cannot have it.
@@ -226,8 +255,13 @@ func (p *pass) takeBack(ctx context.Context) error {
 }
 
 func (p *pass) takeBackOf(ctx context.Context, e entry) error {
-	serves, over := p.own != "" || p.uses.Has(e.Spec.Address), false
-	if left := p.n.book.leave(e.Spec.Address, !serves, p.now); !serves {
+	serves, over := p.whole != "" || p.uses.Has(e.Spec.Address), false
+	left := p.n.book.leave(e.Spec.Address, !serves, p.now)
+	switch {
+	case serves:
+	case p.shared != nil: // it rests until it is empty
+		over = p.shared.lost.Has(e.Spec.Address)
+	default:
 		drain := time.Duration(0) // with its NATGateway the connections end
 		if p.gateway != nil && e.Spec.Owner == string(p.gateway.UID) {
 			drain = defaultDrain
@@ -295,7 +329,7 @@ func (p *pass) takeBackOf(ctx context.Context, e entry) error {
 
 // here says whether a piece is where its interface is.
 func (p *pass) here(x recordv1alpha1.AddressPiece) bool {
-	if p.own != "" {
+	if p.whole != "" {
 		return p.user.has(x)
 	}
 	at := p.vms[x.Endpoint].Place
@@ -304,18 +338,25 @@ func (p *pass) here(x recordv1alpha1.AddressPiece) bool {
 
 // elsewhere says whether it is not, by what is stored now.
 func (p *pass) elsewhere(ctx context.Context, x recordv1alpha1.AddressPiece) (bool, error) {
-	if p.own != "" {
-		o, err := p.n.ownerOf(ctx, p.n.live, p.own)
+	if p.whole != "" {
+		o, err := p.n.ownerOf(ctx, p.n.live, p.whole)
 		return !o.has(x), err
 	}
-	if p.gateway == nil {
+	if p.gateway == nil && p.shared == nil {
 		return true, nil
 	}
 	e, there, err := get(ctx, p.n.live, "", string(x.Endpoint), &dataplanev1alpha1.Endpoint{})
 	if err != nil {
 		return false, err
 	}
-	return !there || e.Spec.Place == nil || e.Spec.Place.Host != x.Host, nil
+	if !there || e.Spec.Place == nil || e.Spec.Place.Host != x.Host {
+		return true, nil
+	}
+	if p.shared == nil {
+		return false, nil
+	}
+	in, err := p.n.inShared(ctx, e.Spec.VPC)
+	return !in, err
 }
 
 // hostGone says whether central has no such host any more. Only it knows: after a restore, a HostState is missing for each of them at first.
@@ -346,18 +387,16 @@ type asks struct {
 
 // give gives each VM its first piece, and more to those that need more.
 func (p *pass) give(ctx context.Context) error {
-	if p.gateway == nil || p.n.tables.wait() {
+	if !p.gives || p.n.tables.wait() {
 		return nil
 	}
-	c, short := p.n.ports, 0
+	c, short := p.n.ports, map[string]int{} // by whom it is that has none left
 	all := map[string]entry{}
 	for _, e := range p.n.book.about(p.object) {
 		if p.uses.Has(e.Spec.Address) {
 			all[e.Spec.Address] = e
 		}
 	}
-	// Who has an own address needs none.
-	own := p.n.book.whole(objectKey(kindVPC, client.ObjectKey{Namespace: p.gateway.Namespace, Name: p.gateway.Spec.VPCRef.Name}))
 	changed := map[string]*recordv1alpha1.AddressPorts{}
 	for _, v4 := range []bool{true, false} {
 		r, rooms := &nat.Record{}, []nat.Block{}
@@ -366,14 +405,17 @@ func (p *pass) give(ctx context.Context) error {
 			host     string
 		}
 		has, places := map[vm]int{}, map[vm]map[netip.Addr]bool{}
+		open := func(a netip.Addr) {
+			// From 0 on, so that a piece begins at a multiple of its size.
+			rooms = append(rooms, nat.Block{Address: a, First: 0, Last: 65535})
+			r.Leases = append(r.Leases, nat.Lease{Block: nat.Block{Address: a, First: 0, Last: firstPiecePort - 1}, Owner: nat.Owner{Attachment: taken}})
+		}
 		for a, e := range all {
 			at, err := netip.ParseAddr(a)
 			if err != nil || at.Is4() != v4 {
 				continue
 			}
-			// From 0 on, so that a piece begins at a multiple of its size.
-			rooms = append(rooms, nat.Block{Address: at, First: 0, Last: 65535})
-			r.Leases = append(r.Leases, nat.Lease{Block: nat.Block{Address: at, First: 0, Last: firstPiecePort - 1}, Owner: nat.Owner{Attachment: taken}})
+			open(at)
 			for _, x := range e.Spec.Pieces {
 				l := nat.Lease{Block: block(at, x), Owner: nat.Owner{Host: x.Host, Interface: x.Endpoint}}
 				if !x.Waits {
@@ -388,12 +430,12 @@ func (p *pass) give(ctx context.Context) error {
 				}
 			}
 		}
-		if len(rooms) == 0 {
+		if len(rooms) == 0 && !p.shared.offers(v4) {
 			continue
 		}
 		var ask []asks
 		for id, e := range p.vms {
-			if m := (vm{id, e.Place.Host}); has[m] == 0 && !own.Has(outlet{spot{id, m.host}, v4}) && p.hosts.Has(m.host) && slices.ContainsFunc(e.Addresses, func(s string) bool { a, err := netip.ParseAddr(s); return err == nil && a.Is4() == v4 }) {
+			if m := (vm{id, e.Place.Host}); has[m] == 0 && !p.own.Has(outlet{spot{id, m.host}, v4}) && p.hosts.Has(m.host) && slices.ContainsFunc(e.Addresses, func(s string) bool { a, err := netip.ParseAddr(s); return err == nil && a.Is4() == v4 }) {
 				ask = append(ask, asks{endpoint: id, host: m.host, v4: v4, size: c.StartPorts})
 			}
 		}
@@ -401,7 +443,7 @@ func (p *pass) give(ctx context.Context) error {
 			for _, need := range s.Needs {
 				m := vm{need.Endpoint, host}
 				// What it has now is not what it had when it asked: it got more since, or some of it has to be closed.
-				if need.Family != nat.Family(v4) || has[m] == 0 || has[m] != int(need.Has) || own.Has(outlet{spot{need.Endpoint, host}, v4}) {
+				if need.Family != nat.Family(v4) || has[m] == 0 || has[m] != int(need.Has) || p.own.Has(outlet{spot{need.Endpoint, host}, v4}) || p.whose(need.Endpoint) == "" {
 					continue
 				}
 				if size := c.More(has[m], has[m]); size > 0 {
@@ -415,6 +457,7 @@ func (p *pass) give(ctx context.Context) error {
 		for _, room := range rooms {
 			free[room.Address] = r.Count([]nat.Block{room}, int(dataplane.SmallestPiece)).Free
 		}
+		full := p.shared == nil // nothing is added by itself to a NATGateway
 		for _, x := range ask {
 			// The first piece is of the address with the most free ports, and more is of one that it has already, if there is some.
 			mine := places[vm{x.endpoint, x.host}]
@@ -424,9 +467,27 @@ func (p *pass) give(ctx context.Context) error {
 				}
 				return cmp.Or(cmp.Compare(free[b.Address], free[a.Address]), a.Address.Compare(b.Address))
 			})
-			b, ok := r.Give(rooms, x.size, nat.Owner{Host: x.host, Interface: x.endpoint, Attachment: taken})
+			who := nat.Owner{Host: x.host, Interface: x.endpoint, Attachment: taken}
+			b, ok := r.Give(rooms, x.size, who)
+			if !ok && !full {
+				a, err := p.another(ctx, v4)
+				if err != nil {
+					return err
+				}
+				if full = a == ""; !full {
+					at, err := netip.ParseAddr(a)
+					if err != nil {
+						return err
+					}
+					open(at)
+					free[at] = 65536 - firstPiecePort
+					all[a] = entry{AddressPorts: newRecord(a, p.shared.pool.UID, p.object)}
+					p.uses.Insert(a)
+					b, ok = r.Give(rooms, x.size, who)
+				}
+			}
 			if !ok {
-				short++
+				short[p.whose(x.endpoint)]++
 				continue
 			}
 			free[b.Address] -= b.Size()
@@ -442,8 +503,25 @@ func (p *pass) give(ctx context.Context) error {
 			return err
 		}
 	}
-	p.n.book.lacks(p.object, short)
+	if p.shared == nil {
+		p.n.book.lacks(p.object, short[p.object])
+		return nil
+	}
+	sum := 0
+	for _, object := range p.shared.vpcs {
+		p.n.book.lacks(object, short[object])
+		sum += short[object]
+	}
+	p.n.book.lacks(p.object, sum)
 	return nil
+}
+
+// whose is the NATGateway by which an interface gets its ports, or "".
+func (p *pass) whose(endpoint types.UID) string {
+	if p.shared == nil {
+		return p.object
+	}
+	return p.shared.vpcs[p.vms[endpoint].VPC]
 }
 
 // taken stands for the attachment of a piece that somebody has: which one that is, the hosts know.
@@ -479,10 +557,10 @@ func add(s *recordv1alpha1.AddressPortsSpec, b nat.Block, host string, endpoint 
 }
 
 // end deletes the record of each address that does not serve the NATGateway any more and of which nobody has or had ports. Then its
-// IPAddress is free (addressUser). That of an interface goes also while the interface has it, but is on no host: the next piece makes it anew.
+// IPAddress is free (addressUser). That of an interface goes also while the interface has it, but is on no host: the next piece makes it anew. So does that of a pool.
 func (p *pass) end(ctx context.Context) error {
 	for _, e := range p.entries() {
-		if len(e.Spec.Pieces) == 0 && !p.uses.Has(e.Spec.Address) {
+		if len(e.Spec.Pieces) == 0 && (!p.uses.Has(e.Spec.Address) || p.shared != nil) {
 			if err := p.n.book.drop(ctx, e.AddressPorts); err != nil {
 				return err
 			}
