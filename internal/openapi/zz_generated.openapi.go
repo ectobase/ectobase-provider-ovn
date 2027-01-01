@@ -231,7 +231,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerState(ref commo
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "BalancerState is a LoadBalancer for the hosts that have a VM in its VPC. Its name is the UID of the LoadBalancer.",
+				Description: "BalancerState is a LoadBalancer for the hosts that have a VM in its VPC. Its name is the UID of the LoadBalancer.\n\nOf a public one, a forwarder sends a new connection to a target that passed the check of that port and family, and what belongs to one that it remembers to that target for as long as the list has it. That says who gets connections, and not who may use the address. That is up to the HostPorts: a host takes a connection only for a target that runs there, and only while it has the address for this load balancer.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -321,7 +321,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateSpec(ref c
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "BalancerStateSpec is what a host needs to know of a LoadBalancer.",
+				Description: "BalancerStateSpec is what a host needs to know of a LoadBalancer, and a forwarder of a public one.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"vpc": {
@@ -334,9 +334,15 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateSpec(ref c
 					},
 					"subnet": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Subnet is the UID of the Subnet that its addresses are from.",
-							Default:     "",
+							Description: "Subnet is the UID of the Subnet that its addresses are from. Empty: they are public.",
 							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"public": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Public: its addresses are of an AddressPool, and clients reach it from outside, through the forwarders. They list and watch by it (the field selector spec.public=true).",
+							Type:        []string{"boolean"},
 							Format:      "",
 						},
 					},
@@ -419,7 +425,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateSpec(ref c
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Targets are the places. Each host chooses one by the addresses and ports of a connection, so all choose the same. A target keeps its place, also while it is not healthy.",
+							Description: "Targets are the places. Each host chooses one by the addresses and ports of a connection, so all choose the same. A target keeps its place, also while it is not healthy. In a public one the forwarders choose: no place is empty there, and the order says nothing.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -431,7 +437,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerStateSpec(ref c
 						},
 					},
 				},
-				Required: []string{"vpc", "subnet", "addresses", "ports"},
+				Required: []string{"vpc", "addresses", "ports"},
 			},
 		},
 		Dependencies: []string{
@@ -443,7 +449,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerTarget(ref comm
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "BalancerTarget is a place in the list of targets.",
+				Description: "BalancerTarget is a place in the list of targets. What follows after healthy is only in a public one.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"endpoint": {
@@ -476,6 +482,27 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_BalancerTarget(ref comm
 									},
 								},
 							},
+						},
+					},
+					"host": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Host is the name of the TunnelHost where it is on the network, and changes at the switch of a live move. Empty: it is nowhere, and gets nothing. Whether that host is dropped, its TunnelHost says.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"mac": {
+						SchemaProps: spec.SchemaProps{
+							Description: "MAC is that of the interface, and there if host is. Forwarders send from it, to the MAC of the host: so the host knows which target was chosen. It never changes.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"leaving": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Leaving: it is no target any more, and gets no new connection, so healthy is empty. Its open ones go on until it is not in the list any more. Then the host ends what is left of them, and a forwarder forgets them.",
+							Type:        []string{"boolean"},
+							Format:      "",
 						},
 					},
 				},
@@ -1049,7 +1076,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref common.Re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these ports until the host said that it closed them, and some time after that. Or it is a whole address, which is an interface's own: then another host may have it too, for the same interface or for another one of the VPC (AddressPorts).",
+				Description: "HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these ports until the host said that it closed them, and some time after that. Or it is a whole address, which is an interface's own: then another host may have it too, for the same interface or for another one of the VPC (AddressPorts). Or it is that of a public load balancer, which several hosts have.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"address": {
@@ -1087,21 +1114,27 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref common.Re
 					"endpoint": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Endpoint is the name of the Endpoint of the interface. A forwarder does not need it.",
-							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"balancer": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Balancer is the name of the BalancerState whose address it is, in place of endpoint. Such a piece is a whole one, each host with a target has one, and it is Open or Closing. A forwarder lets that host send as the address, and sends nothing there for this piece: what comes from outside goes by the BalancerState.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 					"state": {
 						SchemaProps: spec.SchemaProps{
-							Description: "State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as the piece is here. But what comes from outside for a whole one it sends only to a host where that is Open, and of several to the one with the highest giving.",
+							Description: "State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as the piece is here. But what comes from outside for a whole one of an interface it sends only to a host where that is Open, and of several to the one with the highest giving.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
 						},
 					},
 				},
-				Required: []string{"address", "first", "ports", "giving", "endpoint", "state"},
+				Required: []string{"address", "first", "ports", "giving", "state"},
 			},
 		},
 	}
@@ -1111,7 +1144,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPorts(ref common.Re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostPorts has the pieces of public addresses that the VMs of a host get out by: ports of a NATGateway (NATDedicated), or a whole address of their own, which VMs are also reached at from outside, if their groups let that in. There is one for each host, also for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a HostState is written every few seconds.\n\nThe host goes by its own one alone:\n  - It opens a piece that is new here for that interface, and for no other.\n  - It closes at once what it has and this does not name with the same address, ports, giving and endpoint. That comes before\n    it says in HostState.status.applied that it is up to the version of this: so whoever reads there that a host has\n    applied something of this life of the store knows that it has nothing left from another life.\n  - Without contact it keeps what it has, and says later what it closed.\n  - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.\n\nA forwarder follows all of them, and goes by nothing else to find a host:\n  - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.\n  - From a host, it lets out only what has an address and a port of a piece of that host as its source.\n  - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that\n    has not yet closed what it had before.\n  - What it has may be old: then a host drops what is neither for a connection that it knows nor for a whole address that it has. So\n    nobody waits for a forwarder, but for one time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).\n  - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner\n    when its range is taken from the pool.",
+				Description: "HostPorts has the pieces of public addresses that the VMs of a host get out by: ports of a NATGateway (NATDedicated), or a whole address of their own or of a load balancer, which VMs are also reached at from outside, if their groups let that in. There is one for each host, also for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a HostState is written every few seconds.\n\nThe host goes by its own one alone:\n  - It opens a piece that is new here for that interface, and for no other.\n  - It closes at once what it has and this does not name with the same address, ports, giving and endpoint. That comes before\n    it says in HostState.status.applied that it is up to the version of this: so whoever reads there that a host has\n    applied something of this life of the store knows that it has nothing left from another life.\n  - Without contact it keeps what it has, and says later what it closed.\n  - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.\n\nA forwarder follows all of them, and goes by nothing else to find a host:\n  - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.\n  - From a host, it lets out only what has an address and a port of a piece of that host as its source.\n  - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that\n    has not yet closed what it had before.\n  - It looks for a whole address of an interface first, then for a public BalancerState, and then for ports.\n  - What it has may be old: then a host drops what is neither for a connection that it knows nor for a whole address that it has. So\n    nobody waits for a forwarder, but for one time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).\n  - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner\n    when its range is taken from the pool.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -2583,7 +2616,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_Forwarder(ref common.Referenc
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Forwarder is a machine between the hosts and the outside, for public addresses. It is the operator's, and in no namespace. All of them do the same work at the same time, and none has an address of its own to pass on: so one more or one less needs no change elsewhere.\n\nIts name is a DNS label, and has to be in its certificate as forwarder:<name>, from the CA for forwarders. It reads its own Forwarder, every TunnelHost, HostPorts and AddressPool, and the History, and writes only the status of its own Forwarder.\n\nThe hosts know it by a TunnelHost of the same name, or by that of its host. It stops when this object is deleted: it takes its routes back at once, passes packets on for 10 more seconds, and its TunnelHost goes after that. If there is none for it after a restore, its table is an old one that nobody waits for: it passes nothing on from the moment it sees that.",
+				Description: "Forwarder is a machine between the hosts and the outside, for public addresses. It is the operator's, and in no namespace. All of them do the same work at the same time, and none has an address of its own to pass on: so one more or one less needs no change elsewhere.\n\nIts name is a DNS label, and has to be in its certificate as forwarder:<name>, from the CA for forwarders. It reads its own Forwarder, every TunnelHost, HostPorts and AddressPool, the BalancerStates of public load balancers, and the History, and writes only the status of its own Forwarder.\n\nThe hosts know it by a TunnelHost of the same name, or by that of its host. It stops when this object is deleted: it takes its routes back at once, passes packets on for 10 more seconds, and its TunnelHost goes after that. If there is none for it after a restore, its table is an old one that nobody waits for: it passes nothing on from the moment it sees that.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -3082,7 +3115,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancer(ref common.Refer
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "LoadBalancer has an address in a VPC, and spreads the connections to it over its targets. Only the VMs of the VPC reach it. A target sees the address of the client, and its SecurityGroups have to let that in.",
+				Description: "LoadBalancer has an address in a VPC, and spreads the connections to it over its targets. Only the VMs of the VPC reach it, or everybody if it has a poolRef. A target sees the address of the client, and its SecurityGroups have to let that in.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -3232,6 +3265,13 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerSpec(ref common.R
 							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
 						},
 					},
+					"poolRef": {
+						SchemaProps: spec.SchemaProps{
+							Description: "PoolRef, which cannot be used yet, names the AddressPool that its addresses are from, in place of subnetRef. Then they are public, and everybody outside reaches it, as far as the SecurityGroups of the targets allow. It cannot be changed.",
+							Default:     map[string]interface{}{},
+							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
+						},
+					},
 					"addresses": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -3239,7 +3279,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerSpec(ref common.R
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Addresses are the names of IPAddresses of the subnet, at most one of each family, and the load balancer has only these. Without any it gets a free one of each family of the subnet, which goes with it. They cannot be changed.",
+							Description: "Addresses are the names of IPAddresses of the subnet or the pool, at most one of each family, and the load balancer has only these. Without any it gets a free one of each family of the subnet or the pool, which goes with it. They cannot be changed.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -3289,8 +3329,15 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerSpec(ref common.R
 							Format:      "",
 						},
 					},
+					"drainSeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DrainSeconds is only for one with a poolRef: how long the open connections of a target go on after it was taken from the targets. It gets no new ones from then on. Default 300. 0: they end at once. At most 86400.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
-				Required: []string{"vpcRef", "subnetRef", "ports", "targets"},
+				Required: []string{"vpcRef", "ports", "targets"},
 			},
 		},
 		Dependencies: []string{
@@ -4585,7 +4632,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPiece(ref common.Re
 					},
 					"endpoint": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Endpoint is the UID of the NetworkInterface that has it, or had it last.",
+							Description: "Endpoint is the UID of the NetworkInterface that has it, or had it last. If the address is of a LoadBalancer, it is the UID of that.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -4712,7 +4759,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsSpec(ref commo
 					},
 					"owner": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a NATGateway, or of the VPC (status.id) if it is an own address of VMs. They cannot be changed: for somebody else the last piece has to be gone, and this object with it. So as long as an own address waits, this says which VPC had it last.",
+							Description: "Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a NATGateway or a LoadBalancer, or of the VPC (status.id) if it is an own address of VMs. They cannot be changed: for somebody else the last piece has to be gone, and this object with it. So as long as an own address waits, this says which VPC had it last.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -4739,7 +4786,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsSpec(ref commo
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free. Those of a VPC are all whole, and of several that do not wait, each is on another host. The one with the highest giving is of the VM that has the address now. A live move needs two for the same interface. For another interface of the VPC there is a new one once each host of the others closed it, is deleted or is cut off. The controller sees to that: this record does not say who is cut off.",
+							Description: "Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free. Those of a VPC are all whole, and of several that do not wait, each is on another host. The one with the highest giving is of the VM that has the address now. A live move needs two for the same interface. For another interface of the VPC there is a new one once each host of the others closed it, is deleted or is cut off. The controller sees to that: this record does not say who is cut off. Those of a LoadBalancer are whole too, one for each host with a target.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

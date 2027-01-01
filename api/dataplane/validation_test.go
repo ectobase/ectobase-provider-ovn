@@ -324,8 +324,51 @@ func TestBalancerState(t *testing.T) {
 		change(&b.Spec)
 		wants(t, b.ValidateUpdate(ctx, good), name)
 	}
-	if got := good.SelectableFields().Get("spec.vpc"); got != "v" {
-		t.Errorf("spec.vpc = %q", got)
+	if got := good.SelectableFields(); got.Get("spec.vpc") != "v" || got.Get("spec.public") != "false" {
+		t.Errorf("one can select by %v", got)
+	}
+}
+
+func TestPublicBalancerState(t *testing.T) {
+	ctx := context.Background()
+	check := Check{Family: "IPv4", Protocol: "TCP", Port: 8443}
+	good := &BalancerState{Spec: BalancerStateSpec{VPC: "v", Public: true, Addresses: []string{"198.51.100.7", "2001:db8::7"},
+		Ports: []BalancerPort{{Protocol: "TCP", Port: 443, TargetPort: 8443}},
+		Targets: []BalancerTarget{{Endpoint: "a", Attachment: "x", Healthy: []Check{check}, Host: "c.h", MAC: MAC(1_000_001, 2)},
+			{Endpoint: "b", Host: "c.h", MAC: MAC(1_000_001, 3), Leaving: true}, {Endpoint: "c"}}}}
+	for name, c := range map[string]struct {
+		change func(*BalancerStateSpec)
+		want   string
+	}{
+		"good":                       {func(*BalancerStateSpec) {}, ""},
+		"no targets":                 {func(s *BalancerStateSpec) { s.Targets = nil }, ""},
+		"of a Subnet":                {func(s *BalancerStateSpec) { s.Subnet = "s" }, "spec.subnet: Forbidden"},
+		"an empty place":             {func(s *BalancerStateSpec) { s.Targets[2].Endpoint = "" }, "spec.targets[2].endpoint: Required"},
+		"a host without a MAC":       {func(s *BalancerStateSpec) { s.Targets[2].Host = "c.h" }, "spec.targets[2]: Invalid"},
+		"a MAC without a host":       {func(s *BalancerStateSpec) { s.Targets[2].MAC = MAC(1_000_001, 4) }, "spec.targets[2]: Invalid"},
+		"a host that is none":        {func(s *BalancerStateSpec) { s.Targets[0].Host = "h" }, "spec.targets[0].host"},
+		"a MAC that is none":         {func(s *BalancerStateSpec) { s.Targets[0].MAC = "02:0f" }, "spec.targets[0].mac"},
+		"another form of a MAC":      {func(s *BalancerStateSpec) { s.Targets[0].MAC = "02-0f-42-41-00-02" }, "spec.targets[0].mac"},
+		"it leaves, and gets more":   {func(s *BalancerStateSpec) { s.Targets[0].Leaving = true }, "spec.targets[0].healthy: Forbidden"},
+		"it is nowhere, and healthy": {func(s *BalancerStateSpec) { s.Targets[2].Healthy = []Check{check} }, "spec.targets[2].healthy: Forbidden"},
+		"inside a VPC": {func(s *BalancerStateSpec) {
+			s.Public, s.Subnet, s.Targets = false, "s", []BalancerTarget{{Endpoint: "a", Leaving: true}}
+		}, "spec.targets[0]: Forbidden"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := good.DeepCopy()
+			c.change(&b.Spec)
+			wants(t, b.Validate(ctx), c.want)
+		})
+	}
+	inside := good.DeepCopy()
+	inside.Spec.Public, inside.Spec.Subnet, inside.Spec.Targets = false, "s", nil
+	wants(t, inside.ValidateUpdate(ctx, good), "spec.public")
+	moved := good.DeepCopy()
+	moved.Spec.Targets[0].Host = "c.i"
+	wants(t, moved.ValidateUpdate(ctx, good), "")
+	if got := good.SelectableFields().Get("spec.public"); got != "true" {
+		t.Errorf("spec.public = %q", got)
 	}
 }
 

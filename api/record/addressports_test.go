@@ -138,3 +138,35 @@ func TestOwnAddress(t *testing.T) {
 		t.Run(name, func(t *testing.T) { wants(t, c.is.ValidateUpdate(ctx, c.was), c.want) })
 	}
 }
+
+// An address of a load balancer is a whole piece on each host with a target.
+func TestBalancersAddress(t *testing.T) {
+	ctx := context.Background()
+	of := func(given int64, pieces ...AddressPiece) *AddressPorts {
+		a := addressPorts(given, pieces...)
+		a.Spec.Owner, a.Spec.Object = "b", ClaimObject("LoadBalancer", "shop", "web")
+		return a
+	}
+	on := func(host string, giving int64) AddressPiece {
+		return AddressPiece{Ports: dataplane.AllPorts, Giving: giving, Host: host, Endpoint: "b"}
+	}
+	target := on("c.h", 1)
+	target.Endpoint = "e"
+	for name, c := range map[string]struct {
+		ports *AddressPorts
+		want  string
+	}{
+		"no target yet":          {of(0), ""},
+		"two hosts":              {of(2, on("c.h", 1), on("c.i", 2)), ""},
+		"a target is back there": {of(3, waits(on("c.h", 1)), on("c.i", 2), on("c.h", 3)), ""},
+		"twice on one host":      {of(2, on("c.h", 1), on("c.h", 2)), "spec.pieces[1]: Invalid"},
+		"some ports of it":       {of(1, AddressPiece{First: 1024, Ports: 64, Giving: 1, Host: "c.h", Endpoint: "b"}), "spec.pieces[0].ports"},
+		"a target's":             {of(1, target), "spec.pieces[0].endpoint"},
+	} {
+		t.Run(name, func(t *testing.T) { wants(t, c.ports.Validate(ctx), c.want) })
+	}
+	wants(t, of(2, waits(on("c.h", 1)), on("c.i", 2)).ValidateUpdate(ctx, of(1, waits(on("c.h", 1)))), "")
+	wants(t, of(2, on("c.i", 2)).ValidateUpdate(ctx, of(1, on("c.h", 1))), "spec.pieces: Forbidden")
+	wants(t, of(0).ValidateUpdate(ctx, ownAddress(0)), "spec.owner")
+	wants(t, addressPorts(0).ValidateUpdate(ctx, of(0)), "spec.owner")
+}

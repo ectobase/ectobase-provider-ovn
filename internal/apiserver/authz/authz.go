@@ -4,7 +4,7 @@
 // Package authz says who may do what. For a user central's API server has asked before it
 // forwards, so that is not asked again: what is here holds for every user, whatever central's
 // roles say. A host reads what concerns it, and writes only the status of its own HostState and HostPorts. A forwarder
-// reads where the hosts are and which ports they have, and writes only the status of its own Forwarder.
+// reads where the hosts are, which ports they have and which public load balancers there are, and writes only the status of its own Forwarder.
 package authz
 
 import (
@@ -98,6 +98,8 @@ func forwarderMay(name string, a authorizer.Attributes) (bool, string) {
 		return own(name, a), "a forwarder reads only its own Forwarder, and writes only the status of that"
 	case dataplane.GroupName + "/tunnelhosts", dataplane.GroupName + "/hostports", ovn.GroupName + "/addresspools", record.GroupName + "/histories":
 		return a.GetSubresource() == "" && reads(a), "a forwarder only reads it"
+	case dataplane.GroupName + "/balancerstates":
+		return a.GetSubresource() == "" && reads(a) && selected(a, "spec.public") == "true", "a forwarder lists and watches the public ones"
 	}
 	return false, "a forwarder may not do that"
 }

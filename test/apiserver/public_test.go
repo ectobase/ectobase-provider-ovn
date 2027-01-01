@@ -14,6 +14,16 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 )
 
+// Nobody gets a load balancer for the outside from this version.
+func TestPublicBalancersAreNotOffered(t *testing.T) {
+	b := &v1alpha1.LoadBalancer{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "not-offered"}, Spec: v1alpha1.LoadBalancerSpec{
+		VPCRef: v1alpha1.LocalReference{Name: "main"}, PoolRef: v1alpha1.LocalReference{Name: "internet"}, Ports: []v1alpha1.LoadBalancerPort{{Protocol: v1alpha1.ProtocolTCP, Port: 443}},
+		Targets: metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}}
+	if err := env.controller(t).Create(t.Context(), b); !saysNo(err, "spec.poolRef: Forbidden: this version does not offer public load balancers yet") {
+		t.Error(err)
+	}
+}
+
 func TestPublicAddresses(t *testing.T) {
 	c := env.controller(t)
 	in := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: "default", Name: name} }

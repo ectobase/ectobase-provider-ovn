@@ -207,8 +207,11 @@ func (o *History) ValidateUpdate(ctx context.Context, old runtime.Object) field.
 // AddressPortsName is the name of the AddressPorts of a public address.
 func AddressPortsName(address string) string { return inName(address) }
 
-// own says whether the address is one of VMs of their own, each with all of its ports: then a VPC owns it.
-func (s *AddressPortsSpec) own() bool { return strings.HasPrefix(s.Object, "VPC/") }
+// balancers says whether the address is one of a load balancer.
+func (s *AddressPortsSpec) balancers() bool { return strings.HasPrefix(s.Object, "LoadBalancer/") }
+
+// whole says whether all pieces have all ports: the address is one of VMs of their own, and then a VPC owns it, or of a load balancer.
+func (s *AddressPortsSpec) whole() bool { return strings.HasPrefix(s.Object, "VPC/") || s.balancers() }
 
 // Validate checks an AddressPorts.
 func (o *AddressPorts) Validate(context.Context) field.ErrorList {
@@ -227,6 +230,8 @@ func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 		errs = append(errs, dataplane.ValidateHostName(x.Host, p.Child("host"))...)
 		if x.Endpoint == "" {
 			errs = append(errs, field.Required(p.Child("endpoint"), ""))
+		} else if o.Spec.balancers() && string(x.Endpoint) != o.Spec.Owner {
+			errs = append(errs, field.Invalid(p.Child("endpoint"), x.Endpoint, "must be spec.owner, the load balancer"))
 		}
 		switch g := p.Child("giving"); {
 		case x.Giving < 1 || x.Giving > o.Spec.Given:
@@ -240,8 +245,8 @@ func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 			continue
 		}
 		whole := x.Ports == dataplane.AllPorts
-		if whole != o.Spec.own() {
-			errs = append(errs, field.Invalid(p.Child("ports"), x.Ports, fmt.Sprintf("must be %d if the address is of a VPC, and less if not", dataplane.AllPorts)))
+		if whole != o.Spec.whole() {
+			errs = append(errs, field.Invalid(p.Child("ports"), x.Ports, fmt.Sprintf("must be %d if the address is of a VPC or a LoadBalancer, and less if not", dataplane.AllPorts)))
 			continue
 		}
 		if whole {
@@ -263,8 +268,8 @@ func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 }
 
 // ValidateUpdate keeps the ports of a piece from everybody else until it has waited: it goes only once it waits, and that is a write of
-// its own. In the same write only the interface that had it gets some of these ports, on the same host. An own address
-// waits only for other VPCs, and the owner keeps it from those.
+// its own. In the same write only the interface that had it gets some of these ports, on the same host. A whole address
+// waits only for other owners, and this object keeps it from those.
 func (o *AddressPorts) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	errs, was, pieces := o.Validate(ctx), old.(*AddressPorts).Spec, specPath.Child("pieces")
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Owner, was.Owner, specPath.Child("owner"))...)
@@ -304,7 +309,7 @@ func (o *AddressPorts) ValidateUpdate(ctx context.Context, old runtime.Object) f
 		if x.Giving <= was.Given {
 			errs = append(errs, field.Invalid(pieces.Index(i).Child("giving"), x.Giving, fmt.Sprintf("a new one is above %d", was.Given)))
 		}
-		for at := x.First; !o.Spec.own() && at < x.First+x.Ports && at < dataplane.AllPorts; at += dataplane.SmallestPiece {
+		for at := x.First; !o.Spec.whole() && at < x.First+x.Ports && at < dataplane.AllPorts; at += dataplane.SmallestPiece {
 			if w, ok := had[at]; ok && (w.Endpoint != x.Endpoint || w.Host != x.Host) {
 				errs = append(errs, field.Forbidden(pieces.Index(i), fmt.Sprintf("the ports of giving %d are not free yet", w.Giving)))
 				break

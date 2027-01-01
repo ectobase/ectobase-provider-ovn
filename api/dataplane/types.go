@@ -207,7 +207,7 @@ type CheckSource struct {
 	Addresses []string
 }
 
-// BalancerTarget is a place in the list of targets.
+// BalancerTarget is a place in the list of targets. What follows after healthy is only in a public one.
 type BalancerTarget struct {
 	// Endpoint is the name of the Endpoint that has the place. Empty: nobody has it, and others fill it.
 	Endpoint types.UID
@@ -215,15 +215,27 @@ type BalancerTarget struct {
 	Attachment string
 	// Healthy are the checks that it passed. Without the one of a port, others fill its place there.
 	Healthy []Check
+	// Host is the name of the TunnelHost where it is on the network, and changes at the switch of a live move. Empty: it is nowhere, and gets
+	// nothing. Whether that host is dropped, its TunnelHost says.
+	Host string
+	// MAC is that of the interface, and there if host is. Forwarders send from it, to the MAC of the host: so the host knows which target was
+	// chosen. It never changes.
+	MAC string
+	// Leaving: it is no target any more, and gets no new connection, so healthy is empty. Its open ones go on until it is not in the list any
+	// more. Then the host ends what is left of them, and a forwarder forgets them.
+	Leaving bool
 }
 
-// BalancerStateSpec is what a host needs to know of a LoadBalancer.
+// BalancerStateSpec is what a host needs to know of a LoadBalancer, and a forwarder of a public one.
 type BalancerStateSpec struct {
 	// VPC is the UID of its VPC. A host lists and watches by it (the field selector
 	// spec.vpc).
 	VPC types.UID
-	// Subnet is the UID of the Subnet that its addresses are from.
+	// Subnet is the UID of the Subnet that its addresses are from. Empty: they are public.
 	Subnet types.UID
+	// Public: its addresses are of an AddressPool, and clients reach it from outside, through the forwarders. They list and watch by it (the
+	// field selector spec.public=true).
+	Public bool
 	// Addresses are its addresses, at most one of each family.
 	Addresses []string
 	// Ports are the ports that it takes connections at.
@@ -235,7 +247,8 @@ type BalancerStateSpec struct {
 	// Sources are where the health checks come from, for each subnet with a target.
 	Sources []CheckSource
 	// Targets are the places. Each host chooses one by the addresses and ports of a connection, so all
-	// choose the same. A target keeps its place, also while it is not healthy.
+	// choose the same. A target keeps its place, also while it is not healthy. In a public one the forwarders choose: no place is empty there, and
+	// the order says nothing.
 	Targets []BalancerTarget
 }
 
@@ -243,6 +256,10 @@ type BalancerStateSpec struct {
 
 // BalancerState is a LoadBalancer for the hosts that have a VM in its VPC. Its name is the UID of the
 // LoadBalancer.
+//
+// Of a public one, a forwarder sends a new connection to a target that passed the check of that port and family, and what belongs to one that it
+// remembers to that target for as long as the list has it. That says who gets connections, and not who may use the address. That is up to
+// the HostPorts: a host takes a connection only for a target that runs there, and only while it has the address for this load balancer.
 type BalancerState struct {
 	metav1.TypeMeta
 	metav1.ObjectMeta
@@ -470,7 +487,8 @@ const (
 
 // HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these
 // ports until the host said that it closed them, and some time after that. Or it is a whole address, which is an interface's own: then
-// another host may have it too, for the same interface or for another one of the VPC (AddressPorts).
+// another host may have it too, for the same interface or for another one of the VPC (AddressPorts). Or it is that of a public load balancer, which
+// several hosts have.
 type HostPiece struct {
 	// Address is the public address.
 	Address string
@@ -485,8 +503,12 @@ type HostPiece struct {
 	Giving int64
 	// Endpoint is the name of the Endpoint of the interface. A forwarder does not need it.
 	Endpoint types.UID
+	// Balancer is the name of the BalancerState whose address it is, in place of endpoint. Such a piece is a whole one, each host with a target
+	// has one, and it is Open or Closing. A forwarder lets that host send as the address, and sends nothing there for this piece: what comes
+	// from outside goes by the BalancerState.
+	Balancer types.UID
 	// State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as
-	// the piece is here. But what comes from outside for a whole one it sends only to a host where that is Open, and of several to
+	// the piece is here. But what comes from outside for a whole one of an interface it sends only to a host where that is Open, and of several to
 	// the one with the highest giving.
 	State PieceState
 }
@@ -533,7 +555,7 @@ type HostPortsStatus struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // HostPorts has the pieces of public addresses that the VMs of a host get out by: ports of a NATGateway (NATDedicated), or a whole address
-// of their own, which VMs are also reached at from outside, if their groups let that in. There is one for each host, also
+// of their own or of a load balancer, which VMs are also reached at from outside, if their groups let that in. There is one for each host, also
 // for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a
 // HostState is written every few seconds.
 //
@@ -550,6 +572,7 @@ type HostPortsStatus struct {
 //   - From a host, it lets out only what has an address and a port of a piece of that host as its source.
 //   - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that
 //     has not yet closed what it had before.
+//   - It looks for a whole address of an interface first, then for a public BalancerState, and then for ports.
 //   - What it has may be old: then a host drops what is neither for a connection that it knows nor for a whole address that it has. So
 //     nobody waits for a forwarder, but for one time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).
 //   - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner
