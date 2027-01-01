@@ -12,6 +12,7 @@
 #   go-on       all of them still work
 #   new-ones    and so do new ones, each of them
 #   third       edge-3 is there for the first time
+#   ask_all_the_time, one_less   two VMs open something new all the time. Then a forwarder is gone, and it says for how long some of that had no answer
 #   first       a VM asks a server that answers late too
 #   late        it goes, answers for it still come, and another VM gets its ports and asks the same server from the same ports
 #   out-of-date edge-3 hears nothing of that: nobody gets what is for somebody else
@@ -450,6 +451,18 @@ without_answer() {
     [[ $says =~ lost\ ([0-9]+)\ .*of\ ([0-9]+)\ none\ ([0-9]+) ]] || fail "$1, $vm says: $says"
     say "$1, new connections of $vm had no answer for ${BASH_REMATCH[1]} ms at most: ${BASH_REMATCH[3]} of ${BASH_REMATCH[2]}"
     [ "${BASH_REMATCH[1]}" -le "$without" ] || fail "$1, $vm had no way out for new connections for ${BASH_REMATCH[1]} ms"
+  done
+}
+# one_less: a forwarder is gone, and the others are not. So some of the new ones have no answer as long as anybody still sends to it: the router outside,
+# or a host. Each of them has to hear of it within this many milliseconds.
+missing=3000
+one_less() {
+  local vm says
+  for vm in one/web one/app; do
+    says=$(guest "$vm" "CARRY=/tmp/new /carry gap")
+    [[ $says =~ of\ ([0-9]+)\ none\ ([0-9]+)\ within\ ([0-9]+) ]] || fail "with one forwarder less, $vm says: $says"
+    say "with one forwarder less, ${BASH_REMATCH[2]} of ${BASH_REMATCH[1]} new connections of $vm had no answer, within ${BASH_REMATCH[3]} ms"
+    [ "${BASH_REMATCH[3]}" -le "$missing" ] || fail "some new connections of $vm had no answer for ${BASH_REMATCH[3]} ms"
   done
 }
 pool_works() { [ "$(guest "$1" "CARRY=/tmp/pool /carry ask" | tr " " "\n" | awk -F= 'NF == 2 && $1 == $2' | wc -l)" = 20 ]; }

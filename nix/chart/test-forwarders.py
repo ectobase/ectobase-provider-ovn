@@ -81,7 +81,7 @@ def spread():
 
 
 def away():
-    """A forwarder loses its power, and comes back. Then another one is there for the first time."""
+    """A forwarder loses its power, and comes back. Then another one is there for the first time, and loses its Open vSwitch."""
     part("connect")
     edge2.crash()
     part("go-on")
@@ -95,6 +95,32 @@ def away():
     container(edge3, "edge-3", "docker")
     part("third")
     announced("edge-1", "edge-2", "edge-3")
+    part("go-on")
+    part("new-ones")
+    switch_away()
+
+
+def switch_away():
+    """Open vSwitch of edge-3 is killed, and its agent is not. What is in the kernel passes packets on for a while, and nothing new gets in."""
+    def flows(machine, program):
+        """How many the forwarder has there. All have the same ones."""
+        container = machine.succeed(f"{program} ps -q --filter label=com.docker.compose.service=vswitchd").strip()
+        says = machine.succeed(f"{program} exec {container} ovs-ofctl -O OpenFlow15 dump-aggregate br-edge")
+        return int(says.split("flow_count=")[1].split()[0])
+
+    print(f"edge-3 has {flows(edge3, 'docker')} flows, and edge-2 has {flows(edge2, 'podman')}", flush=True)
+    part("ask_all_the_time")
+    edge3.succeed("cd /run/forwarder && docker-compose kill vswitchd")
+    announced("edge-1", "edge-2")
+    part("go-on")
+    part("one_less")
+    part("new-ones")
+    edge3.succeed("cd /run/forwarder && docker-compose start vswitchd")
+    before = flows(edge2, "podman")
+    announced("edge-1", "edge-2", "edge-3")
+    has, after = flows(edge3, "docker"), flows(edge2, "podman")
+    assert has >= min(before, after), f"edge-3 takes part with {has} flows, and edge-2 has {before} and then {after}"
+    print(f"edge-3 takes part again with {has} flows, and edge-2 has {after}", flush=True)
     part("go-on")
     part("new-ones")
 

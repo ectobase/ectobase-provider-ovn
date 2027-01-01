@@ -19,7 +19,8 @@
 //	carry names                       says how many answers named got, and which others than its own
 //	carry beat ADDRESS PORT           sends a UDP packet every 10 ms, from one port
 //	carry new ADDRESS PORT LISTEN [MS]  sends one every 50 ms, or MS, each from another port, and hears at the port LISTEN what beat sends
-//	carry gap                         has new end, and say for how long it heard nothing from beat, and for how long nobody answered
+//	carry gap                         has new end, and say for how long it heard nothing from beat, and for how long nobody answered. Of all it asked, so many
+//	                                  had no answer, within so many ms from the first of these to the last
 //	carry flood ADDRESS PORT SECONDS RATE  sends so many UDP packets a second, from random addresses of 198.18.0.0/15
 //
 // Of each that is told something by another one, only one can run at a time, or CARRY names another socket for it.
@@ -440,11 +441,17 @@ func fresh(address string, port, at int, every time.Duration) error {
 			}
 		}
 		since, none, all := time.Time{}, 0, 0
+		var first, last time.Time // that had no answer, whoever had one in between
 		for _, q := range asked {
 			if time.Since(q.at) < patience {
 				break // its answer may still come
 			}
 			all++
+			if !q.answered {
+				if last = q.at; first.IsZero() {
+					first = q.at
+				}
+			}
 			switch {
 			case !q.answered && since.IsZero():
 				since, none = q.at, none+1
@@ -464,7 +471,7 @@ func fresh(address string, port, at int, every time.Duration) error {
 		if lost == 0 {
 			works = back
 		}
-		_, _ = fmt.Fprintf(out, "silent %d lost %d after %d of %d none %d\n", silent.Milliseconds(), lost.Milliseconds(), works.Sub(back).Milliseconds(), all, none)
+		_, _ = fmt.Fprintf(out, "silent %d lost %d after %d of %d none %d within %d\n", silent.Milliseconds(), lost.Milliseconds(), works.Sub(back).Milliseconds(), all, none, last.Sub(first).Milliseconds())
 		return true
 	})
 }
