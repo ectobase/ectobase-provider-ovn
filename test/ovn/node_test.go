@@ -154,6 +154,7 @@ func newProvider(t *testing.T, flags ...string) *provider {
 		at := strings.Trim(strings.TrimSpace(on(t, h, "ovs-vsctl", "get", "open_vswitch", ".", "external_ids:ovn-encap-ip")), `"`)
 		name := "a." + h
 		p.create(&v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.TunnelHostSpec{Address: at}},
+			&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: name}},
 			&v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostStateSpec{VPCs: []types.UID{theVPC, otherNetwork.vpc}}})
 		p.rename(h, name)
 		t.Cleanup(func() { p.rename(h, h) })

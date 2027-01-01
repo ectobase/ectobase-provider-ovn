@@ -217,6 +217,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 			Table:   func() error { return node.ConnectionTable(o.sysctl) },
 			Filled:  o.filled,
 			NAT:     o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
+			Look:     forward.Forwarders,
 			Renew:    o.renew,
 			Patience: o.patience,
 			Limits:   o.limits,

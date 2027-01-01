@@ -74,6 +74,8 @@ type record struct {
 	Subjects map[string]subject.SubjectState `json:"subjects,omitempty"`
 	// Applied is the last version that was in effect. The agent takes no older one of the same history.
 	Applied *v1alpha1.Version `json:"applied,omitempty"`
+	// Ports are the pieces of public addresses. Nil: this boot of the host has not seen yet what the provider says.
+	Ports *ports `json:"ports,omitempty"`
 	// NAT is who has which ports of the host, for the way out. Nil: nobody, and nobody had.
 	NAT *nat.Record `json:"nat,omitempty"`
 }

@@ -33,7 +33,7 @@ import (
 )
 
 // follower keeps copies of what the provider tells this host: its HostState, the History, all
-// TunnelHosts, and for each VPC of the HostState its VPCState, its Endpoints, its GroupStates and its BalancerStates.
+// TunnelHosts, its HostPorts, and for each VPC of the HostState its VPCState, its Endpoints, its GroupStates and its BalancerStates.
 type follower struct {
 	host string
 	api  client.WithWatch
@@ -48,6 +48,7 @@ type follower struct {
 	history    string // that the feeds below were started in
 	histories  *feed
 	own, hosts *feed
+	ports      *feed                  // the own HostPorts
 	vpcs       map[types.UID][4]*feed // VPCState, Endpoints, GroupStates and BalancerStates
 }
 
@@ -115,6 +116,12 @@ func (c counted) put(o any, put func(any) error) error {
 	before, ok := old.(*v1alpha1.HostState)
 	if now, is := o.(*v1alpha1.HostState); had && ok && is && before.UID == now.UID && equality.Semantic.DeepEqual(before.Spec, now.Spec) {
 		return err
+	}
+	// It also writes that of its HostPorts.
+	if before, ok := old.(*v1alpha1.HostPorts); had && ok {
+		if now, is := o.(*v1alpha1.HostPorts); is && before.UID == now.UID && equality.Semantic.DeepEqual(before.Spec, now.Spec) {
+			return err
+		}
 	}
 	c.changed()
 	return err
@@ -208,7 +215,7 @@ func (f *follower) hostState() *v1alpha1.HostState {
 func (f *follower) feedsLocked() []*feed {
 	var all []*feed
 	if f.own != nil {
-		all = append(all, f.own, f.hosts)
+		all = append(all, f.own, f.hosts, f.ports)
 	}
 	for _, v := range f.vpcs {
 		all = append(all, v[:]...)
@@ -226,6 +233,23 @@ func (f *follower) hostStateLocked() *v1alpha1.HostState {
 	return nil
 }
 
+// hostPorts returns the own HostPorts, or nil.
+func (f *follower) hostPorts() *v1alpha1.HostPorts {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hostPortsLocked()
+}
+
+func (f *follower) hostPortsLocked() *v1alpha1.HostPorts {
+	if f.ports == nil {
+		return nil
+	}
+	for _, o := range f.ports.items.List() {
+		return o.(*v1alpha1.HostPorts)
+	}
+	return nil
+}
+
 // tend starts and stops feeds, so that they fit the History and the VPCs of the HostState.
 func (f *follower) tend(ctx context.Context) {
 	f.mu.Lock()
@@ -239,6 +263,7 @@ func (f *follower) tend(ctx context.Context) {
 		f.history, f.vpcs = id, map[types.UID][4]*feed{}
 		f.own = f.feed(ctx, "the HostState", &v1alpha1.HostState{}, &v1alpha1.HostStateList{}, named(f.host), f.orders)
 		f.hosts = f.feed(ctx, "the TunnelHosts", &v1alpha1.TunnelHost{}, &v1alpha1.TunnelHostList{}, fields.Everything(), none)
+		f.ports = f.feed(ctx, "the HostPorts", &v1alpha1.HostPorts{}, &v1alpha1.HostPortsList{}, named(f.host), none)
 	}
 	var want []types.UID
 	if hs := f.hostStateLocked(); hs != nil {
@@ -311,6 +336,8 @@ type seen struct {
 	uid     types.UID
 	vpcs    map[types.UID]ovnlocal.VPC
 	hosts   map[string]v1alpha1.TunnelHostSpec
+	// ports are the pieces of this host. Nil: the provider has no HostPorts for it.
+	ports *v1alpha1.HostPortsSpec
 	// missing are the VPCs that are not read yet.
 	missing []types.UID
 }
@@ -333,7 +360,7 @@ func (f *follower) see() (*seen, error) {
 	for _, d := range f.feedsLocked() {
 		v := d.version()
 		if v == "" {
-			if d == f.own || d == f.hosts {
+			if d == f.own || d == f.hosts || d == f.ports {
 				return nil, fmt.Errorf("the provider's API did not say %s yet", d.what)
 			}
 			continue
@@ -362,6 +389,9 @@ func (f *follower) see() (*seen, error) {
 	for _, o := range f.hosts.items.List() {
 		h := o.(*v1alpha1.TunnelHost)
 		s.hosts[h.Name] = h.Spec
+	}
+	if p := f.hostPortsLocked(); p != nil {
+		s.ports = &p.Spec
 	}
 	for uid, d := range f.vpcs {
 		if slices.Contains(s.missing, uid) {

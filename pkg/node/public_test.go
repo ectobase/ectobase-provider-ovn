@@ -28,6 +28,7 @@ func TestPublicPort(t *testing.T) {
 		{"no forwarder", v1alpha1.NATDedicated, map[string]v1alpha1.TunnelHostSpec{"h": self, "other": {Number: 9}}, ovnlocal.PublicPort{}},
 		{"no number yet", v1alpha1.NATDedicated, map[string]v1alpha1.TunnelHostSpec{"h": {}, "edge": edge}, ovnlocal.PublicPort{}},
 		{"dedicated NAT", v1alpha1.NATDedicated, map[string]v1alpha1.TunnelHostSpec{"h": self, "edge": edge}, is},
+		{"the forwarder sends larger packets", v1alpha1.NATDedicated, map[string]v1alpha1.TunnelHostSpec{"h": self, "edge": {Forwarder: "edge", ForwarderNumber: 3, ForwarderMTU: 1442}}, ovnlocal.PublicPort{Number: 2, MTU: 1442}},
 		{"the only forwarder is itself", v1alpha1.NATDedicated, map[string]v1alpha1.TunnelHostSpec{"h": both}, is},
 	} {
 		s := ovnlocal.State{Hosts: c.hosts, VPCs: map[types.UID]ovnlocal.VPC{

@@ -24,6 +24,9 @@ func newHost(t *testing.T, name string, vpcs ...types.UID) *dataplanev1alpha1.Ho
 	if err := env.controller(t).Create(context.Background(), h); err != nil {
 		t.Fatal(err)
 	}
+	if err := env.controller(t).Create(context.Background(), &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
 	return h
 }
 

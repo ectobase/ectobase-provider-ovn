@@ -19,16 +19,15 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
-	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
-// The agent of a forwarder with the real API server, and the test as the controller. h1 is a host, and has the public addresses itself.
+// The agent of a forwarder and that of a host with the real API server, and the test as the controller. The VMs e and f run on h1.
 
 const edgeName = "edge"
 
@@ -38,7 +37,8 @@ type edgeWorld struct {
 	t         *testing.T
 	out       *outside
 	edge      *agent // on this machine
-	from      string // the host that sends
+	host      *agent // that the VMs run on
+	e, f      *vm    // they have the pieces from 1024 and from 2048 on, once HostPorts says so
 	number    int32
 	forwarder *ovnv1alpha1.Forwarder
 	tunnel    *v1alpha1.TunnelHost
@@ -46,10 +46,12 @@ type edgeWorld struct {
 
 const edgeMetrics = "127.0.0.1:9490"
 
-// newEdgeWorld has the forwarder on h2 alone, or on a machine that is a host too.
-func newEdgeWorld(t *testing.T, both bool) *edgeWorld {
-	p := newProvider(t)
-	w := &edgeWorld{provider: p, t: t, out: newOutside(t), from: "h1", number: 2}
+// newEdgeWorld has the forwarder on h2 alone, or on a machine that is a host too. The flags are for the agents of hosts.
+func newEdgeWorld(t *testing.T, both bool, hostFlags ...string) *edgeWorld {
+	p := newProvider(t, hostFlags...)
+	on(t, "h1", "sysctl", "-qw", "net.ipv4.conf.default.rp_filter=1") // for pub0, which comes later: many systems have it
+	t.Cleanup(func() { on(t, "h1", "sysctl", "-qw", "net.ipv4.conf.default.rp_filter=2") })
+	w := &edgeWorld{provider: p, t: t, out: newOutside(t), host: p.agents["h1"], number: 2}
 	h2 := p.agents["h2"]
 	pair := p.edges.Issue(t, "forwarder:"+edgeName)
 	flags := []string{"--forwarder=" + edgeName, "--forwarder-cert-file=" + p.write("edge.pem", pair.Cert), "--forwarder-key-file=" + p.write("edge.key", pair.Key), "--metrics-bind-address=" + edgeMetrics}
@@ -61,7 +63,7 @@ func newEdgeWorld(t *testing.T, both bool) *edgeWorld {
 		w.edge = h2
 	} else {
 		h2.kill()
-		for _, o := range []client.Object{&v1alpha1.TunnelHost{}, &v1alpha1.HostState{}} {
+		for _, o := range []client.Object{&v1alpha1.TunnelHost{}, &v1alpha1.HostState{}, &v1alpha1.HostPorts{}} {
 			o.SetName(h2.name)
 			must(t, p.client.Delete(t.Context(), o))
 		}
@@ -74,31 +76,21 @@ func newEdgeWorld(t *testing.T, both bool) *edgeWorld {
 	}
 	w.edit(&v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(theVPC)}}, func(o client.Object) { o.(*v1alpha1.VPCState).Spec.NAT = v1alpha1.NATDedicated })
 	w.edit(&v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.TunnelHost).Spec.Number = w.number })
-	p.create(&ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{pool4.String(), pool6.String()}}},
-		&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}, Spec: v1alpha1.HostPortsSpec{Pieces: pieces(1024)}})
+	p.create(&ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{pool4.String(), pool6.String()}}})
 	w.tunnel = &v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: edgeName}, Spec: v1alpha1.TunnelHostSpec{Address: address, Forwarder: edgeName, ForwarderNumber: 301, ForwarderMTU: 1400}}
 	w.gives(both)
 
-	w.hostIsUp()
-	sends(t, w.from, 301)
 	routes(t, "h2")
+	w.e, w.f = w.host.guest(theNetwork, "e", 11), w.host.guest(theNetwork, "f", 12)
+	w.has(pieces(1024)...)
 	w.edge.start()
 	return w
 }
 
-// hostIsUp waits until the agent of the host that sends made pub0, and does with it what step 5 will.
-func (w *edgeWorld) hostIsUp() {
+// has gives the host of the VMs these pieces.
+func (w *edgeWorld) has(all ...v1alpha1.HostPiece) {
 	w.t.Helper()
-	eventually(w.t, "the host has pub0", func() error {
-		if got := output("ip", "-n", w.from, "link", "show", "pub0"); !strings.Contains(got, "pub0:") {
-			return errors.New(got)
-		}
-		return nil
-	})
-	run(w.t, "ip", "-n", w.from, "link", "set", "pub0", "up")
-	run(w.t, "ip", "-n", w.from, "addr", "replace", dataplane.PublicAddress(w.number).String()+"/64", "dev", "pub0", "nodad")
-	run(w.t, "ip", "-n", w.from, "addr", "replace", nat.Host4+"/32", "dev", "pub0", "scope", "host")
-	on(w.t, w.from, "sysctl", "-qw", "net.ipv4.conf.pub0.rp_filter=2")
+	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: w.host.name}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = all })
 }
 
 // gives is what the controller does with a new Forwarder.
@@ -118,10 +110,11 @@ func (w *edgeWorld) gives(both bool) {
 	w.create(w.tunnel)
 }
 
+// pieces are those of e from 1024 on, and of f from 2048 on, for both families.
 func pieces(first ...int32) (all []v1alpha1.HostPiece) {
 	for _, f := range first {
 		for _, a := range []netip.Addr{public4, public6} {
-			all = append(all, v1alpha1.HostPiece{Address: a.String(), First: f, Ports: 64, Giving: int64(f), Endpoint: "e", State: v1alpha1.PieceOpen})
+			all = append(all, v1alpha1.HostPiece{Address: a.String(), First: f, Ports: 64, Giving: int64(f), Endpoint: map[bool]types.UID{true: "e", false: "f"}[f < 2048], State: v1alpha1.PieceOpen})
 		}
 	}
 	return all
@@ -180,12 +173,11 @@ type stream struct {
 	answered []time.Time
 }
 
-func (w *edgeWorld) stream(at netip.AddrPort, server netip.Addr) *stream {
-	s := &stream{}
-	c := from(w.t, w.from, at, netip.AddrPortFrom(server, 7))
+func (w *edgeWorld) stream(g *vm, server netip.Addr) *stream {
+	s, c, to := &stream{}, g.socket(":0"), netip.AddrPortFrom(server, 7)
 	go func() {
 		for w.t.Context().Err() == nil {
-			_, _ = c.Write([]byte("?"))
+			_, _ = c.WriteToUDPAddrPort([]byte("?"), to)
 			time.Sleep(5 * time.Millisecond)
 		}
 	}()
@@ -269,7 +261,7 @@ func TestForwarderAgent(t *testing.T) {
 	if mtu := output("ip", "-n", "h2", "link", "show", "edge0"); !strings.Contains(mtu, "mtu 1400") {
 		t.Errorf("edge0 has another MTU: %s", mtu)
 	}
-	four, six := w.stream(netip.AddrPortFrom(public4, 1030), server4), w.stream(netip.AddrPortFrom(public6, 1030), server6)
+	four, six := w.stream(w.e, server4), w.stream(w.e, server6)
 	eventually(t, "both families get out", func() error {
 		if four.last().IsZero() || six.last().IsZero() {
 			return errors.New("not yet")
@@ -288,8 +280,8 @@ func TestForwarderAgent(t *testing.T) {
 
 	t.Run("a new piece", func(t *testing.T) {
 		since := time.Now()
-		w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = pieces(1024, 2048) })
-		more := w.stream(netip.AddrPortFrom(public4, 2050), server4)
+		w.has(pieces(1024, 2048)...)
+		more := w.stream(w.f, server4)
 		eventually(t, "the new piece works", func() error {
 			if more.last().IsZero() {
 				return errors.New("not yet")
@@ -314,12 +306,10 @@ func TestForwarderAgent(t *testing.T) {
 
 	t.Run("an address outside of the pools", func(t *testing.T) {
 		alone := netip.MustParseAddr("198.18.7.7")
-		w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) {
-			p := pieces(1024)
-			p = append(p, p[0])
-			p[2].Address = alone.String()
-			o.(*v1alpha1.HostPorts).Spec.Pieces = p
-		})
+		p := pieces(1024)
+		p = append(p, p[0])
+		p[2].Address = alone.String()
+		w.has(p...)
 		route := func() bool { return strings.Contains(output("ip", "-n", "h2", "route"), alone.String()+" dev edge0") }
 		eventually(t, "it has a route of its own", func() error {
 			if !route() {
@@ -327,7 +317,7 @@ func TestForwarderAgent(t *testing.T) {
 			}
 			return nil
 		})
-		w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = pieces(1024) })
+		w.has(pieces(1024)...)
 		eventually(t, "the route goes with the piece", func() error {
 			if route() {
 				return errors.New("not yet")
@@ -400,10 +390,9 @@ func TestForwarderAgent(t *testing.T) {
 	})
 
 	t.Run("no host answers", func(t *testing.T) {
-		run(t, "ip", "-n", w.from, "link", "set", "pub0", "down")
+		open := deaf(t, w.host.host, "pub0")
 		w.says(false, "NoHostAnswers")
-		w.hostIsUp()
-		viaForwarder(t, w.from, 301)
+		open()
 		w.says(true)
 	})
 
@@ -566,7 +555,7 @@ func TestForwarderRestored(t *testing.T) {
 	w.forwarder.ResourceVersion, w.forwarder.UID = "", ""
 	w.create(w.forwarder)
 	w.says(true)
-	four := w.stream(netip.AddrPortFrom(public4, 1030), server4)
+	four := w.stream(w.e, server4)
 	eventually(t, "it gets out", func() error {
 		if four.last().IsZero() {
 			return errors.New("not yet")
@@ -609,7 +598,7 @@ func TestForwarderRestored(t *testing.T) {
 	backup()
 	w.start()
 	// So the store is older than what the forwarder has.
-	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = pieces(1024, 2048) })
+	w.has(pieces(1024, 2048)...)
 	since := restore("three", 5*time.Second)
 	eventually(t, "it has the table of the new life", func() error {
 		if s, _, err := w.status(); err != nil || s.Applied.History != "three" {
@@ -632,9 +621,16 @@ func TestForwarderRestored(t *testing.T) {
 	// The provider comes back with the same life, after so long that client-go by itself asks only about once a minute. A new piece may not wait for that.
 	w.stop()
 	time.Sleep(95 * time.Second)
+	w.host.kill() // a host waits as long as client-go says, and this is about the forwarder
 	w.start()
-	more := w.stream(netip.AddrPortFrom(public4, 2050), server4)
-	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = pieces(1024, 2048) })
+	w.host.start()
+	w.host.says("that it is ready", ready)
+	more := w.stream(w.f, server4)
+	time.Sleep(100 * time.Millisecond)
+	if !more.last().IsZero() {
+		t.Fatal("f gets out without a piece")
+	}
+	w.has(pieces(1024, 2048)...)
 	since = time.Now()
 	eventually(t, "the new piece works", func() error {
 		if more.last().IsZero() {
@@ -660,13 +656,26 @@ func TestForwarderOnHost(t *testing.T) {
 		}
 		return nil
 	})
-	four := w.stream(netip.AddrPortFrom(public4, 1030), server4)
+	w.strangers(t, "a machine that sends as a host", "h2", "pub0")
+	four := w.stream(w.e, server4)
 	eventually(t, "it gets out", func() error {
 		if four.last().IsZero() {
 			return errors.New("not yet")
 		}
 		return nil
 	})
+
+	// A VM on the machine itself leaves by the forwarder there.
+	own := w.edge.guest(theNetwork, "g", 13)
+	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: w.edge.name}}, func(o client.Object) {
+		p := pieces(3072)
+		p[0].Endpoint, p[1].Endpoint = "g", "g"
+		o.(*v1alpha1.HostPorts).Spec.Pieces = p
+	})
+	own.getsOut()
+	own.leavesBy(3072)
+	w.e.leavesBy(1024)
+	w.noSharedWay()
 	since := time.Now()
 	w.edge.kill()
 	w.edge.start()
@@ -692,7 +701,21 @@ func TestForwarderOnHost(t *testing.T) {
 		return nil
 	})
 	w.gives(true)
-	w.hostIsUp() // its port went with the last forwarder
-	viaForwarder(t, w.from, 301)
 	w.says(true)
+	since = time.Now()
+	eventually(t, "the host goes by its new port", func() error {
+		if four.last().Before(since) {
+			return errors.New("not yet")
+		}
+		return nil
+	})
+}
+
+// deaf has a device of a host drop all that comes, until the function that it returns is called.
+func deaf(t *testing.T, host, device string) (open func()) {
+	t.Helper()
+	run(t, "ip", "netns", "exec", host, "nft", "add table netdev deaf; add chain netdev deaf "+device+" { type filter hook ingress device "+device+" priority -500; policy drop; }")
+	open = func() { output("ip", "netns", "exec", host, "nft", "delete table netdev deaf") }
+	t.Cleanup(open)
+	return open
 }

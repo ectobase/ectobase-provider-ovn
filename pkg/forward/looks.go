@@ -11,31 +11,54 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // Hosts looks at hosts through the tunnels, by the numbers of their ports, and returns the first one that answers. The packets are as large as
 // they can be, and nobody may cut them: so a network that lost some of its MTU does not pass for a good one.
 func (l *Linux) Hosts(ctx context.Context, numbers []int32) (int32, error) {
-	link, err := device()
-	if err != nil {
-		return 0, err
+	first := func(all []int32) bool { return len(all) > 0 }
+	all, size, err := answers(ctx, ovnlocal.PublicForwarder, numbers, first)
+	if len(all) > 0 {
+		return all[0], nil
 	}
+	return 0, errors.Join(fmt.Errorf("none of %d hosts answers to %d bytes through the tunnel", len(numbers), size), err)
+}
+
+// Forwarders looks at forwarders in the same way, from a host, and returns those that answer before ctx ends.
+func Forwarders(ctx context.Context, numbers []int32) ([]int32, error) {
+	all, _, err := answers(ctx, ovnlocal.PublicHost, numbers, func(all []int32) bool { return len(all) == len(numbers) })
+	return all, err
+}
+
+// answers asks the ports of the switch public with these numbers, by one of our devices there. It returns those that answered, once they are enough or ctx
+// ends, and how large the packets were.
+func answers(ctx context.Context, device string, numbers []int32, enough func([]int32) bool) (all []int32, size int, err error) {
+	link, err := netlink.LinkByName(device)
+	if errors.As(err, new(netlink.LinkNotFoundError)) {
+		err = ErrNoDevice
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	size = link.Attrs().MTU
 	fd, err := socket(unix.AF_INET6, unix.SOCK_RAW, unix.IPPROTO_ICMPV6, link.Attrs().Name)
 	if err != nil {
-		return 0, err
+		return nil, size, err
 	}
 	defer func() { _ = unix.Close(fd) }()
 	if err := errors.Join(
 		unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_PROBE), // of full size, whatever the kernel remembers
 		unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, 1),
 	); err != nil {
-		return 0, err
+		return nil, size, err
 	}
 	const request, reply, header = 128, 129, 40
 	b := make([]byte, link.Attrs().MTU-header)
@@ -50,16 +73,16 @@ func (l *Linux) Hosts(ctx context.Context, numbers []int32) (int32, error) {
 			err = e
 		}
 	}
-	var who int32
-	if receive(ctx, fd, func(m []byte, from unix.Sockaddr) bool {
-		if at, is := from.(*unix.SockaddrInet6); is {
-			who = asked[netip.AddrFrom16(at.Addr)]
+	receive(ctx, fd, func(m []byte, from unix.Sockaddr) bool {
+		at, is := from.(*unix.SockaddrInet6)
+		if is && len(m) == len(b) && m[0] == reply && string(m[4:16]) == string(b[4:16]) {
+			if n := asked[netip.AddrFrom16(at.Addr)]; n != 0 && !slices.Contains(all, n) {
+				all = append(all, n)
+			}
 		}
-		return who != 0 && len(m) == len(b) && m[0] == reply && string(m[4:16]) == string(b[4:16])
-	}) {
-		return who, nil
-	}
-	return 0, errors.Join(fmt.Errorf("none of %d hosts answers to %d bytes through the tunnel", len(numbers), link.Attrs().MTU), err)
+		return enough(all)
+	})
+	return all, size, err
 }
 
 // Router looks at a next router, by ARP or ND: one that answers no ping is well all the same.
