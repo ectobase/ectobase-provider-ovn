@@ -124,7 +124,7 @@ groups:
         for: 1h
 ```
 
-`HostAddress` and `NotOffered` do not end by themselves. If you offer only one of IPv4 and IPv6 on purpose, leave out `NotOffered` in the first one.
+`NotOffered` does not end by itself. If you offer only one of IPv4 and IPv6 on purpose, leave out `NotOffered` in the first one.
 
 ### When something fails { #way-out-fails }
 
@@ -136,12 +136,13 @@ All of this mends itself:
 | a host starts again | the same. All blocks that were in use or waited there wait anew, each for its own interface. Others get only those that were free | ten minutes from the start |
 | the agent stops | nothing that is open. New VMs, more ports for a VM that needs them, changes, and the repair of rules that somebody removed wait | until it runs again |
 | the provider is away | nothing that is open. A `NATGateway` that is made or deleted has no effect yet. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
+| the agent starts again while the provider is away, and then Open vSwitch does too | all that the VMs of this host have open to the outside, also by public addresses. An agent knows what to write into Open vSwitch only once it has heard from the provider. So while the provider is away, do not update the hosts | until it is back |
 | [a restore](#restore) of the provider's etcd | nothing that is open, if the network of the VM and the `NATGateway` [are in the backup](#restore). What goes by forwarders [stands still](#restore-forwarders) for about a minute. New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew |
 
 A block never goes to somebody else too early in any of these cases: a wait may only take longer.
 
-**Something on the host removes all rules**, such as `nft flush ruleset` or a restart of `nftables.service`: the agent puts its own back within 10 seconds. Until then nothing of a VM gets out, not even
-with its inner address, but **a VM may reach services of its host in this time**. So reload your firewall in a way that touches only your own tables.
+**Something on the host removes all rules**, such as `nft flush ruleset` or a restart of `nftables.service`: the agent puts its own back within 10 seconds. Until then no VM gets answers by
+an address of the host, and **a VM may reach services of its host in this time**. What goes by public addresses goes on. So reload your firewall in a way that touches only your own tables.
 
 **You install a host anew, and it keeps its address:** wait ten minutes before a VM starts there. The new host does not know which ports the old one gave out, and a late answer to a VM of before could
 reach a new one.
@@ -284,7 +285,6 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | `shared_nat_ports{pool, family, state}` | controller | the same for [shared NAT from a pool](install.md#shared-pool), of the addresses that it has of the pool now |
 | `forwarder_old_table{forwarder}` | controller | 1 while a forwarder goes by what was there before the last restore |
 | `way_out_forwarder_answers{forwarder}` | each host | 0 for a forwarder that does not answer this host. Only hosts with a VM that uses a public address have it |
-| `way_out_hash_policy_missing` | each host | 1 if all connections from one address to another take the same forwarder |
 | `forwarder_ready` | each forwarder | 1 while it is ready |
 | `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
 | `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
@@ -323,9 +323,6 @@ groups:
             / sum by (pool, family) (ectobase_ovn_shared_nat_ports) < 0.2
           and on (pool, family)
             ectobase_ovn_address_pool_addresses - ectobase_ovn_address_pool_addresses_in_use == 0
-        for: 10m
-      - alert: ConnectionsAreNotSpread    # set net.ipv4.fib_multipath_hash_policy and that of ipv6 to 1
-        expr: ectobase_ovn_way_out_hash_policy_missing > 0
         for: 10m
 ```
 
@@ -419,6 +416,7 @@ Several VMs share an address with shared NAT from a pool, and with a `NATGateway
 - **Raise them if `forwarder_dropped_packets_total`** with `too_many_pings` or `too_many_icmp_errors` grows while nobody floods you, for example if many VMs watch something outside by ping. They hold for each forwarder, and nothing else of it gets slower at the limit.
 - **If errors are lost**, a connection may hang that needs smaller packets, until its sender finds that out by itself.
 - **A ping that is larger than one packet** gets no answer at such an address, and is counted as `unsupported`. Large UDP packets go through.
+- **Each host has limits too**, for what comes back to its VMs by these addresses: `nat-pings` and `nat-icmp-errors` in `node.flags`, both 1000 a second. While its agent is away, nothing of that gets to the VMs.
 
 ### A host that does not come back { #remove-host }
 
@@ -556,8 +554,8 @@ Change nothing there, and delete the files when you are done.
 
     ```sh
     rm -r /var/lib/ectobase-ovn /var/lib/openvswitch
-    for t in ectobase-tunnels ectobase-nat ectobase-forwarder; do
-      nft delete table inet $t 2>/dev/null
+    for t in "inet ectobase-tunnels" "inet ectobase-nat" "netdev ectobase-nat" "inet ectobase-forwarder"; do
+      nft "delete table $t" 2>/dev/null
     done
     ```
 

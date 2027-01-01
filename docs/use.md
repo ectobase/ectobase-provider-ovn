@@ -156,7 +156,6 @@ kubectl get networkinterfaces.ovn.ectobase.dev -o json |
 | `NoBlock` | no ports are left for one more VM: of the host, or of the public addresses | by itself, as soon as others are free. With `Dedicated`, one more address helps at once |
 | `NoMoreBlocks` | this VM needs more ports for one destination, and none are left. What is open goes on, and other destinations work | by itself, as soon as others are free, or once some of the connections ended. With `Dedicated`, one more address helps at once |
 | `NoPort` | this VM has as many ports as one can get, and nearly all are in use for one destination. Other destinations work | by itself, once some of the connections ended |
-| `HostAddress` | the VM has an address that its host has too | on another host, or with another address |
 | `NoForwarder` | nothing passes on the packets of public addresses. You see this with `Dedicated`, with [an address of the VM](#own), and with `Shared` if it is from a pool | once the operator has a machine for it |
 
 `Ready` of the `NATGateway` says what is missing for the whole VPC, by [these reasons](#gateway-ready).

@@ -180,9 +180,9 @@ This is about shared NAT by the host. Most of it holds for public addresses too,
 - **It is for a whole VPC.** A [`NATGateway`](../use.md#way-out) lets all its subnets out. To keep single VMs in, use [`egress`](../use.md#groups) of a security group.
 - **Which address a VM has outside is not fixed**, and several VMs share it. A VPC can have [addresses of its own](#dedicated), and [so can a single VM](#own).
 - **What gets out:** TCP, UDP and ping. No other protocols. FTP and others that name an address inside their data do not work.
+- **If VPCs on one host have different MTUs**, a VM in one with a smaller MTU may not get large answers by UDP: those that come from outside in parts which are too large for its VPC. The user sees names that do not resolve, mostly with DNSSEC, while others do.
+  Give all VPCs the same MTU, or take a DNS server that answers by TCP when an answer is too large. TCP and answers in one packet are not affected.
 - **Nothing of it is offloaded to a network card.** The kernel of the host translates each packet, also if a card could take the traffic inside a VPC.
-- **A VM whose address its host has too has no way out there.** Linux takes a packet to an address of its own for itself, before any rule. The interface says `HostAddress`. So give the hosts
-  addresses that customers do not use, or IPv6.
 - **A port is looked for by chance**, more often where more are free. With more than nine tenths of its ports in use for one destination, a new connection of a VM may get none, though there is one. Most programs try again.
   So a VM gets more from the half on.
 - **More ports come within about a second**, as the agent looks each half second at who opens many connections. On a host with 200,000 connections on which many VMs are busy all the time it can take 3 seconds. Until then a new
@@ -192,7 +192,7 @@ This is about shared NAT by the host. Most of it holds for public addresses too,
 - **Ports go back only once they are empty.** A block with one TCP connection that stays open for days stays with the VM.
 - **What is missing is looked at every 10 seconds.** A shorter time without a port is not reported.
 - **UDP to port 53 gives its port back after 5 seconds**, as a DNS client uses a new one for each question.
-- **Each connection to the outside takes two places** in [the host's table](#connections), one for OVN and one for the translation.
+- **Each connection to the outside takes three places** in [the host's table](#connections): one for OVN, and two for the translation, which is done in two steps. With a public address it is one step, and so two places.
 
 ### Who gets the ports of a VM that is gone { #wait }
 
@@ -266,6 +266,7 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 - **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With shared NAT, by the host or from a pool, it may always be one of another customer.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
 - **Pings of an address that several VMs share** work up to the size of one packet. Larger ones get no answer. And there is [a limit in each forwarder](../operate.md#forwarder-icmp).
+- **Containers on the machine of a forwarder do not reach public addresses of VMs**, if they leave by the address of the machine, as with Docker and most networks of Kubernetes. Linux keeps no connections for these addresses, or a flood from outside would fill its table. The machine itself reaches them, and so do its VMs if it is a host too. Who needs it for containers gives the forwarders machines of their own.
 - **What a forwarder needs:** about 0.2 GB of memory for Open vSwitch with 5,000 pieces of ports, and up to 2 GB with 100,000 that are all in use at once. With that many, also [CPUs that the packets leave free](../operate.md#forwarder-cpus).
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 
@@ -276,7 +277,7 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 - **One of each family for each interface**, and no load balancer can have one yet.
 - **Each connection takes two places** in [the host's table](#connections), as with the other ways out. There is no limit for new connections in a second. In an attack, the VM's own limit of connections is used up first, and the other VMs of the host go on. An attack that is more than your links carry hits all behind them, and only your network can stop it.
 - **The ports that the VM had before**, by shared NAT or of a `NATGateway`, take no new connections while it has the address, and go back once they are empty.
-- **The host is no hop in a traceroute from outside.** The way ends at the forwarder, and then the VM answers.
+- **The host is no hop in a traceroute**, in neither direction. From outside the way ends at the forwarder, and then the VM answers.
 - **A forwarder that is cut off from the provider** goes by what it knows. What it sends to an address that came or moved since then is lost, until it hears again or you take it out. It never gets to another VPC.
 
 **Who can get what is for somebody else:**
