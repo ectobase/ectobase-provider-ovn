@@ -461,7 +461,7 @@ func TestBothKinds(t *testing.T) {
 func TestForwarderMetrics(t *testing.T) {
 	h := dedicatedHost(t)
 	answer := []int32{300, 301}
-	h.cfg.Look = func(context.Context, []int32) ([]int32, error) { return answer, nil }
+	h.cfg.Look = func(context.Context, []int32, time.Duration) ([]int32, error) { return answer, nil }
 	h.restart()
 	is := func(what string, lines ...string) {
 		t.Helper()
@@ -482,7 +482,7 @@ func TestForwarderMetrics(t *testing.T) {
 	h.restart()
 	is("two", `forwarder_answers{forwarder="edge"} 1`, `forwarder_answers{forwarder="other"} 1`, `hash_policy_missing 1`)
 	h.byOne, answer = false, answer[1:]
-	for range badLooks {
+	for range DefaultProbes.Failures {
 		h.turnTo(t.Context(), answer)
 	}
 	is("one does not answer", `forwarder_answers{forwarder="edge"} 0`, `forwarder_answers{forwarder="other"} 1`, `hash_policy_missing 0`)
@@ -512,7 +512,7 @@ func metricsOf(t *testing.T, c prometheus.Collector) string {
 
 // Who gets what leaves: each that answers, and all if none does.
 func TestForwardersAnswer(t *testing.T) {
-	n := &Node{}
+	n := &Node{cfg: Config{Probes: DefaultProbes}}
 	all := []int32{300, 301, 302}
 	to := func(what string, want ...int32) {
 		t.Helper()
@@ -536,17 +536,17 @@ func TestForwardersAnswer(t *testing.T) {
 	to("nobody looked", all...)
 	look(1, 300, 301)
 	to("the first look counts at once", 300, 301)
-	look(badLooks-1, 300)
+	look(DefaultProbes.Failures-1, 300)
 	to("one is missing twice", 300, 301)
 	look(1, 300)
 	to("one is missing three times", 300)
-	look(goodLooks-1, all...)
+	look(DefaultProbes.Successes-1, all...)
 	to("nine answers", 300)
 	look(1, all...)
 	to("ten answers", all...)
-	look(badLooks)
+	look(DefaultProbes.Failures)
 	to("nobody answers", all...)
 	all = []int32{300, 302, 303}
-	look(goodLooks, 300, 303)
+	look(DefaultProbes.Successes, 300, 303)
 	to("one is new, and one is gone", 300, 303)
 }

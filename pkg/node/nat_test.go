@@ -34,9 +34,10 @@ type kernel struct {
 	byOne  bool      // the hash policies are not set
 	closes bool      // the provider has a piece closed, so connections of a VM that is there may end
 	fails  error
-	stays  error         // the rules are written, and the connections do not end
-	takes  time.Duration // how long the connections take to end
-	ended  time.Duration // when they had, the first time that it took long
+	stays  error           // the rules are written, and the connections do not end
+	heard  func(nat.State) // for a test that waits
+	takes  time.Duration   // how long the connections take to end
+	ended  time.Duration   // when they had, the first time that it took long
 	open   []conn
 	whole  int // how often somebody counted all
 }
@@ -78,6 +79,9 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 		return k.fails
 	}
 	k.before, k.rules, k.wants = true, want.Mappings, want
+	if k.heard != nil {
+		k.heard(want)
+	}
 	if time.Sleep(k.takes); k.takes > 0 && k.ended == 0 {
 		k.ended, err = uptime()
 		must(k.t, err)

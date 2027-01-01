@@ -71,6 +71,11 @@ services:
       - --filled-file=/run/ovn/filled
       - --sysctl-dir=/host/proc/sys/net
       - --metrics-bind-address=${METRICS:-0}
+      - --probe-period=${PROBE_PERIOD:-500ms}
+      - --probe-timeout=${PROBE_TIMEOUT:-400ms}
+      - --probe-retry-interval=${PROBE_RETRY_INTERVAL:-100ms}
+      - --probe-failure-threshold=${PROBE_FAILURE_THRESHOLD:-3}
+      - --probe-success-threshold=${PROBE_SUCCESS_THRESHOLD:-10}
     cap_add: [NET_ADMIN, NET_RAW]
     volumes:
       - run-openvswitch:/run/openvswitch

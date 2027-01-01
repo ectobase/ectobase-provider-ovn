@@ -134,12 +134,13 @@ node:
   # The machines that pass on packets between the hosts and the outside, for VPCs with public addresses of their own
   # (docs/install.md says what they need, and how a router runs the same). Each name is that of a Forwarder. On the node
   # of a host its agent does both, so give no tunnelAddress there. vrf: the VRF with the way to the outside, if it is not
-  # in the main table.
+  # in the main table. flags: those of node.flags that differ on this machine, also for the host on it.
   forwarders: []
   # - name: edge-1
   #   node: worker-9
   #   tunnelAddress: 10.0.0.19
   #   vrf: ""
+  #   flags: {}
   # With certManager.enabled: the Issuer in this namespace with the CA for forwarders, which makes their certificates.
   # Without it somebody else fills a Secret for each, <release>-forwarder-<name>-tls with tls.crt and tls.key: the name
   # forwarder:<name>, from one of the CAs of apiserver.forwarderCASecret.
@@ -166,6 +167,13 @@ node:
     # Of the agent: how much of the way out is in use (docs/operate.md). It binds on the host.
     metrics-bind-address: "0"
     ovn-timeout: 30s
+    # How a host looks at the forwarders, and a forwarder at its next routers and the hosts (docs/operate.md). One that is lost is left after
+    # probe-failure-threshold times probe-period and probe-timeout. The same everywhere, also on routers.
+    probe-failure-threshold: 3
+    probe-period: 500ms
+    probe-retry-interval: 100ms
+    probe-success-threshold: 10
+    probe-timeout: 400ms
     # Well below controller.flags.contact-timeout.
     renew-interval: 4s
     state-dir: /var/lib/ectobase-ovn

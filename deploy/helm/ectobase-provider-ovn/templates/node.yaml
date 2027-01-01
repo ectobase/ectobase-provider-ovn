@@ -129,6 +129,7 @@ spec:
 {{- $secret := printf "%s-forwarder-%s-tls" $.Release.Name ($f | default dict).name }}
 {{- $address := $h.tunnelAddress | default "$(HOST_IP)" }}
 {{- $flags := deepCopy $v.flags }}
+{{- $_ := mergeOverwrite $flags (deepCopy (($f | default dict).flags | default dict)) }}
 {{- $_ := set $flags "server" $server }}
 {{- $_ := set $flags "server-ca-file" "/etc/ectobase/central-trust/provider-ca.crt" }}
 {{- $_ := set $flags "filled-file" "/run/ovn/filled" }}

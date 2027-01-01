@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,28 @@ func TestLimitFlags(t *testing.T) {
 			t.Errorf("%v: %v", c.flags, err)
 		} else if o.limits != c.want || o.ovn.GroupFlows != 200_000 {
 			t.Errorf("%v: %+v and %d flows, not %+v", c.flags, o.limits, o.ovn.GroupFlows, c.want)
+		}
+	}
+}
+
+func TestProbeFlags(t *testing.T) {
+	required := []string{"--forwarder=edge-1", "--forwarder-cert-file=cert", "--forwarder-key-file=key", "--server=https://ovn", "--server-ca-file=ca"}
+	ms := time.Millisecond
+	for _, c := range []struct {
+		flags []string
+		want  node.Probes
+	}{
+		{want: node.Probes{Period: 500 * ms, Timeout: 400 * ms, Retry: 100 * ms, Failures: 3, Successes: 10}},
+		{flags: []string{"--probe-period=1s", "--probe-timeout=900ms", "--probe-retry-interval=300ms", "--probe-failure-threshold=5", "--probe-success-threshold=20"},
+			want: node.Probes{Period: 1000 * ms, Timeout: 900 * ms, Retry: 300 * ms, Failures: 5, Successes: 20}},
+	} {
+		if o, err := parse(append(slices.Clone(required), c.flags...)); err != nil || o.probes != c.want {
+			t.Errorf("%v: %+v, %v", c.flags, o, err)
+		}
+	}
+	for _, wrong := range []string{"--probe-period=400ms", "--probe-timeout=99ms", "--probe-retry-interval=0s", "--probe-failure-threshold=20", "--probe-success-threshold=121"} {
+		if _, err := parse(append(slices.Clone(required), wrong)); err == nil || !strings.Contains(err.Error(), wrong) {
+			t.Errorf("%s: %v", wrong, err)
 		}
 	}
 }

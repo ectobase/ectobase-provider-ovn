@@ -27,7 +27,7 @@ func TestSteady(t *testing.T) {
 		{"--", true}, {"+", true}, {"--", true}, {"-", false}, {"+++++++++-", false}, {"++++++++++", true},
 	} {
 		for _, l := range c.looks {
-			s.look(l == '+')
+			s.look(l == '+', DefaultProbes)
 		}
 		if s.ready != c.want {
 			t.Fatalf("after step %d (%s) it is ready: %v", i+1, c.looks, s.ready)

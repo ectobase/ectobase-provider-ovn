@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -251,9 +252,9 @@ func (n *Node) look(ctx context.Context, all []int32) (changed bool) {
 }
 
 func (n *Node) ask(ctx context.Context, all []int32) []int32 {
-	ctx, cancel := context.WithTimeout(ctx, lookFor)
+	ctx, cancel := context.WithTimeout(ctx, n.cfg.Probes.Timeout)
 	defer cancel()
-	answer, err := n.cfg.Look(ctx, all)
+	answer, err := n.cfg.Look(ctx, all, n.cfg.Probes.Retry)
 	if err != nil {
 		return nil // the device is not there, for example
 	}
@@ -268,7 +269,7 @@ func (n *Node) hear(all, answer []int32) (changed bool) {
 		if s == nil {
 			s = &steady{ready: first && slices.Contains(answer, f)}
 		}
-		s.look(slices.Contains(answer, f))
+		s.look(slices.Contains(answer, f), n.cfg.Probes)
 		now[f] = s
 	}
 	n.answers = now
@@ -280,7 +281,14 @@ func (n *Node) lookAlways(ctx context.Context) {
 	if n.cfg.Translator == nil || n.cfg.Look == nil {
 		return
 	}
-	for wait(ctx, lookEvery) {
+	tick := time.NewTicker(n.cfg.Probes.Period) // the time for the answers is a part of it
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 		n.blocks.Lock()
 		var all []int32
 		if n.way != nil {

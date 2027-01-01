@@ -58,6 +58,7 @@ type options struct {
 	renew         time.Duration
 	patience      time.Duration
 	limits        node.Limits
+	probes        node.Probes
 	nat           nat.Config
 	level         slog.Level
 	metrics       string
@@ -88,6 +89,12 @@ func parse(args []string) (*options, error) {
 	fs.StringVar(&o.sysctl, "sysctl-dir", "/proc/sys/net", "The host's network sysctls. A container has them mounted elsewhere, as it may not write to its own.")
 	fs.DurationVar(&o.renew, "renew-interval", 4*time.Second, "How often the host gives a sign of life. The controller counts it as lost after --contact-timeout, so this has to be well below.")
 	fs.DurationVar(&o.patience, "ovn-timeout", 30*time.Second, "How long OVN and Open vSwitch have to follow a change, before the host says that it is not ready.")
+	o.probes = node.DefaultProbes
+	fs.DurationVar(&o.probes.Period, "probe-period", o.probes.Period, "How often a host looks at each forwarder, and a forwarder at its next routers, the hosts and its own OVN. All hosts and forwarders should have the same --probe-* values. Together they say how fast one that is lost is left: after --probe-failure-threshold times this, and --probe-timeout. That may be 10s at most.")
+	fs.DurationVar(&o.probes.Timeout, "probe-timeout", o.probes.Timeout, "How long the answers to one look may take. At least 100ms, and shorter than --probe-period.")
+	fs.DurationVar(&o.probes.Retry, "probe-retry-interval", o.probes.Retry, "When one look asks those again that did not answer yet, so that a few lost packets are no bad look. At least 50ms, and not longer than --probe-timeout.")
+	fs.IntVar(&o.probes.Failures, "probe-failure-threshold", o.probes.Failures, "After how many bad looks in a row a host leaves a forwarder, and a forwarder takes back its routes.")
+	fs.IntVar(&o.probes.Successes, "probe-success-threshold", o.probes.Successes, "After how many good looks in a row it comes back. With --probe-period that may be 1m at most.")
 	d := node.DefaultLimits
 	fs.IntVar(&o.limits.MbitsPerVCPU, "vm-bandwidth-per-vcpu", d.MbitsPerVCPU, "What a VM may send through each of its interfaces for each of its vCPUs, in Mbit/s. What is above is dropped. A VM with half a vCPU gets half of it, and one whose vCPUs core does not name gets that of one vCPU. 0: no limit. All hosts should have the same values, or a VM gets another limit when it moves.")
 	fs.IntVar(&o.limits.MbitsMax, "vm-bandwidth-max", d.MbitsMax, "The most that a VM may send through each interface, however many vCPUs it has, in Mbit/s.")
@@ -161,6 +168,9 @@ func parse(args []string) (*options, error) {
 	if err := o.limits.Check(); err != nil {
 		return nil, fmt.Errorf("--vm-bandwidth-*, --vm-packets-* or --vm-connections-*: %w", err)
 	}
+	if err := o.probes.Check(); err != nil {
+		return nil, err
+	}
 	if err := o.nat.Check(); err != nil {
 		return nil, fmt.Errorf("--nat-*: %w", err)
 	}
@@ -221,6 +231,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 			Renew:    o.renew,
 			Patience: o.patience,
 			Limits:   o.limits,
+			Probes:   o.probes,
 			Log:      log,
 		}
 		if o.forwarder.name != "" {
@@ -247,6 +258,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 			Connect:  connect,
 			Node:     n,
 			Patience: o.patience,
+			Probes:   o.probes,
 			Log:      log.WithName("forwarder"),
 		}
 		if n == nil {

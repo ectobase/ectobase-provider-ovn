@@ -304,6 +304,7 @@ node:
 - `name` is that of the `Forwarder`. Without `tunnelAddress` it is the IP of the node, and has to be `spec.address`.
 - **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then.
 - `vrf` names the VRF with the way to the outside, if it is not in the main table.
+- `flags` has those of `node.flags` that differ on this machine.
 - Without cert-manager, fill the Secret `<release>-forwarder-<name>-tls` with `tls.crt` and `tls.key`.
 
 ### On a router, with containers { #forwarder-router }
@@ -352,6 +353,7 @@ An address has 64,512 ports for each family, for all hosts together. An interfac
 | `node.flags.vm-packets-per-vcpu`, `vm-packets-max` | 0, no limit | [a VM that floods](how-it-works/limits.md#flood) |
 | `node.flags.vm-connections-per-vcpu`, `vm-connections-max` | 8000, 32000 | [how many connections a VM may have](how-it-works/limits.md#connections) |
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
+| `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
 | `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are |

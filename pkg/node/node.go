@@ -92,9 +92,11 @@ type Config struct {
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
 	// it is not ready, and tries again.
 	Patience time.Duration
-	// Look asks the forwarders with these numbers whether they answer through the tunnel, and returns those that do. It is called again and
-	// again. nil: all of them count as well.
-	Look func(ctx context.Context, forwarders []int32) ([]int32, error)
+	// Look asks the forwarders with these numbers whether they answer through the tunnel, and returns those that do. After
+	// retry it asks those again that did not. It is called again and again. nil: all of them count as well.
+	Look func(ctx context.Context, forwarders []int32, retry time.Duration) ([]int32, error)
+	// Probes are these looks. Default DefaultProbes.
+	Probes Probes
 	// Forwarder says which port edge0 has, if this machine is a forwarder too. nil: it is none.
 	Forwarder func() ovnlocal.PublicPort
 	// BootID names this boot of the host. Default: the kernel's.
@@ -230,6 +232,9 @@ func New(cfg Config) (*Node, error) {
 		if *d <= 0 {
 			*d = def
 		}
+	}
+	if cfg.Probes == (Probes{}) {
+		cfg.Probes = DefaultProbes
 	}
 	if cfg.BootID == nil {
 		cfg.BootID = bootID

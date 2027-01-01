@@ -25,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
@@ -292,9 +293,9 @@ func TestForwarder(t *testing.T) {
 		var who int32
 		look := func(numbers ...int32) error {
 			return in(w.edge, func() (err error) {
-				ctx, cancel := timeout(t, 400*time.Millisecond)
+				ctx, cancel := timeout(t, node.DefaultProbes.Timeout)
 				defer cancel()
-				who, err = w.linux[w.edge].Hosts(ctx, numbers)
+				who, err = w.linux[w.edge].Hosts(ctx, numbers, node.DefaultProbes.Retry)
 				return err
 			})
 		}
@@ -337,9 +338,9 @@ func TestForwarder(t *testing.T) {
 		must(t, in(w.edge, func() (err error) { hops, err = w.linux[w.edge].Routers(); return err }))
 		router := func(h forward.Hop) error {
 			return in(w.edge, func() error {
-				ctx, cancel := timeout(t, 400*time.Millisecond)
+				ctx, cancel := timeout(t, node.DefaultProbes.Timeout)
 				defer cancel()
-				return w.linux[w.edge].Router(ctx, h)
+				return w.linux[w.edge].Router(ctx, h, node.DefaultProbes.Retry)
 			})
 		}
 		for v4, want := range map[bool]netip.Addr{true: server4, false: server6} {
@@ -379,14 +380,18 @@ func TestForwarder(t *testing.T) {
 			name, ns, device, answer, question string
 			look                               func(ctx context.Context) error
 		}{
-			{"a next router, IPv4", w.edge, "wan0", "arp operation reply", "arp operation request", func(ctx context.Context) error { return w.linux[w.edge].Router(ctx, hops[true][0]) }},
-			{"a next router, IPv6", w.edge, "wan0", "icmpv6 type nd-neighbor-advert", "icmpv6 type nd-neighbor-solicit", func(ctx context.Context) error { return w.linux[w.edge].Router(ctx, hops[false][0]) }},
+			{"a next router, IPv4", w.edge, "wan0", "arp operation reply", "arp operation request", func(ctx context.Context) error {
+				return w.linux[w.edge].Router(ctx, hops[true][0], node.DefaultProbes.Retry)
+			}},
+			{"a next router, IPv6", w.edge, "wan0", "icmpv6 type nd-neighbor-advert", "icmpv6 type nd-neighbor-solicit", func(ctx context.Context) error {
+				return w.linux[w.edge].Router(ctx, hops[false][0], node.DefaultProbes.Retry)
+			}},
 			{"a host", w.edge, "edge0", "icmpv6 type echo-reply", "icmpv6 type echo-request", func(ctx context.Context) error {
-				_, err := w.linux[w.edge].Hosts(ctx, []int32{w.number})
+				_, err := w.linux[w.edge].Hosts(ctx, []int32{w.number}, node.DefaultProbes.Retry)
 				return err
 			}},
 			{"a forwarder", w.host, "pub0", "icmpv6 type echo-reply", "icmpv6 type echo-request", func(ctx context.Context) error {
-				who, err := forward.Forwarders(ctx, []int32{portOf[w.edge]})
+				who, err := forward.Forwarders(ctx, []int32{portOf[w.edge]}, node.DefaultProbes.Retry)
 				if err == nil && len(who) != 1 {
 					err = errors.New("it does not answer")
 				}
@@ -398,7 +403,7 @@ func TestForwarder(t *testing.T) {
 					loses(t, c.ns, c.device, hook, what)
 					for range 5 {
 						must(t, in(c.ns, func() error {
-							ctx, cancel := timeout(t, 400*time.Millisecond)
+							ctx, cancel := timeout(t, node.DefaultProbes.Timeout)
 							defer cancel()
 							return c.look(ctx)
 						}))
@@ -499,9 +504,9 @@ func TestHostAndForwarder(t *testing.T) {
 		// With only one host, each forwarder has to hear from that one, also the one on the same machine.
 		eventually(t, w.edge+" looks at the host", func() error {
 			return in(w.edge, func() error {
-				ctx, cancel := timeout(t, 400*time.Millisecond)
+				ctx, cancel := timeout(t, node.DefaultProbes.Timeout)
 				defer cancel()
-				_, err := w.linux[w.edge].Hosts(ctx, []int32{w.number})
+				_, err := w.linux[w.edge].Hosts(ctx, []int32{w.number}, node.DefaultProbes.Retry)
 				return err
 			})
 		})

@@ -12,7 +12,7 @@ node:
     - {name: host-1, node: kind-worker}
   forwarders:
     - {name: edge-1, node: kind-worker}
-    - {name: edge-2, node: kind-worker2, tunnelAddress: "fd00:18::4", vrf: outside}
+    - {name: edge-2, node: kind-worker2, tunnelAddress: "fd00:18::4", vrf: outside, flags: {probe-failure-threshold: 5}}
   forwarderIssuer: forwarders
   hostNixStore: true
 nat:

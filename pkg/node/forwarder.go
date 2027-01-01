@@ -40,11 +40,8 @@ import (
 const (
 	// askEvery is how often it asks for its Forwarder, and askFor how long an answer may take.
 	askEvery, askFor = time.Second, 3 * time.Second
-	// lookEvery is how often it looks whether all is well, and lookFor how long the answers may take.
-	lookEvery, lookFor = 500 * time.Millisecond, 400 * time.Millisecond
-	// badLooks in a row make it leave, and goodLooks come back.
-	badLooks, goodLooks = 3, 10
-	// drainFor is how long it passes packets on after its Forwarder was deleted, as routers and hosts still send some.
+	// drainFor is how long it passes packets on after its Forwarder was deleted, as routers and hosts still send some. Probes.Check sees to it that the
+	// hosts leave in that time.
 	drainFor = 10 * time.Second
 	// lookAt is at how many hosts it looks each time, beside the one that answered last.
 	lookAt = 4
@@ -57,8 +54,8 @@ type Edge interface {
 	There(ctx context.Context) (bool, error)
 	Announce(ctx context.Context, ready bool, public []netip.Prefix) error
 	Remove(ctx context.Context) error
-	Hosts(ctx context.Context, numbers []int32) (int32, error)
-	Router(ctx context.Context, h forward.Hop) error
+	Hosts(ctx context.Context, numbers []int32, retry time.Duration) (int32, error)
+	Router(ctx context.Context, h forward.Hop, retry time.Duration) error
 	Routers() (map[bool][]forward.Hop, error)
 	Needs(hops map[bool][]forward.Hop, families map[bool]bool) (missing, better []string)
 	Dropped(ctx context.Context) (map[string]uint64, error)
@@ -82,7 +79,9 @@ type ForwarderConfig struct {
 	// Filled, Repair and Patience are as in Config.
 	Filled           string
 	Repair, Patience time.Duration
-	Log              logr.Logger
+	// Probes are its looks. Default DefaultProbes.
+	Probes Probes
+	Log    logr.Logger
 }
 
 // known is what the agent knows of itself.
@@ -118,13 +117,13 @@ type steady struct {
 	row   int // of looks that say something else
 }
 
-func (s *steady) look(good bool) {
+func (s *steady) look(good bool, p Probes) {
 	if good == s.ready {
 		s.row = 0
 		return
 	}
 	s.row++
-	if good && s.row >= goodLooks || !good && s.row >= badLooks {
+	if good && s.row >= p.Successes || !good && s.row >= p.Failures {
 		s.ready, s.row = good, 0
 	}
 }
@@ -231,6 +230,9 @@ func NewForwarder(ctx context.Context, cfg ForwarderConfig) (*ForwarderAgent, er
 		if *d <= 0 {
 			*d = def
 		}
+	}
+	if cfg.Probes == (Probes{}) {
+		cfg.Probes = DefaultProbes
 	}
 	f := &ForwarderAgent{cfg: cfg, work: make(bell, 1), ovn: make(bell, 1), news: make(bell, 1), began: time.Now(), contact: time.Now(),
 		noOVN: errors.New("the agent is not connected to OVN yet"), reason: "Starting", trouble: "the agent starts"}
@@ -558,7 +560,7 @@ func (f *ForwarderAgent) tell(ctx context.Context, local Local, want ovnlocal.St
 // lookAlways looks whether all is well, and tells the outside and the hosts.
 func (f *ForwarderAgent) lookAlways(ctx context.Context) {
 	l := looks{f: f}
-	tick := time.NewTicker(lookEvery)
+	tick := time.NewTicker(f.cfg.Probes.Period)
 	defer tick.Stop()
 	for {
 		select {
@@ -597,13 +599,13 @@ func (l *looks) round(ctx context.Context) error {
 	reason, trouble := l.look(ctx, k, local, noOVN, public, numbers)
 	f.mu.Lock()
 	was := f.s.ready
-	f.s.look(trouble == "")
+	f.s.look(trouble == "", f.cfg.Probes)
 	ready := f.s.ready
 	switch {
 	case ready:
 		reason, trouble = "Ready", f.note
 	case trouble == "":
-		reason, trouble = "Waiting", fmt.Sprintf("all is well, and it begins once it was so %d times in a row", goodLooks)
+		reason, trouble = "Waiting", fmt.Sprintf("all is well, and it begins once it was so %d times in a row", f.cfg.Probes.Successes)
 	}
 	if reason != f.reason || trouble != f.trouble {
 		f.reason, f.trouble = reason, trouble
@@ -641,7 +643,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 		}
 		return "NoTable", why
 	}
-	ctx, cancel := context.WithTimeout(ctx, lookFor)
+	ctx, cancel := context.WithTimeout(ctx, f.cfg.Probes.Timeout)
 	defer cancel()
 	families := map[bool]bool{}
 	for _, p := range public {
@@ -667,7 +669,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	if len(numbers) > 0 {
 		wg.Go(func() {
 			var who int32
-			if who, hosts = f.cfg.Edge.Hosts(ctx, some(numbers, l.last, l.n)); hosts == nil {
+			if who, hosts = f.cfg.Edge.Hosts(ctx, some(numbers, l.last, l.n), f.cfg.Probes.Retry); hosts == nil {
 				l.last = who
 			}
 		})
@@ -717,7 +719,7 @@ func (l *looks) routers(ctx context.Context, families map[bool]bool) error {
 		}
 		for _, h := range l.hops[v4] {
 			n++
-			go func() { answers <- answer{v4, l.f.cfg.Edge.Router(ctx, h)} }()
+			go func() { answers <- answer{v4, l.f.cfg.Edge.Router(ctx, h, l.f.cfg.Probes.Retry)} }()
 		}
 	}
 	failed := map[bool]error{}

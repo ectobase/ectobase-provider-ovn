@@ -211,7 +211,7 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 
 | Reason in `Ready` | What is missing |
 |---|---|
-| `Waiting` | nothing. It begins once all was well for 5 seconds |
+| `Waiting` | nothing. It begins once all was well for 5 seconds, [with the defaults](#probes) |
 | `Starting`, `NoTable` | it is not connected to OVN, or did not hear from the provider yet which host has which ports |
 | `MachineNotReady` | a setting of the kernel, which the message names |
 | `NoNextRouter` | a default route, or the next router on it does not answer to ARP or ND |
@@ -273,14 +273,31 @@ All of this mends itself, but for the last two:
 
 | What fails | What breaks | For how long |
 |---|---|---|
-| a forwarder loses its power | what goes by it, for all VPCs. Open connections go on by the others | hosts leave it after 1.5 to 2 seconds. Your router does as fast as BGP or BFD sees it |
-| a forwarder loses its router, the hosts, or all large packets | the same. It takes back its route by itself | about 2 seconds, and your router's time for a route |
+| a forwarder loses its power | what goes by it, for all VPCs. Open connections go on by the others | hosts leave it after 1.5 to 2 seconds, [with the defaults](#probes). Your router does as fast as BGP or BFD sees it |
+| a forwarder loses its router, the hosts, or all large packets | the same. It takes back its route by itself | with the defaults 2 seconds at most until the route is gone, and as long again until the hosts leave it. Then your router's time for a route |
 | all forwarders are away | no VM of these VPCs gets out. Their open connections go on if one is back in time | until one is ready |
 | a forwarder does not hear from the provider | nothing that is open. **New ports do not work by it**, so some of the new connections of new VMs, or of those that needed more ports, fail | until it hears again. Take it out if that takes long |
 | the provider is away | nothing that is open. VMs that are new, or need more ports, get none | until it is back |
 | a host is lost | its VMs get other ports elsewhere, of the same addresses. Those that they had stay `silent`: nobody gets them, as the host may still run | until the host is back, or you [remove it](#remove-host) |
 | one host does not reach one forwarder, and all others do | the host sends nothing by it, but answers that your router sends there are lost | until you mend the network, or take that forwarder out |
 | a forwarder that announces but passes nothing on, as its kernel is broken | a part of all packets | until you take it out |
+
+### How fast a loss is noticed { #probes }
+
+Each host looks at each forwarder again and again, and each forwarder at its next routers, at some of the hosts, and at its own OVN. These are flags of `ectobase-ovn-node`: `node.flags` in the chart, and [`PROBE_PERIOD` and so on](https://github.com/ectobase/ectobase-provider-ovn/blob/main/deploy/router/env.example) on a router.
+
+| Flag | Default | What it does | A higher value |
+|---|---|---|---|
+| `probe-period` | 500ms | the time from one look to the next | fewer packets, and a loss is noticed later |
+| `probe-timeout` | 400ms, at least 100ms | how long the answers to a look may take. Shorter than the period | slow answers count, and a loss is noticed a little later |
+| `probe-retry-interval` | 100ms, at least 50ms | when a look asks those again that did not answer yet | fewer packets to one that is lost, and lost packets make more looks bad |
+| `probe-failure-threshold` | 3 | bad looks in a row until it is left | a short disturbance changes nothing, and a loss is noticed later |
+| `probe-success-threshold` | 10 | good looks in a row until it is used again | one that comes and goes is used less, and a new one begins later |
+
+- **A loss is noticed after `probe-failure-threshold` × `probe-period` + `probe-timeout` at most**, with the defaults 1.9 seconds. More than 10 seconds are refused: so long a forwarder that is deleted passes packets on, and until then all hosts have to leave it.
+- **It is used again after `probe-success-threshold` × `probe-period`**, 5 seconds. More than a minute is refused, as [the alert](#dedicated-metrics) would come at each start.
+- **Hosts and forwarders should have the same values.** `flags` of one entry of `node.forwarders` changes them for one machine, for example if its next router answers slowly. How fast the hosts leave it is still up to theirs.
+- **What it costs:** with 1,000 hosts, a forwarder gets 2,000 packets a second and answers as many, 24 Mbit/s each way. While it is lost, the hosts send 8,000, which is 96 Mbit/s. With the lowest values that are allowed these are 10,000 and 20,000 packets, 120 and 240 Mbit/s.
 
 ### A host that does not come back { #remove-host }
 
