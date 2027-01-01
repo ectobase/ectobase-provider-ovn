@@ -183,7 +183,7 @@ flowchart LR
 - **The controller gives out the ports**, in pieces of 64 and more, each to one interface on one host. It writes that down first, and tells the host then.
 - **A piece goes to somebody else only after its host said that it is closed, and ten minutes after that.** A host that says nothing keeps what it has. No time alone ends that, as it may still run.
 - **A forwarder passes on only what fits its table**, in both directions. And a host takes from a forwarder only answers to connections that it knows. So one with an old table drops packets, and does not send them to somebody else.
-- **Hosts and forwarders look at each other twice a second**, with packets as large as a VM can send. After three bad looks a host leaves a forwarder, and a forwarder takes back its route. It needs ten good ones to come back. If a host gets
+- **Hosts and forwarders look at each other twice a second**, with packets as large as a VM can send. Who does not answer is asked up to three times more in that look, so a few lost packets are no bad look. After three bad looks a host leaves a forwarder, and a forwarder takes back its route. It needs ten good ones to come back. If a host gets
   no answer from any, it goes on with all.
 
 **In**, to public addresses of VMs and of load balancers, will use the same forwarders. That is [what comes next](../status.md#order). [Load balancers inside a VPC](#balancers) need none.

@@ -21,6 +21,10 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
+// askAgain is when a look asks those again that did not answer yet. Each look fails if one answer is lost otherwise, and where a tenth of all packets is
+// lost, three in a row fail within minutes.
+const askAgain = 100 * time.Millisecond
+
 // Hosts looks at hosts through the tunnels, by the numbers of their ports, and returns the first one that answers. The packets are as large as
 // they can be, and nobody may cut them: so a network that lost some of its MTU does not pass for a good one.
 func (l *Linux) Hosts(ctx context.Context, numbers []int32) (int32, error) {
@@ -35,11 +39,14 @@ func (l *Linux) Hosts(ctx context.Context, numbers []int32) (int32, error) {
 // Forwarders looks at forwarders in the same way, from a host, and returns those that answer before ctx ends.
 func Forwarders(ctx context.Context, numbers []int32) ([]int32, error) {
 	all, _, err := answers(ctx, ovnlocal.PublicHost, numbers, func(all []int32) bool { return len(all) == len(numbers) })
-	return all, err
+	if len(all) > 0 {
+		return all, nil // what is wrong with another one says nothing about these
+	}
+	return nil, err
 }
 
 // answers asks the ports of the switch public with these numbers, by one of our devices there. It returns those that answered, once they are enough or ctx
-// ends, and how large the packets were.
+// ends, and how large the packets were. All questions of a look are the same packet, with a number that no other look has: what comes late counts for none.
 func answers(ctx context.Context, device string, numbers []int32, enough func([]int32) bool) (all []int32, size int, err error) {
 	link, err := netlink.LinkByName(device)
 	if errors.As(err, new(netlink.LinkNotFoundError)) {
@@ -67,13 +74,20 @@ func answers(ctx context.Context, device string, numbers []int32, enough func([]
 	binary.BigEndian.PutUint32(b[4:], rand.Uint32())
 	asked := map[netip.Addr]int32{}
 	for _, n := range numbers {
-		a := dataplane.PublicAddress(n)
-		asked[a] = n
-		if e := unix.Sendto(fd, b, 0, &unix.SockaddrInet6{ZoneId: uint32(link.Attrs().Index), Addr: a.As16()}); e != nil { //nolint:gosec // an index
-			err = e
-		}
+		asked[dataplane.PublicAddress(n)] = n
 	}
-	receive(ctx, fd, func(m []byte, from unix.Sockaddr) bool {
+	ask := func() (err error) {
+		for a, n := range asked {
+			if slices.Contains(all, n) {
+				continue
+			}
+			if e := unix.Sendto(fd, b, 0, &unix.SockaddrInet6{ZoneId: uint32(link.Attrs().Index), Addr: a.As16()}); e != nil { //nolint:gosec // an index
+				err = e
+			}
+		}
+		return err
+	}
+	_, err = receive(ctx, fd, ask, func(m []byte, from unix.Sockaddr) bool {
 		at, is := from.(*unix.SockaddrInet6)
 		if is && len(m) == len(b) && m[0] == reply && string(m[4:16]) == string(b[4:16]) {
 			if n := asked[netip.AddrFrom16(at.Addr)]; n != 0 && !slices.Contains(all, n) {
@@ -131,12 +145,9 @@ func arp(ctx context.Context, link netlink.Link, to netip.Addr) (bool, error) {
 	all := *at
 	all.Halen = 6
 	copy(all.Addr[:], []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
-	if err := unix.Sendto(fd, b, 0, &all); err != nil {
-		return false, err
-	}
-	return receive(ctx, fd, func(m []byte, _ unix.Sockaddr) bool {
+	return receive(ctx, fd, func() error { return unix.Sendto(fd, b, 0, &all) }, func(m []byte, _ unix.Sockaddr) bool {
 		return len(m) >= 28 && m[7] == reply && string(m[14:18]) == string(to.AsSlice())
-	}), nil
+	})
 }
 
 // source is our address in the network of the router. Without one it is any of ours there, or 0.0.0.0, as for a question whether an address is taken.
@@ -169,12 +180,12 @@ func nd(ctx context.Context, link netlink.Link, to netip.Addr) (bool, error) {
 	b := append([]byte{solicitation, 0, 0, 0, 0, 0, 0, 0}, t[:]...)
 	b = append(append(b, sourceMAC, 1), a.HardwareAddr...)
 	group := [16]byte{0: 0xff, 1: 0x02, 11: 1, 12: 0xff, 13: t[13], 14: t[14], 15: t[15]}
-	if err := unix.Sendto(fd, b, 0, &unix.SockaddrInet6{ZoneId: uint32(a.Index), Addr: group}); err != nil { //nolint:gosec // an index
-		return false, err
+	ask := func() error {
+		return unix.Sendto(fd, b, 0, &unix.SockaddrInet6{ZoneId: uint32(a.Index), Addr: group}) //nolint:gosec // an index
 	}
-	return receive(ctx, fd, func(m []byte, _ unix.Sockaddr) bool {
+	return receive(ctx, fd, ask, func(m []byte, _ unix.Sockaddr) bool {
 		return len(m) >= 24 && m[0] == advertisement && string(m[8:24]) == string(t[:])
-	}), nil
+	})
 }
 
 func swapped(v uint16) uint16 {
@@ -191,22 +202,29 @@ func socket(family, kind, protocol int, device string) (int, error) {
 	return fd, err
 }
 
-// receive waits for a packet that is right, until ctx ends.
-func receive(ctx context.Context, fd int, right func(m []byte, from unix.Sockaddr) bool) bool {
+// receive asks, and again after a while, and waits for a packet that is right, until ctx ends. A question that cannot be sent, as a queue is full, is
+// one that got lost: the error is that of the last one, if no answer came.
+func receive(ctx context.Context, fd int, ask func() error, right func(m []byte, from unix.Sockaddr) bool) (bool, error) {
 	b := make([]byte, 1<<16)
+	var next time.Time
+	var unsent error
 	for ctx.Err() == nil {
+		if now := time.Now(); !now.Before(next) {
+			unsent = ask()
+			next = now.Add(askAgain)
+		}
 		left := 10 * time.Millisecond // so that it sees that ctx ended
 		if end, ok := ctx.Deadline(); ok {
 			left = max(time.Microsecond, min(left, time.Until(end)))
 		}
 		wait := unix.NsecToTimeval(left.Nanoseconds())
 		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &wait); err != nil {
-			return false
+			return false, err
 		}
 		n, from, err := unix.Recvfrom(fd, b, 0)
 		if err == nil && right(b[:n], from) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, unsent
 }

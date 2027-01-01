@@ -95,13 +95,13 @@ as that is only for a move without a stop in between.
 ## With forwarders and a router { #forwarders }
 
 `make test-forwarders` has the two hosts of above, three forwarders and a router with FRR, each a VM with a kernel of its own. One forwarder is a node of the Kubernetes, with the chart. One is a router
-with Podman and one with Docker, both with the file in `deploy/router`. It takes about 30 minutes and 10 GB of memory. CI does not run it.
+with Podman and one with Docker, both with the file in `deploy/router`. It takes about 35 minutes and 10 GB of memory. CI does not run it.
 
 | Part | What it shows |
 |---|---|
 | `way` | two customers with the same addresses inside leave by public addresses of their own, with TCP, UDP and ping, IPv4 and IPv6. Large files arrive whole |
 | `away` | a forwarder loses its power, comes back, and a third one is new. Open connections from both hosts go on each time, and new ones work |
-| `cut` | a forwarder loses its router, then the hosts, then only large packets. It takes back its route by itself each time. With a loss of 10% it stays |
+| `cut` | a forwarder loses its router, then the hosts, then only large packets. It takes back its route by itself each time. With a loss of 10% in each direction, for five minutes, it stays, and the hosts go on sending to it |
 | `deaf` | a VM goes, answers for it still come, and another VM gets its ports and asks the same server from the same ports. It gets only its own answers, also while a forwarder hears nothing of all this |
 | `restore` | the store is as it was before a VM was there. That VM has no way out any more, and all others go on |
 | `host` | a host loses its power, and its ports stay with it. It comes back, loses its power again and is deleted, and the ports are free after the wait |

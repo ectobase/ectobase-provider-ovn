@@ -99,6 +99,31 @@ def away():
     part("new-ones")
 
 
+def why():
+    """What the agent of edge-1 logged when it left or came back: it names the look that failed."""
+    return kube.execute("kubectl -n ectobase-cell-a logs deployment/ovn-forwarder-edge-1 -c node | grep 'whether it is ready' | tail -n 6")[1]
+
+
+def loss(minutes):
+    """A tenth of all packets is lost at edge-1, in each direction. Neither edge-1 nor a host takes that for a reason to do without it."""
+    hosts = [json.loads(m.succeed("ip -4 -json address show eth1"))[0]["addr_info"][0]["local"] for m in (kube, hostb)]
+    # BGP is TCP, and its own affair.
+    edge1.succeed("nft 'table netdev loss { chain tenth { meta l4proto tcp accept; numgen random mod 10 == 0 counter drop; }; "
+                  "chain in { type filter hook ingress devices = { eth1, eth2 } priority -500; jump tenth; }; "
+                  "chain out { type filter hook egress devices = { eth1, eth2 } priority -500; jump tenth; }; }'")
+    since = says("edge-1")
+    for minute in range(minutes):
+        for _ in range(60):
+            assert paths() == paths("-6") == set(edges), f"with a loss of 10% the router sends to {paths()} and {paths('-6')}: {why()}"
+            for h in hosts:
+                kube.succeed(f"curl -sf --max-time 5 http://{h}:9464/metrics | grep '^ectobase_ovn_way_out_forwarder_answers{{forwarder=\"edge-1\"}} 1'")
+            time.sleep(1)
+        assert says("edge-1") == since, f"with a loss of 10%, edge-1 says {says('edge-1')}, and before it was {since}: {why()}"
+        lost = edge1.succeed("nft list chain netdev loss tenth | grep -o 'packets [0-9]*'").strip()
+        print(f"{minute + 1} minutes with a loss of 10% in each direction, {lost} lost: edge-1 stays", flush=True)
+    edge1.succeed("nft delete table netdev loss")
+
+
 def cut():
     """A forwarder loses its router, the hosts, or all that is large. And then a tenth of everything, which does not make it leave."""
     part("connect")
@@ -118,16 +143,8 @@ def cut():
         announced("edge-1", "edge-2", "edge-3")
     part("go-on")
 
-    edge1.succeed("nft 'add table inet cut; add chain inet cut in { type filter hook prerouting priority -500; }; "
-                  "add rule inet cut in iifname { eth1, eth2 } meta l4proto != tcp numgen random mod 10 == 0 drop'")
-    # BGP is TCP, and its own affair.
-    since = says("edge-1")
-    for _ in range(60):
-        assert paths() == paths("-6") == set(edges), f"with a loss of 10% the router sends to {paths()} and {paths('-6')}"
-        time.sleep(1)
-    assert says("edge-1") == since, f"with a loss of 10%, edge-1 says {says('edge-1')}, and before it was {since}"
-    edge1.succeed("nft delete table inet cut")
-    print("with a loss of 10% for a minute, edge-1 stays ready", flush=True)
+    loss(5)
+    print(f"edge-1 logged\n{why()}", flush=True)
 
 
 def deaf():

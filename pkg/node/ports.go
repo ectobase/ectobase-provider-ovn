@@ -307,6 +307,7 @@ func (n *Node) turnTo(ctx context.Context, answer []int32) {
 	if changed := n.hear(w.forwarders, answer); !changed || n.unsure {
 		return // a pass of apply comes first
 	}
+	n.cfg.Log.Info("which forwarders get what VMs send changed", "forwarders", n.ways(w.forwarders), "of", w.forwarders)
 	r, p := n.held()
 	if err := n.cfg.Translator.Apply(ctx, n.translation(r, p.open(), w)); err != nil && !errors.Is(err, nat.ErrNoPort) {
 		n.unsure = true

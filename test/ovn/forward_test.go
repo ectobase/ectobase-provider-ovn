@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -355,6 +356,58 @@ func TestForwarder(t *testing.T) {
 				t.Errorf("%s answers, and is not there", h.Address)
 			}
 			run(t, "ip", "link", "set", "wan-out", "up")
+		}
+	})
+
+	// Each time the first answer is lost, or the first question, which the sender hears of (ENOBUFS). To lose some of all packets is no reason to leave,
+	// and with one question for a look, three bad looks in a row come soon.
+	t.Run("looks with losses", func(t *testing.T) {
+		loses := func(t *testing.T, ns, device, hook, what string) {
+			t.Helper()
+			script := "table netdev lossy { chain in { type filter hook " + hook + " device " + device + " priority 0; " + what + " numgen inc mod 2 == 0 counter drop; }; }"
+			run(t, "ip", "netns", "exec", ns, "nft", script)
+			t.Cleanup(func() { output("ip", "netns", "exec", ns, "nft", "delete table netdev lossy") })
+		}
+		dropped := func(ns string) int {
+			n := 0
+			_, _ = fmt.Sscanf(regexp.MustCompile(`packets \d+`).FindString(output("ip", "netns", "exec", ns, "nft", "list", "table", "netdev", "lossy")), "packets %d", &n)
+			return n
+		}
+		hops := map[bool][]forward.Hop{}
+		must(t, in(w.edge, func() (err error) { hops, err = w.linux[w.edge].Routers(); return err }))
+		for _, c := range []struct {
+			name, ns, device, answer, question string
+			look                               func(ctx context.Context) error
+		}{
+			{"a next router, IPv4", w.edge, "wan0", "arp operation reply", "arp operation request", func(ctx context.Context) error { return w.linux[w.edge].Router(ctx, hops[true][0]) }},
+			{"a next router, IPv6", w.edge, "wan0", "icmpv6 type nd-neighbor-advert", "icmpv6 type nd-neighbor-solicit", func(ctx context.Context) error { return w.linux[w.edge].Router(ctx, hops[false][0]) }},
+			{"a host", w.edge, "edge0", "icmpv6 type echo-reply", "icmpv6 type echo-request", func(ctx context.Context) error {
+				_, err := w.linux[w.edge].Hosts(ctx, []int32{w.number})
+				return err
+			}},
+			{"a forwarder", w.host, "pub0", "icmpv6 type echo-reply", "icmpv6 type echo-request", func(ctx context.Context) error {
+				who, err := forward.Forwarders(ctx, []int32{portOf[w.edge]})
+				if err == nil && len(who) != 1 {
+					err = errors.New("it does not answer")
+				}
+				return err
+			}},
+		} {
+			for hook, what := range map[string]string{"ingress": c.answer, "egress": c.question} {
+				t.Run(c.name+", "+hook, func(t *testing.T) {
+					loses(t, c.ns, c.device, hook, what)
+					for range 5 {
+						must(t, in(c.ns, func() error {
+							ctx, cancel := timeout(t, 400*time.Millisecond)
+							defer cancel()
+							return c.look(ctx)
+						}))
+					}
+					if n := dropped(c.ns); n < 5 {
+						t.Errorf("only %d packets were lost, so this shows nothing", n)
+					}
+				})
+			}
 		}
 	})
 
