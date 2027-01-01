@@ -227,7 +227,7 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 |---|---|
 | add one: `Forwarder`, then the program | once it is ready, hosts and your router use it too. Open connections may change their forwarder, and none ends |
 | take one out: **delete the `Forwarder` first**, and stop the program after 10 seconds | its route goes at once, and it passes on for 10 seconds what still comes. Nothing ends |
-| update or restart its agent | rules and route stay, and nothing ends |
+| update or restart its agent | flows and route stay, and nothing ends. Only pings and ICMP errors of addresses that several VMs share stop until it runs again |
 | update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before |
 | take out the last one | no VM gets out by a public address, or is reached at one. The `NATGateway`s and interfaces say `NoForwarder` |
 
@@ -238,7 +238,7 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 | `MachineNotReady` | a setting of the kernel, which the message names |
 | `NoNextRouter` | a default route, or the next router on it does not answer to ARP or ND |
 | `NoHostAnswers` | no host answers through the tunnel: UDP port 6081, or the MTU between the machines |
-| `NoRules` | its rules in nftables. It puts them back by itself. The message names a module that is missing |
+| `NoRules` | its flows in Open vSwitch. It writes them again by itself |
 | `OVNNotReady` | OVN or Open vSwitch do not answer on this machine |
 | `Deleted` | the `Forwarder` was deleted |
 
@@ -256,7 +256,7 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | `forwarder_ready` | each forwarder | 1 while it is ready |
 | `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
 | `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
-| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping |
+| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping. `too_many_pings`, `too_many_icmp_errors`: [more than it passes on](#forwarder-icmp) |
 
 ```yaml
 groups:
@@ -371,6 +371,20 @@ Each host looks at each forwarder again and again, and each forwarder at its nex
 - **It is used again after `probe-success-threshold` × `probe-period`**, 5 seconds. More than a minute is refused, as [the alert](#dedicated-metrics) would come at each start.
 - **Hosts and forwarders should have the same values.** `flags` of one entry of `node.forwarders` changes them for one machine, for example if its next router answers slowly. How fast the hosts leave it is still up to theirs.
 - **What it costs:** with 1,000 hosts, a forwarder gets 2,000 packets a second and answers as many, 24 Mbit/s each way. While it is lost, the hosts send 8,000, which is 96 Mbit/s. With the lowest values that are allowed these are 10,000 and 20,000 packets, 120 and 240 Mbit/s.
+
+### Pings and ICMP errors of shared addresses { #forwarder-icmp }
+
+Several VMs share an address with shared NAT from a pool, and with a `NATGateway`. A ping has no port that says whose it is, and with an ICMP error the port is in the packet inside. So the agent looks at each of these itself, and has limits for them. They do not count for [an address of one VM](use.md#own).
+
+| Flag | Default | What it is for |
+|---|---|---|
+| `forwarder-pings-per-address` | 200 a second | pings of one address, both ways together. So 100 VMs behind one address can each ping once a second |
+| `forwarder-pings` | 1000 a second | the same for all shared addresses |
+| `forwarder-icmp-errors` | 1000 a second | errors, such as that a packet is too large, or that nobody listens on a port |
+
+- **Raise them if `forwarder_dropped_packets_total`** with `too_many_pings` or `too_many_icmp_errors` grows while nobody floods you, for example if many VMs watch something outside by ping. They hold for each forwarder, and nothing else of it gets slower at the limit.
+- **If errors are lost**, a connection may hang that needs smaller packets, until its sender finds that out by itself.
+- **A ping that is larger than one packet** gets no answer at such an address.
 
 ### A host that does not come back { #remove-host }
 

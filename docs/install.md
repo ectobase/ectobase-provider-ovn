@@ -288,20 +288,18 @@ Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ect
 
 **A forwarder:**
 
-- **Linux with the modules** `openvswitch`, `geneve`, `nf_tables` and `nft_tproxy`. On a node the chart loads them, if it may.
-- **These are the agent's:** the marks from `0x5f000000` to `0x5fffffff`, the routing table `0x5f000000`, the rules of policy routing with the preference 94, and routes with the protocol 94. The rules of others see the mark `0x5f000000` at the packets that the
-  forwarder passes on to hosts. What they do with the other 24 bits of it changes nothing, so kube-proxy, Calico and Cilium may use theirs. Nothing of this has a connection in the kernel, so kube-proxy does not masquerade it.
+- **Linux with the modules** `openvswitch`, `geneve` and `nf_tables`. On a node the chart loads the first two, if it may.
+- **These are the agent's:** the bridge `br-edge` in Open vSwitch, the device `edge0`, the routing table `0x5f000000`, the rules of policy routing with the preference 94, routes with the protocol 94, and the table `ectobase-forwarder` of nftables. It sets no marks.
+  The table of nftables keeps the kernel from remembering the connections that pass here. So kube-proxy does not masquerade them, and a flood does not fill the kernel's table of connections.
 - **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent says if it is off, and changes nothing.
 - **A default route for each family** that the pools have, in the main table or in a VRF. The next routers of this route are those that it looks at. It may be static, or come from BGP.
 - **UDP port 6081** open from and to all hosts, and a way to the provider's API server.
-- **A firewall that lets the packets through**, from and to the device `edge0`. The agent has a table of its own and changes no rule of others. **Docker drops all that it does not forward itself**, unless forwarding was on before it started. So on a
+- **A firewall that lets the packets through**, from and to the device `edge0`. The agent changes no rule of others. **Docker drops all that it does not forward itself**, unless forwarding was on before it started. So on a
   machine with Docker:
 
     ```sh
     for c in iptables ip6tables; do $c -I DOCKER-USER -i edge0 -j ACCEPT; $c -I DOCKER-USER -o edge0 -j ACCEPT; done
     ```
-
-- **On a host of ectobase** the agent also sets `net.ipv4.icmp_errors_use_inbound_ifaddr=1`. Without that, a server outside would not hear that its packet is too large.
 
 **Each host of the cells**, for both:
 
@@ -367,7 +365,7 @@ If that Kubernetes restricts pods by [Pod Security](https://kubernetes.io/docs/c
 1. Load the modules at each start of the machine, and allow forwarding:
 
     ```sh
-    printf '%s\n' openvswitch geneve nft_tproxy > /etc/modules-load.d/ectobase.conf
+    printf '%s\n' openvswitch geneve > /etc/modules-load.d/ectobase.conf
     printf '%s\n' net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 > /etc/sysctl.d/ectobase.conf
     ```
 
@@ -381,6 +379,9 @@ If that Kubernetes restricts pods by [Pod Security](https://kubernetes.io/docs/c
 ### The way to the addresses { #forwarder-route }
 
 While a forwarder is ready, and only then, its kernel has a route for each range of the pools, to the device `edge0` and with the protocol number 94. **Pass that route on to your network.** The provider speaks no BGP itself.
+
+The addresses of a range belong to VMs, whoever asks on this machine, also in another VRF. **Only a route for a part of the range comes first**, such as the one for the network of the uplink with your next router. What comes here for these addresses reaches no VM, so leave them out of the
+pool. The agent looks for such routes every 10 seconds, and its log names each.
 
 - **With FRR:** `redistribute kernel` with a list of your ranges. [`frr.conf.example`](https://github.com/ectobase/ectobase-provider-ovn/blob/main/deploy/router/frr.conf.example) is a complete one, for IPv4 and IPv6.
 - **Without BGP:** let keepalived look whether the route is there, and move an address that your router sends to.
@@ -442,6 +443,7 @@ You can do that while VMs run. First check that the [forwarders](#forwarders) ar
 | `node.flags.vm-connections-per-vcpu`, `vm-connections-max` | 8000, 32000 | [how many connections a VM may have](how-it-works/limits.md#connections) |
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
 | `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
+| `node.flags.forwarder-pings-per-address`, `forwarder-pings`, `forwarder-icmp-errors` | 200, 1000, 1000 a second | [pings and errors of addresses that several VMs share](operate.md#forwarder-icmp) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [shared NAT by the host](#way-out), in the values of a cell |
 | `nat.shared.pool` | none | [shared NAT from a pool](#shared-pool) in its place, in the values of central |
