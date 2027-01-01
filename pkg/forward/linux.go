@@ -41,6 +41,12 @@ const Protocol = 94
 // to edge0 by them, whether this forwarder is ready or not: somebody may still send. The routes that we announce are apart from that, and so are only there while it is.
 const toHosts, hostTable = 94, 0x5f000000
 
+// goesOn is how long what comes for a range that went still gets to edge0, where it is dropped. Our route goes at once, and until the routers outside know that, we would send such a packet back to them.
+const goesOn = 10 * time.Second
+
+// again is how often we look at the operator's routes.
+const again = 10 * time.Second
+
 // nobody is the address of the neighbour that all goes to, as the flows find the host. Without it, Linux would keep a neighbour for each address that somebody tries, and have no room for others.
 var nobody, nobodyMAC = dataplane.PublicAddress(0), dataplane.PublicMAC(0)
 
@@ -63,6 +69,9 @@ type Linux struct {
 	adopted    bool   // written is what the last agent wrote, as far as its flows say it
 	at         int    // the edge0 that has the routes
 	routes     map[netip.Prefix]bool
+	going      map[netip.Prefix]time.Time // until when a range that is none any more keeps its rule
+	looked     time.Time                  // at the operator's routes, for these ranges
+	lookedFor  []netip.Prefix
 	untracked  string // the table of nftables that was written, and the generation of the kernel's rules then
 	generation uint32
 }
@@ -86,6 +95,7 @@ func (l *Linux) open() {
 	if l.Limits == (Limits{}) {
 		l.Limits = DefaultLimits
 	}
+	l.going = map[netip.Prefix]time.Time{}
 	l.bridge = vswitch.Open(l.RunDir, ovnlocal.ForwarderBridge, func(p vswitch.Packet) { l.icmp.pass(p, l.bridge.Send) }, l.Log)
 }
 
@@ -418,6 +428,12 @@ func (l *Linux) setUp(link netlink.Link, public []netip.Prefix) error {
 	if err := netlink.AddrAdd(link, four); err != nil && !errors.Is(err, unix.EEXIST) {
 		return fmt.Errorf("the address of IPv4: %w", err)
 	}
+	// Without edge0 its routes are gone, and what comes for a public address would go back to the outside by the default route. These stay, and are the last choice.
+	for _, f := range families {
+		if err := netlink.RouteAdd(last(f)); err != nil && !errors.Is(err, unix.EEXIST) {
+			return fmt.Errorf("the route that drops: %w", err)
+		}
+	}
 	hardware, err := net.ParseMAC(nobodyMAC)
 	if err != nil {
 		return err
@@ -434,7 +450,89 @@ func (l *Linux) setUp(link netlink.Link, public []netip.Prefix) error {
 			return fmt.Errorf("the route to the hosts: %w", err)
 		}
 	}
-	return ruleTo(public)
+	have, err := ourRules()
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(l.going, func(p netip.Prefix, _ time.Time) bool {
+		_, there := have[p]
+		return !there || slices.Contains(public, p)
+	})
+	now, ranges := time.Now(), slices.Clone(public)
+	for p := range have {
+		if slices.Contains(public, p) {
+			continue
+		}
+		if _, known := l.going[p]; !known {
+			l.going[p] = now.Add(goesOn)
+		}
+		if now.Before(l.going[p]) {
+			ranges = append(ranges, p)
+		}
+	}
+	slices.SortFunc(ranges, netip.Prefix.Compare)
+	if !slices.Equal(ranges, l.lookedFor) || now.Sub(l.looked) > again {
+		if err := l.leaveToOperator(ranges); err != nil {
+			return fmt.Errorf("what the operator has routes for: %w", err)
+		}
+		l.looked, l.lookedFor = now, ranges
+	}
+	return ruleTo(ranges, have)
+}
+
+// leaveToOperator finds the routes of others for a part of a range, such as the network of the uplink with the next router, and has our table say nothing about them: then those
+// count, as without us. One for a whole range does not count, as some have one only to announce it.
+func (l *Linux) leaveToOperator(ranges []netip.Prefix) error {
+	table, err := l.table()
+	if err != nil {
+		return err
+	}
+	want, have := map[netip.Prefix]bool{}, map[netip.Prefix]bool{}
+	complete := true
+	for _, f := range families {
+		if err := netlink.RouteListFilteredIter(f, &netlink.Route{Table: unix.RT_TABLE_UNSPEC}, netlink.RT_FILTER_TABLE, func(r netlink.Route) bool {
+			p, ok := prefixOf(r.Dst)
+			switch {
+			case !ok:
+			case r.Table == hostTable:
+				if r.Type == unix.RTN_THROW {
+					have[p] = true
+				}
+			case r.Table == table && r.Protocol != Protocol && slices.ContainsFunc(ranges, func(all netip.Prefix) bool { return all.Bits() < p.Bits() && all.Contains(p.Addr()) }):
+				want[p] = true
+			}
+			return true
+		}); errors.Is(err, netlink.ErrDumpInterrupted) {
+			complete = false // with a large table that changes all the time. What it found is there, and the rest comes the next time
+		} else if err != nil {
+			return err
+		}
+	}
+	var errs []error
+	for p := range want {
+		if !have[p] {
+			l.Log.Info("the machine has a route for a part of a public range. That one counts, and no VM gets what comes here for these addresses", "route", p.String())
+			errs = append(errs, netlink.RouteAdd(throw(p)))
+		}
+	}
+	for p := range have {
+		if complete && !want[p] {
+			errs = append(errs, netlink.RouteDel(throw(p)))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// throw is a route that says: ask the next rule.
+func throw(p netip.Prefix) *netlink.Route {
+	return &netlink.Route{Family: familyOf(p.Addr()), Dst: netOf(p), Table: hostTable, Protocol: Protocol, Type: unix.RTN_THROW}
+}
+
+func familyOf(a netip.Addr) int {
+	if a.Is4() {
+		return netlink.FAMILY_V4
+	}
+	return netlink.FAMILY_V6
 }
 
 // join makes edge0 a part of the VRF, or takes it out of the one of before.
@@ -477,23 +575,21 @@ func (l *Linux) table() (int, error) {
 	return int(vrf.Table), nil
 }
 
+// last is the route in our table that drops.
+func last(family int) *netlink.Route {
+	return &netlink.Route{Family: family, Dst: netOf(everything[family]), Table: hostTable, Protocol: Protocol, Type: unix.RTN_BLACKHOLE, Priority: 1 << 30}
+}
+
 // ruleTo makes a rule for each range, and takes away all others of ours.
-func ruleTo(public []netip.Prefix) error {
-	have, err := ourRules()
-	if err != nil {
-		return err
-	}
+func ruleTo(ranges []netip.Prefix, have map[netip.Prefix]netlink.Rule) error {
 	var errs []error
-	for _, p := range public {
+	for _, p := range ranges {
 		if _, there := have[p]; there {
 			delete(have, p)
 			continue
 		}
 		r := netlink.NewRule()
-		r.Family, r.Priority, r.Dst, r.Table = netlink.FAMILY_V6, toHosts, netOf(p), hostTable
-		if p.Addr().Is4() {
-			r.Family = netlink.FAMILY_V4
-		}
+		r.Family, r.Priority, r.Dst, r.Table = familyOf(p.Addr()), toHosts, netOf(p), hostTable
 		if err := netlink.RuleAdd(r); err != nil {
 			errs = append(errs, fmt.Errorf("the rule for %s: %w", p, err))
 		}
@@ -598,13 +694,23 @@ func (l *Linux) Remove(ctx context.Context) error {
 		return err
 	}
 	l.Close()
-	err := ruleTo(nil)
+	have, err := ourRules()
+	if err != nil {
+		return err
+	}
+	err = errors.Join(ruleTo(nil, have), l.leaveToOperator(nil))
+	for _, f := range families {
+		if e := netlink.RouteDel(last(f)); e != nil && !errors.Is(e, unix.ESRCH) {
+			err = errors.Join(err, e)
+		}
+	}
 	if _, missing := nft.Run(ctx, "", "list", "table", "inet", tableName); missing == nil {
 		_, e := nft.Run(ctx, "delete table inet "+tableName+"\n", "-f", "-")
 		err = errors.Join(err, e)
 	}
 	l.icmp.table.Store(nil)
 	l.written, l.adopted, l.answers, l.at, l.untracked, l.routes = nil, false, false, 0, "", map[netip.Prefix]bool{}
+	l.going, l.looked, l.lookedFor = map[netip.Prefix]time.Time{}, time.Time{}, nil
 	return err
 }
 

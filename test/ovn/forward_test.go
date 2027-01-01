@@ -764,6 +764,119 @@ func TestForwarderVRF(t *testing.T) {
 	w.exchange(t)
 }
 
+// The operator has routes for the public ranges too. And when a range goes, nothing of it takes the default route back to where it came from.
+func TestForwarderRoutesOfOthers(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	// The ranges have the network of the uplink in them, and with it the next router.
+	uplink := []netip.Prefix{netip.MustParsePrefix("203.0.112.0/23"), netip.PrefixFrom(publicOf("h2", false), 48).Masked()}
+	table := func(public ...netip.Prefix) *forward.Table {
+		n := w.table()
+		n.Public = append(n.Public, public...)
+		return n
+	}
+	way := func(to netip.Addr, more ...string) string {
+		family, from := "-4", server4
+		if to.Is6() {
+			family, from = "-6", server6
+		}
+		if len(more) == 0 {
+			more = []string{"from", from.String(), "iif", "wan0"}
+		}
+		return output(slices.Concat([]string{"ip", "-n", w.edge, family, "route", "get", to.String()}, more)...)
+	}
+	works := func(t *testing.T) {
+		t.Helper()
+		for _, c := range []struct{ mine, server netip.Addr }{{public4, server4}, {public6, server6}} {
+			eventually(t, "a packet from "+c.mine.String(), func() error {
+				_, err := asksFrom(t, w.host, netip.AddrPortFrom(c.mine, 1030), c.server, 1)
+				return err
+			})
+		}
+	}
+	w.write(table())
+	w.announce(true)
+	works(t)
+
+	t.Run("the network of the uplink is in a range", func(t *testing.T) {
+		w.write(table(uplink...))
+		works(t)
+		for _, a := range []netip.Addr{server4, server6} {
+			if _, err := asksFrom(t, w.edge, netip.AddrPortFrom(publicOf(w.edge, a.Is4()), 0), a, 1); err != nil {
+				t.Errorf("the forwarder itself does not reach %s any more: %v", a, err)
+			}
+		}
+		if got := way(uplink[0].Addr().Next()); !strings.Contains(got, "dev edge0") {
+			t.Errorf("the rest of the range goes another way: %s", got)
+		}
+		w.write(table())
+	})
+
+	t.Run("somebody has a route for the whole range", func(t *testing.T) {
+		w.announce(false)
+		for _, p := range []netip.Prefix{pool4, pool6} {
+			family := map[bool]string{true: "-4", false: "-6"}[p.Addr().Is4()]
+			run(t, "ip", "-n", w.edge, family, "route", "add", "blackhole", p.String(), "proto", "static")
+			t.Cleanup(func() { output("ip", "-n", w.edge, family, "route", "del", "blackhole", p.String(), "proto", "static") })
+		}
+		w.linux[w.edge].Close() // and the agent starts with them
+		w.linux[w.edge] = forwardOn(t, w.edge)
+		must(t, in(w.edge, func() error { _, err := w.linux[w.edge].Found(t.Context()); return err }))
+		w.write(table())
+		works(t)
+	})
+	w.announce(true)
+
+	t.Run("a packet of another VRF", func(t *testing.T) {
+		run(t, "ip", "-n", w.edge, "link", "add", "other", "type", "vrf", "table", "200")
+		t.Cleanup(func() { output("ip", "-n", w.edge, "link", "del", "other") })
+		run(t, "ip", "-n", w.edge, "link", "set", "other", "up")
+		for _, a := range []netip.Addr{public4, public6} {
+			if got := way(a, "vrf", "other"); !strings.Contains(got, "dev edge0") {
+				t.Errorf("the docs say that a public address is that of the VMs in each VRF, and it goes %s", got)
+			}
+		}
+	})
+
+	t.Run("a range goes", func(t *testing.T) {
+		more := []netip.Prefix{netip.MustParsePrefix("198.18.7.0/24"), netip.MustParsePrefix("2001:db8:77::/64")}
+		w.write(table(more...))
+		stays := table()
+		w.write(stays)
+		began := time.Now()
+		for _, p := range more {
+			if got := way(p.Addr().Next()); !strings.Contains(got, "dev edge0") {
+				t.Errorf("the range just went, and a packet that still comes goes %s", got)
+			}
+		}
+		eventually(t, "it is as if it had never been there", func() error {
+			w.write(stays) // the agent does it every second
+			for _, p := range more {
+				if got := way(p.Addr().Next()); !strings.Contains(got, "dev wan0") {
+					return errors.New(got)
+				}
+			}
+			return nil
+		})
+		if took := time.Since(began); took < 9*time.Second {
+			t.Errorf("after %s already", took)
+		}
+	})
+
+	t.Run("edge0 is gone", func(t *testing.T) {
+		on(t, w.edge, "ovs-vsctl", "del-port", "br-edge", "edge0")
+		for _, a := range []netip.Addr{public4, public6} {
+			if got := way(a); strings.Contains(got, "dev wan0") {
+				t.Errorf("without edge0 a packet from outside goes back there: %s", got)
+			}
+		}
+		w.apply(w.edge)
+		w.write(table())
+		works(t)
+	})
+}
+
 // explains logs what the kernel of both machines has if the test fails. Call it once all is set up, as what is cleaned up is gone then.
 func (w *forwarderWorld) explains(t *testing.T) {
 	t.Cleanup(func() {
