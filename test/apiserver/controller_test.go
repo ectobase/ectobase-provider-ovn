@@ -174,11 +174,12 @@ func (s *site) run(t *testing.T, args ...string) {
 }
 
 // leader runs the controller, until stop.
-func (s *site) leader(t *testing.T) (stop func()) {
+func (s *site) leader(t *testing.T, flags ...string) (stop func()) {
 	log, err := os.OpenFile(filepath.Join(s.dir, "controller.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	ok(t, err)
 	cmd := exec.CommandContext(t.Context(), filepath.Join(s.dir, "controller"), "--kubeconfig="+filepath.Join(s.dir, "central.kubeconfig"), "--api-kubeconfig="+filepath.Join(s.dir, "own.kubeconfig"),
 		"--cell-certificate-dir="+s.dir, "--known-cells="+filepath.Join(s.dir, "cells"), "--known-cells-configmap="+runtimev1alpha1.DefaultProviderLeaseNamespace+"/known-cells", "--health-probe-bind-address=0")
+	cmd.Args = append(cmd.Args, flags...)
 	cmd.Stdout, cmd.Stderr = log, log
 	ok(t, cmd.Start())
 	s.controllerPID = cmd.Process.Pid

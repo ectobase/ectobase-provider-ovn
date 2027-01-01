@@ -16,6 +16,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
@@ -226,6 +227,29 @@ func (k *crowd) gets(h int, endpoint types.UID, than int32) {
 			return
 		}
 	}
+}
+
+// needs has a host say that a VM needs more ports with IPv4, and returns how long it takes until it has some. Of what it has, other are not for IPv4.
+func (k *crowd) needs(h int, id types.UID, other int32) time.Duration {
+	k.t.Helper()
+	ctx, has, start := k.t.Context(), k.saw[h].has(id), time.Now()
+	for {
+		o := &dataplanev1alpha1.HostPorts{}
+		err := k.apis[h].Get(ctx, client.ObjectKey{Name: "a." + hostNumber(h)}, o)
+		if err == nil {
+			o.Status.Needs = []dataplanev1alpha1.PortsNeed{{Endpoint: id, Family: "IPv4", Has: has - other}}
+			err = k.apis[h].Status().Update(ctx, o)
+		}
+		if err == nil {
+			break
+		}
+		if !apierrors.IsConflict(err) {
+			k.t.Error(err)
+			return 0
+		}
+	}
+	k.gets(h, id, has)
+	return time.Since(start)
 }
 
 // report says what the API server and the controller needed for something.
