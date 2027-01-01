@@ -237,8 +237,8 @@ spec:
               mountPath: /run/ovn
             - name: tmp
               mountPath: /tmp
-        {{- if $v.multipathHashPolicy }}
-        # Only with this do the connections to one address spread over several forwarders or routers. Another value than 0 is the choice of
+        {{- if and $f $v.multipathHashPolicy }}
+        # Only with this does what goes to one address spread over several next routers. Another value than 0 is the choice of
         # whoever set it. The pod starts also if it fails: the agent says what is missing.
         - name: hash-policy
           image: {{ $ovn }}
