@@ -150,9 +150,14 @@ func (s *Switch) openFlow(c net.Conn) {
 		}
 		xid := head[4:]
 		switch head[1] {
-		case 18: // multipart: only the meters, and they have no more than their rate
+		case 18: // multipart: the flows, and the meters, which have no more than their rate
 			var all []byte
-			if body[1] == 10 {
+			switch body[1] {
+			case 1:
+				for _, f := range s.seen(binary.BigEndian.Uint64(body[24:]), binary.BigEndian.Uint64(body[32:])) {
+					say(19, xid, slices.Concat(body[:2], []byte{0, 1, 0, 0, 0, 0}, f)) // one each, and there is more
+				}
+			case 10:
 				s.mu.Lock()
 				for id, rate := range s.meters {
 					m := binary.BigEndian.AppendUint32([]byte{0, 24, 0, 2}, id)
@@ -189,6 +194,53 @@ func (s *Switch) openFlow(c net.Conn) {
 			bundle = append(bundle, body[16:]) // the flow_mod without its header
 		}
 	}
+}
+
+// seen are the flows with a cookie, as Open vSwitch lists them.
+func (s *Switch) seen(cookie, mask uint64) (all [][]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.flows {
+		if (binary.BigEndian.Uint64([]byte(v))^cookie)&mask != 0 {
+			continue
+		}
+		match := inPairs([]byte(k[3:]))
+		f := append(make([]byte, 16), v[:8]...)
+		f = append(f, 0, 1, byte((len(match)+4)>>8), byte(len(match)+4))
+		f = append(f, match...)
+		f = append(f, make([]byte, (8-len(f)%8)%8)...)
+		f = append(f, 0, 0, 0, 4, 0, 0, 0, 0) // it counted nothing
+		f = append(f, v[8:]...)
+		binary.BigEndian.PutUint16(f, uint16(len(f))) //nolint:gosec // it came in one message
+		all = append(all, f)
+	}
+	return all
+}
+
+// inPairs has two registers of a match in one field, as Open vSwitch says them, however they were written.
+func inPairs(match []byte) (all []byte) {
+	pairs := map[byte][]byte{}
+	for len(match) > 0 {
+		f := match[:4+int(match[3])]
+		match = match[len(f):]
+		register := f[2] >> 1
+		if f[0] != 0 || f[1] != 1 || register > 15 {
+			all = append(all, f...)
+			continue
+		}
+		p := pairs[register/2]
+		if p == nil {
+			p = make([]byte, 16)
+			pairs[register/2] = p
+		}
+		at := register % 2 * 4
+		copy(p[at:], f[4:8])
+		copy(p[8+at:], "\xff\xff\xff\xff")
+	}
+	for n, p := range pairs {
+		all = append(append(all, 0x80, 1, n<<1|1, 16), p...)
+	}
+	return all
 }
 
 func (s *Switch) commit(c net.Conn, all [][]byte) {

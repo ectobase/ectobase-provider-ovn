@@ -54,9 +54,15 @@ type Conn struct {
 
 	mu      sync.Mutex
 	xid     uint32
-	waiting map[uint32]chan message
+	waiting map[uint32]question
 	packets chan<- message // nil: nobody wants them
 	missed  uint64         // packets that nobody had the time for
+}
+
+// question is somebody who waits for answers. over is closed once nobody does any more.
+type question struct {
+	answers chan message
+	over    chan struct{}
 }
 
 type message struct {
@@ -73,7 +79,7 @@ func dial(ctx context.Context, at string, packets chan<- message) (*Conn, error)
 	if err != nil {
 		return nil, err
 	}
-	c := &Conn{conn: conn, done: make(chan struct{}), w: bufio.NewWriterSize(conn, 1<<16), waiting: map[uint32]chan message{}, packets: packets}
+	c := &Conn{conn: conn, done: make(chan struct{}), w: bufio.NewWriterSize(conn, 1<<16), waiting: map[uint32]question{}, packets: packets}
 	go c.read()
 	err = c.send(typeHello, 0, nil)
 	if err == nil && packets != nil {
@@ -131,13 +137,21 @@ func (c *Conn) read() {
 			}
 		case typeError, typeMultipart + 1, typeBarrier + 1, typeBundleControl: // all else, such as its hello, has a number of its own, which may be that of a question
 			c.mu.Lock()
-			to := c.waiting[xid]
+			q, asked := c.waiting[xid]
 			c.mu.Unlock()
-			if to != nil {
+			if !asked {
+				continue
+			}
+			if m.kind == typeError {
 				select {
-				case to <- m:
-				default: // it has more errors than anybody reads
+				case q.answers <- m:
+				default: // one for each flow of a bundle, and the first one is enough
 				}
+				continue
+			}
+			select { // a long list has many parts, and none may get lost
+			case q.answers <- m:
+			case <-q.over:
 			}
 		}
 	}
@@ -178,11 +192,11 @@ var errClosed = errors.New("the connection to Open vSwitch ended")
 
 // ask opens a question: next returns the answers to what is sent with xid.
 func (c *Conn) ask() (xid uint32, next func(context.Context) (message, error), end func()) {
-	answers := make(chan message, 64)
+	answers, over := make(chan message, 64), make(chan struct{})
 	c.mu.Lock()
 	c.xid++
 	xid = c.xid
-	c.waiting[xid] = answers
+	c.waiting[xid] = question{answers, over}
 	c.mu.Unlock()
 	next = func(ctx context.Context) (message, error) {
 		select {
@@ -201,6 +215,7 @@ func (c *Conn) ask() (xid uint32, next func(context.Context) (message, error), e
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		delete(c.waiting, xid)
+		close(over)
 	}
 }
 

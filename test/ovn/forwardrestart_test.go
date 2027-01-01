@@ -162,6 +162,12 @@ func TestForwarderPings(t *testing.T) {
 func TestForwarderStartsWithoutVswitchd(t *testing.T) {
 	w := newEdgeWorld(t, false)
 	w.says(true)
+	eventually(t, "the routes", func() error { // it says so just before
+		if w.announced() == 0 {
+			return errors.New("there are none")
+		}
+		return nil
+	})
 	w.edge.kill()
 	run(t, "systemctl", "kill", "--signal=KILL", "h2-ovs-vswitchd")
 	w.edge.start()

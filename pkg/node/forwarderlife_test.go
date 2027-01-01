@@ -91,6 +91,7 @@ type fakeEdge struct {
 	late    error // of Settled
 	settled int
 	flows   bool // of There
+	silent  bool // the next router
 }
 
 func (e *fakeEdge) Found(context.Context) (forward.Found, error) { return forward.Found{}, nil }
@@ -112,12 +113,18 @@ func (e *fakeEdge) Settled(context.Context) error {
 	return e.late
 }
 
-func (e *fakeEdge) There(context.Context) (bool, error) { return e.flows, nil }
+func (e *fakeEdge) There(ctx context.Context) (bool, error) { return e.flows, ctx.Err() }
 
 func (e *fakeEdge) Routers() (map[bool][]forward.Hop, error) {
 	return map[bool][]forward.Hop{true: {{}}}, nil
 }
-func (e *fakeEdge) Router(context.Context, forward.Hop, time.Duration) error { return nil }
+func (e *fakeEdge) Router(ctx context.Context, _ forward.Hop, _ time.Duration) error {
+	if e.silent {
+		<-ctx.Done()
+		return errors.New("it does not answer")
+	}
+	return nil
+}
 func (e *fakeEdge) Hosts(context.Context, []int32, time.Duration) (int32, error) {
 	return 2, nil
 }
@@ -281,6 +288,12 @@ func TestForwarderIsNotReadyWithoutFlows(t *testing.T) {
 	if did := rounds(); !strings.Contains(did, "announce true") || !f.s.ready {
 		t.Errorf("it has its flows, and it did %q and is %q", did, f.reason)
 	}
+	e.silent = true // that takes all the time there is, and the other looks are still good
+	if did := rounds(); did != "announce false" || f.reason != "NoNextRouter" {
+		t.Errorf("the next router does not answer, and it did %q and is %q", did, f.reason)
+	}
+	e.silent = false
+	rounds()
 	e.flows = false // Open vSwitch started again, and the flows are not in yet
 	if did := rounds(); did != "announce false" || f.s.ready {
 		t.Errorf("it lost its flows, and it did %q and is %q", did, f.reason)

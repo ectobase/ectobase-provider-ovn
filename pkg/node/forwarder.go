@@ -676,7 +676,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	}
 	// All at once, as each may take all of the time.
 	var wg sync.WaitGroup
-	var ovn, hosts, router error
+	var ovn, hosts, router, rules error
 	wg.Go(func() {
 		if local == nil {
 			ovn = noOVN
@@ -693,14 +693,16 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 		})
 	}
 	wg.Go(func() { router = l.routers(ctx, families) })
+	wg.Go(func() {
+		there, err := f.cfg.Edge.There(ctx)
+		if rules = err; err == nil && !there {
+			rules = errors.New("its flows are not in Open vSwitch")
+			f.work.ring()
+		}
+	})
 	wg.Wait()
 	if router != nil {
 		l.hops = nil // the operator may have another one by now
-	}
-	there, err := f.cfg.Edge.There(ctx)
-	if err == nil && !there {
-		err = errors.New("its flows are not in Open vSwitch")
-		f.work.ring()
 	}
 	missing, better := f.cfg.Edge.Needs(l.hops, families)
 	f.mu.Lock()
@@ -709,8 +711,8 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	switch {
 	case ovn != nil:
 		return "OVNNotReady", text(ovn)
-	case err != nil:
-		return "NoRules", text(err)
+	case rules != nil:
+		return "NoRules", text(rules)
 	case len(missing) > 0:
 		return "MachineNotReady", strings.Join(missing, ", ")
 	case router != nil:

@@ -86,6 +86,39 @@ func TestChangesAddUp(t *testing.T) {
 	}
 }
 
+// An agent that starts finds in the flows all that the last one wrote. Otherwise it would take some away, if Open vSwitch starts again and nobody else knows.
+func TestAdopt(t *testing.T) {
+	s := vswitchtest.New(t, ovnlocal.ForwarderBridge)
+	b := vswitch.Open(s.Dir, ovnlocal.ForwarderBridge, nil, logr.Discard())
+	defer b.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	table := &Table{History: "one", Grains: map[Grain]int32{}, Whole: map[netip.Addr]Whole{netip.MustParseAddr("192.0.2.1"): {To: 7, From: []int32{7, 9}}, netip.MustParseAddr("2001:db8::1"): {From: []int32{8}}}}
+	for i := range 10 {
+		for g := range 500 {
+			table.Grains[Grain{netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), uint16(1024 + 64*g)}] = 1 + rand.N(int32(65000))
+			table.Grains[Grain{netip.AddrFrom16([16]byte{0: 0x20, 15: byte(i)}), uint16(1024 + 64*g)}] = 1 + rand.N(int32(65000))
+		}
+	}
+	if err := b.Write(ctx, rulesFor(table, DefaultLimits, nil).all, nil); err != nil {
+		t.Fatal(err)
+	}
+	wrote := s.Flows()
+	r, err := (&Linux{Limits: DefaultLimits}).adopt(ctx, b)
+	if err != nil || r == nil {
+		t.Fatalf("it found %v: %v", r, err)
+	}
+	if len(r.table.Grains) != len(table.Grains) {
+		t.Errorf("it found %d pieces of %d", len(r.table.Grains), len(table.Grains))
+	}
+	if err := b.Write(ctx, r.all, nil); err != nil {
+		t.Fatal(err)
+	}
+	if now := s.Flows(); !slices.Equal(wrote, now) {
+		t.Errorf("there were %d flows, and it would write %d, or others", len(wrote), len(now))
+	}
+}
+
 // Only what changed is written.
 func TestSince(t *testing.T) {
 	old := rulesFor(&Table{History: "one", Grains: map[Grain]int32{grain("198.51.100.1", 1024): 2, grain("198.51.100.1", 1088): 3}}, DefaultLimits, nil)
