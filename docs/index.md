@@ -42,7 +42,8 @@ balancers. A way in and out comes next.
 | **IPv4 and IPv6** | in each subnet, and one address management for everything that has an address |
 | **Security groups** | rules in both directions, by address or by group |
 | **Load balancers** | inside a VPC, with health checks |
-| **A way out** | shared NAT by an address of the host, for each VPC that asks for it. All others are isolated |
+| **A way out** | shared NAT by an address of the host, or public addresses of its own, for each VPC that asks for it. All others are isolated |
+| **A way in** | a public address for a VM, in and out |
 | **Moves** | a VM keeps its addresses when it moves, also to another cell and while it runs |
 
 Until the first release:
@@ -50,7 +51,6 @@ Until the first release:
 | You will get | With |
 |---|---|
 | **Load balancers for the outside** | on a public address |
-| **In and out** | public addresses, for a VPC or a VM |
 
 After the first release:
 

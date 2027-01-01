@@ -22,8 +22,11 @@ helm --kube-context cell-a  upgrade ovn deploy/helm/ectobase-provider-ovn -n ect
 
 | What restarts | How | Meanwhile |
 |---|---|---|
-| Open vSwitch | one host after the other | known connections go on, but for up to a quarter of a second in which a VM with a [limit](how-it-works/limits.md#bandwidth) can hardly send. New ones wait until OVN's flows are back, for 10 seconds at most |
+| Open vSwitch | one host after the other | known connections go on, but for a moment in which a VM with a [limit](how-it-works/limits.md#bandwidth) can hardly send: mostly up to a quarter of a second, and 0.6 seconds were seen. New ones wait until OVN's flows are back, for 10 seconds at most |
 | OVN and the agent | **on all hosts of the cell at once** | traffic goes on. The hosts take no new VM until they are ready again |
+
+**To update Open vSwitch or OVN without any gap, empty the machine first:** [drain the host](https://ectobase.dev/operate/machines/), or [take the forwarder out](#forwarders). The chart does not do that for you: an upgrade restarts OVN and the agent
+on all hosts of a cell at once, and Open vSwitch on one host after the other, and waits for no drain.
 
 An update to another version of OVN or Open vSwitch was not tried yet.
 
@@ -34,6 +37,8 @@ is back.
 
 **A host may need about a minute.** One that the others stopped talking to, as a VM of it was fenced, takes part again by itself within about a minute after its connection is back. A new host gets its first VM after about a minute too.
 It was 49 to 61 seconds in our measurement: when nothing changes, the provider's API tells a host only about once a minute how far it is, and the host waits for that.
+
+**Public addresses of VMs can be interrupted** after a [restore](#restore), or after you removed a host by force. They come back by themselves.
 
 ## Look at a host { #host }
 
@@ -96,6 +101,8 @@ node:
 | `ectobase_ovn_way_out_interfaces_at_most{family}` | how many of them have the most that one can get |
 | `ectobase_ovn_way_out_interfaces_without{family, reason}` | how many have no way out, or not for all that they want, by [reason](use.md#way-out) |
 
+The same agents say [how full the host's table of connections is](#own-metrics).
+
 None has a label for a VM, as these would grow without end. Which VMs it is, is in the `HostState`, and in the condition `NoWayOut` of their interfaces. These alerts are a good start:
 
 ```yaml
@@ -139,7 +146,7 @@ reach a new one.
 
 ## Public addresses { #pools }
 
-An `AddressPool` has public addresses, of which customers [take single ones](use.md#public), for the [way out of a VPC](use.md#dedicated). [Forwarders](#forwarders) tell your network of them.
+An `AddressPool` has public addresses, of which customers [take single ones](use.md#public), for the [way out of a VPC](use.md#dedicated) or for [a VM](use.md#own). [Forwarders](#forwarders) tell your network of them.
 
 ```yaml
 apiVersion: ovn.ectobase.dev/v1alpha1
@@ -192,7 +199,7 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 
 ## Forwarders { #forwarders }
 
-[Forwarders](install.md#forwarders) pass on the packets of VPCs with [public addresses of their own](use.md#dedicated). All of them do the same, so one can go at any time if others are there.
+[Forwarders](install.md#forwarders) pass on the packets of VPCs and of VMs with public addresses of their own ([of a VPC](use.md#dedicated), [of a VM](use.md#own)). All of them do the same, so one can go at any time if others are there.
 
 ```sh
 kubectl --context central get forwarders.ovn.ectobase.dev       # which are ready, and why not
@@ -207,7 +214,7 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 | take one out: **delete the `Forwarder` first**, and stop the program after 10 seconds | its route goes at once, and it passes on for 10 seconds what still comes. Nothing ends |
 | update or restart its agent | rules and route stay, and nothing ends |
 | update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before |
-| take out the last one | no VM of these VPCs gets out. Their `NATGateway`s say `NoForwarder` |
+| take out the last one | no VM gets out by a public address, or is reached at one. The `NATGateway`s and interfaces say `NoForwarder` |
 
 | Reason in `Ready` | What is missing |
 |---|---|
@@ -229,12 +236,12 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | `nat_gateway_ports{namespace, name, family, state}` | controller | the ports of the addresses of a `NATGateway`: `in_use`, `waiting` or `free` |
 | `shared_nat_ports{pool, family, state}` | controller | the same for [shared NAT from a pool](install.md#shared-pool), of the addresses that it has of the pool now |
 | `forwarder_old_table{forwarder}` | controller | 1 while a forwarder goes by what was there before the last restore |
-| `way_out_forwarder_answers{forwarder}` | each host | 0 for a forwarder that does not answer this host. Only hosts with a VM of a VPC with addresses of its own have it |
+| `way_out_forwarder_answers{forwarder}` | each host | 0 for a forwarder that does not answer this host. Only hosts with a VM that uses a public address have it |
 | `way_out_hash_policy_missing` | each host | 1 if all connections from one address to another take the same forwarder |
 | `forwarder_ready` | each forwarder | 1 while it is ready |
 | `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
 | `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
-| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping |
+| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping |
 
 ```yaml
 groups:
@@ -275,6 +282,35 @@ groups:
 
 `WayOutIsMissing` [from above](#way-out-metrics) is for these VPCs too. cert-manager renews a certificate after two thirds of its time, which is 30 days before the end of one of 90 days. The alert for it has to be later than that.
 
+### Watch the addresses of VMs { #own-metrics }
+
+| Metric (`ectobase_ovn_...`) | Of | What it is |
+|---|---|---|
+| `public_addresses{state}` | controller | how many [public addresses of VMs](use.md#own) are `open`, `waiting` as somebody else had them, or `not_open`: the host did not take them yet, or there is no forwarder. **One whose VM is off is in none of them** |
+| `host_connections` | each host | how many places of the host's [table of connections](how-it-works/limits.md#connections) are taken. All VMs share it, whatever they use |
+| `host_connections_max` | each host | how many there are |
+
+```yaml
+groups:
+  - name: ectobase-ovn-addresses
+    rules:
+      - alert: PublicAddressNotOpen       # the condition PublicAddresses of the interface says why
+        expr: ectobase_ovn_public_addresses{state="not_open"} > 0
+        for: 5m
+      - alert: ConnectionsNearlyFull      # an attack, or a table that is too small: nf_conntrack_max
+        expr: ectobase_ovn_host_connections / ectobase_ovn_host_connections_max > 0.9
+        for: 5m
+```
+
+**Take the metric for an alert, and not the condition:** that is `NotOpen` for a moment after each live move, and for as long as a VM is off. So are the five minutes.
+
+To see which ones it is:
+
+```sh
+kubectl --context central get networkinterfaces.ovn.ectobase.dev -A -o json |
+  jq -r '.items[] | . as $i | .status.conditions[]? | select(.type == "PublicAddresses" and .status == "False") | "\($i.metadata.namespace)/\($i.metadata.name) \(.reason): \(.message)"'
+```
+
 ### Who had this address and port? { #who-was-it }
 
 The controller writes a line for each piece of ports that an interface gets, and one when it is closed. That is so for public addresses of a `NATGateway`, for shared NAT from a pool, and for an address that one interface has alone:
@@ -296,10 +332,10 @@ All of this mends itself, but for the last two:
 |---|---|---|
 | a forwarder loses its power | what goes by it, for all VPCs. Open connections go on by the others | hosts leave it after 1.5 to 2 seconds, [with the defaults](#probes). Your router does as fast as BGP or BFD sees it |
 | a forwarder loses its router, the hosts, or all large packets | the same. It takes back its route by itself | with the defaults 2 seconds at most until the route is gone, and as long again until the hosts leave it. Then your router's time for a route |
-| all forwarders are away | no VM of these VPCs gets out. Their open connections go on if one is back in time | until one is ready |
-| a forwarder does not hear from the provider | nothing that is open. **New ports do not work by it**, so some of the new connections of new VMs, or of those that needed more ports, fail | until it hears again. Take it out if that takes long |
-| the provider is away | nothing that is open. VMs that are new, or need more ports, get none | until it is back |
-| a host is lost | its VMs get other ports elsewhere, of the same addresses. Those that they had stay `silent`: nobody gets them, as the host may still run | until the host is back, or you [remove it](#remove-host) |
+| all forwarders are away | no VM gets out by a public address, or is reached at one. Open connections go on if one is back in time | until one is ready |
+| a forwarder does not hear from the provider | nothing that is open, unless its VM moves. **New ports do not work by it**, so some of the new connections of new VMs, or of those that needed more ports, fail. **Nor does an address of a VM that came or moved since** | until it hears again. Take it out if that takes long |
+| the provider is away | nothing that is open. VMs that are new, or need more ports, get none. No address of a VM comes, goes or follows a move | until it is back |
+| a host is lost | its VMs get other ports elsewhere, of the same addresses. Those that they had stay `silent`: nobody gets them, as the host may still run. An address of a VM follows it to its new host | until the host is back, or you [remove it](#remove-host) |
 | one host does not reach one forwarder, and all others do | the host sends nothing by it, but answers that your router sends there are lost | until you mend the network, or take that forwarder out |
 | a forwarder that announces but passes nothing on, as its kernel is broken | a part of all packets | until you take it out |
 
@@ -322,11 +358,11 @@ Each host looks at each forwarder again and again, and each forwarder at its nex
 
 ### A host that does not come back { #remove-host }
 
-A host that is lost keeps its ports of public addresses, as it may still run and use them. To get them back, [remove the host](https://ectobase.dev/operate/remove-host/).
+A host that is lost keeps its ports of public addresses, as it may still run and use them, and no other customer gets an address that a VM there had. To get them back, [remove the host](https://ectobase.dev/operate/remove-host/).
 
 !!! danger "To delete a host says that it is off"
 
-    From then on others get its ports after ten minutes. If it still runs, two VMs use the same address and port, and one may get answers for the other. So switch the machine off before.
+    From then on others get its ports and addresses after ten minutes. If it still runs, two VMs use the same ones, and one may get what is for the other. So switch the machine off before.
 
 ## A lost host { #lost-host }
 
@@ -350,6 +386,7 @@ old ports, and then the others take it in again by themselves.
 | a public address that is newer than the backup | is lost too, and nobody has it. Its owner can ask for it again with `spec.address`, and gets it if nobody was faster |
 | a VPC whose `NATGateway` is newer than the backup | is isolated, and its open connections to the outside end |
 | a VM that got its ports of a public address after the backup | gets others. Its open connections to the outside end |
+| a VM that got [an address of its own](use.md#own) after the backup, or gave it away | the address is where it was. Look at the interfaces from which you took one |
 | what you changed or deleted since the backup | is as it was. Look at the rules of your security groups, and for each `NATGateway` that you deleted: the way out is open again |
 | a VM that was cut off | stays cut off |
 
@@ -411,7 +448,7 @@ have no network until it does.
 
 ### Public addresses after a restore { #restore-forwarders }
 
-Hosts and forwarders get the new state one after the other. **The controller gives out no ports of public addresses until each forwarder that it knows has the new state, for 30 seconds at most.** Open connections of VMs that are in the backup
+Hosts and forwarders get the new state one after the other. **The controller gives out no ports of public addresses, and no address to a VM, until each forwarder that it knows has the new state, for 30 seconds at most.** Open connections of VMs that are in the backup
 stand still for about a minute, and then they go on. TCP tries again ever more rarely, so a connection that sent something meanwhile may need up to two minutes. A program that does not wait that long for an answer gives up. New connections wait as long.
 
 This is what remains. In each case it takes a VM that has a connection with the same public address, port and protocol to the same address and port outside:
@@ -419,6 +456,7 @@ This is what remains. In each case it takes a VM that has a connection with the 
 | What | Who gets something wrong | What you can do |
 |---|---|---|
 | a VM got ports after the backup, and an answer for it comes late | the VM that has these ports now gets this answer, also if it is of another customer | nothing. Take backups often |
+| an address went to a VM after the backup, and somebody outside still uses it | who has it by the backup, or whoever gets it next | the same |
 | a forwarder has the old state for more than 30 seconds, and the host of the VM from before does not hear of the restore either | each of the two VMs can get answers for the other, until one of them hears of it | **stop that forwarder.** The alert `ForwarderHasOldTable` names it |
 | a forwarder that the backup does not have, or that had not reported when it was made | the same, without the 30 seconds | stop it before the restore, as in step 1 |
 

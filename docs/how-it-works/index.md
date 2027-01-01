@@ -38,7 +38,7 @@ flowchart TB
 | API server | serves the VPCs, subnets, security groups, load balancers and NAT gateways to users through central's API, and the state of the network to the hosts directly |
 | controller | gives out addresses, of subnets and of the operator's pools, records where each VM is, and which targets a load balancer has |
 | agent | watches the state of the VPCs of its host, and writes it into the local OVN |
-| forwarder | the agent on a machine at the edge, for VPCs with [public addresses of their own](#gateways) |
+| forwarder | the agent on a machine at the edge, for VPCs and VMs with [public addresses of their own](#gateways) |
 
 A host reads only what concerns it: the VPCs that it has a VM in, their peers, and the list of all hosts. It knows every VM of these
 VPCs, so it asks nobody for each packet.
@@ -182,11 +182,18 @@ flowchart LR
 - **A forwarder remembers no connection.** It has one table: which host has which ports of which address. So each packet can take another one, and one that fails takes no connection with it.
 - **The controller gives out the ports**, in pieces of 64 and more, each to one interface on one host. It writes that down first, and tells the host then.
 - **A piece goes to somebody else only after its host said that it is closed, and ten minutes after that.** A host that says nothing keeps what it has. No time alone ends that, as it may still run.
-- **A forwarder passes on only what fits its table**, in both directions. And a host takes from a forwarder only answers to connections that it knows. So one with an old table drops packets, and does not send them to somebody else.
+- **A forwarder passes on only what fits its table**, in both directions. And a host takes from a forwarder only answers to connections that it knows, and what is for an address of a VM that it has. So one with an old table drops packets, and does not send them to somebody else.
 - **Hosts and forwarders look at each other twice a second**, with packets as large as a VM can send. All numbers here are [defaults](../operate.md#probes). Who does not answer is asked up to three times more in that look, so a few lost packets are no bad look. After three bad looks a host leaves a forwarder, and a forwarder takes back its route. It needs ten good ones to come back. If a host gets
   no answer from any, it goes on with all.
 
-**In**, to public addresses of VMs and of load balancers, will use the same forwarders. That is [what comes next](../status.md#order). [Load balancers inside a VPC](#balancers) need none.
+**In and out, by [an address of a VM](../use.md#own)**, goes by the same forwarders. The VM has the whole address, with all its ports:
+
+- **The host translates one to one**, the public address to that of the VM and back, and leaves the ports as they are. So it can go on with a connection that it never saw, and a live move keeps what is open.
+- **A host lets new connections from outside in only to a whole address that it has itself.** So a forwarder with an old table, which still sends to the old host, reaches nobody there. The security groups of the VM judge what gets in.
+- **In a live move the new host has the address before the VM comes**, but the forwarders send to it only after the switch. Of two hosts that have it, the one that got it last counts.
+- **An address goes to another VM of the VPC as soon as the old host closed it or is cut off**, and to another VPC only ten minutes after the last host closed it.
+
+**In, to load balancers**, is [what comes next](../status.md#order). [Load balancers inside a VPC](#balancers) need no forwarders.
 
 ## Read on
 

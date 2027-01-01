@@ -86,7 +86,7 @@ nested virtualization. It takes about 33 minutes and 9 GB of memory. CI does not
 | `balancer` | VMs on both hosts are targets of a load balancer. A client gets the same targets from both hosts, over TCP and UDP. Open connections go on when the client or a target is on the other host. Then a host with targets loses its power: they go, and have their places again when they are back |
 | `power` | a host loses its power. Its VM starts again on the other host, and the host serves VMs again once it is back. It still knows whose ports were whose, also of a VM that had several blocks |
 
-`make test-hosts RUN="moves power"` runs some of them. It has no live move, which the local ephemeral disks cannot do.
+`make test-hosts RUN="moves power"` runs some of them. It has no live move: the local ephemeral disks do not offer that. [`make test-forwarders`](#forwarders) has some.
 
 So in `balancer`, a move is another VM with the same interface on the other host. `test/carry` in the guests takes the open TCP connections along: the kernel gives out their state and takes
 it in again. For the network that is what a live move is, with a host that never saw the connection. It does not show how long the gap is, nor the [help](how-it-works/limits.md#help) of the agent,
@@ -95,7 +95,7 @@ as that is only for a move without a stop in between.
 ## With forwarders and a router { #forwarders }
 
 `make test-forwarders` has the two hosts of above, three forwarders and a router with FRR, each a VM with a kernel of its own. One forwarder is a node of the Kubernetes, with the chart. One is a router
-with Podman and one with Docker, both with the file in `deploy/router`. It takes about 35 minutes and 10 GB of memory. CI does not run it.
+with Podman and one with Docker, both with the file in `deploy/router`. It takes about 50 minutes and 10 GB of memory. CI does not run it.
 
 | Part | What it shows |
 |---|---|
@@ -104,9 +104,13 @@ with Podman and one with Docker, both with the file in `deploy/router`. It takes
 | `cut` | a forwarder loses its router, then the hosts, then only large packets. It takes back its route by itself each time. With a loss of 10% in each direction, for five minutes, it stays, and the hosts go on sending to it |
 | `deaf` | a VM goes, answers for it still come, and another VM gets its ports and asks the same server from the same ports. It gets only its own answers, also while a forwarder hears nothing of all this |
 | `restore` | the store is as it was before a VM was there. That VM has no way out any more, and all others go on |
+| `own` | a VM has [public addresses of its own](use.md#own), and moves live from host to host while it is asked all the time. Open connections from both sides go on, and the log says for how long new ones had to wait. Then a forwarder is cut off, and somebody outside floods the VM, which a VM of somebody else on the same host does not notice. Last, its host is cut off: the VM starts again on the other one with its addresses, and the old one gets nothing any more |
 | `host` | a host loses its power, and its ports stay with it. It comes back, loses its power again and is deleted, and the ports are free after the wait |
 
 `make test-forwarders RUN="away cut"` runs some of them.
+
+The live moves need disks that go along. These VMs have all that they run in memory, so the test lets the provider of the local ephemeral disks offer live moves (`nix/chart/default.nix`), and the
+disk starts anew on the other host. Do not do that with a VM that uses its disk.
 
 ## With all of ectobase, but no OVN { #sim }
 
@@ -124,7 +128,7 @@ minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 | `TestDedicated` | the controller gives VMs ports of public addresses, and the agents of the hosts open and close them. The forwarders are small stand-ins. VMs start, move and go, a host is lost, a forwarder hears of nothing any more, and the store is restored twice. Whoever answers from outside, also late, reaches the VM that asked, or nobody |
 | `TestDedicatedScenarios` | core's scenarios of lost, silent and deleted hosts and of lost cells, with public addresses. No port goes to somebody else while its host may still have it |
 | `TestDedicatedLeaders` | the controller that leads is stopped in the middle of its work, and goes on once another one leads. It takes no ports from a host |
-| `TestOwn`, `TestOwnHostDeleted`, `TestOwnLeaders` | public addresses of single interfaces, which the API server does not offer yet: these tests have one that does, and the agents take a whole address as one large piece. An address comes and goes while the VM runs, moves with it, follows it away from a host that is lost or deleted, and goes to another VM of the VPC at once. Another VPC gets it only after the last host has closed it, and the wait. Whoever answers from outside reaches a VM of the VPC that has the address, or nobody |
+| `TestOwn`, `TestOwnHostDeleted`, `TestOwnLeaders` | public addresses of single interfaces, in VPCs that are isolated and in such with a `NATGateway` of each type. An address comes and goes while the VM runs, moves with it, follows it away from a host that is lost or deleted, and goes to another VM of the VPC at once. Another VPC gets it only after the last host has closed it, and the wait. Whoever answers from outside reaches a VM of the VPC that has the address, or nobody |
 | `TestWaysGrow` | VMs need many ports now and few then, on hosts that have too few for all, while they move and programs die. Each gets what it needs or is told that there is no more, none of its open connections ends for it, and at the end it has given back all but its first block |
 
 In all of them, no two hosts have the port of one interface or of one address open, unless one of them is cut off, and no agent takes the tap of a VM away
