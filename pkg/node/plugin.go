@@ -159,8 +159,9 @@ func (n *Node) Attach(ctx context.Context, req *networkpluginv1alpha1.AttachRequ
 	}, nil
 }
 
-// attachPatience is for a caller that gives no time.
-const attachPatience = 20 * time.Second
+// attachPatience is how long one try of an Attach takes at most. The computelet tries again, and would wait longer. But as long as it waits, it does
+// not see that the VM is to go.
+const attachPatience = 10 * time.Second
 
 // inEffect waits until the host goes by the state of a VPC, and returns its MTU.
 func (n *Node) inEffect(ctx context.Context, c ovncontext.Context) (int32, error) {
