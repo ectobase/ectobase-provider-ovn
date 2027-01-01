@@ -1,0 +1,21 @@
+! A forwarder that tells its router of the public addresses by BGP, with FRR. Change the addresses and the numbers of the networks.
+! The agent makes a route for each range only while it is ready, and FRR passes that on. Nothing else of the kernel goes out.
+ip prefix-list public seq 5 permit 198.51.100.0/24 le 32
+ipv6 prefix-list public6 seq 5 permit 2001:db8:f::/64 le 128
+route-map public permit 10
+ match ip address prefix-list public
+route-map public permit 20
+ match ipv6 address prefix-list public6
+!
+router bgp 65001
+ no bgp ebgp-requires-policy
+ ! The router notices after 3 seconds that this machine is gone. With BFD it takes less.
+ timers bgp 1 3
+ neighbor 10.3.0.254 remote-as 65000
+ neighbor fd03::254 remote-as 65000
+ address-family ipv4 unicast
+  redistribute kernel route-map public
+  no neighbor fd03::254 activate
+ address-family ipv6 unicast
+  redistribute kernel route-map public
+  neighbor fd03::254 activate

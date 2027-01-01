@@ -1,0 +1,79 @@
+# Copyright ectobase contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# A forwarder on a Linux router, for `docker compose` and `podman-compose`: what the chart runs on a node of a cluster.
+# docs/install.md says what the router needs before, and how to use this. Values are in .env beside it (env.example).
+#
+# All of it runs in the network of the router. The sockets and the databases of OVN are in memory, and the agent fills these anew after a start
+# of the router. Only the database of Open vSwitch stays.
+x-common: &common
+  network_mode: host
+  restart: always
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges"]
+x-ovn: &ovn
+  <<: *common
+  image: ${REGISTRY:-ghcr.io/ectobase}/ectobase-ovn-ovn:${TAG:?the version, as of the provider in central}
+  tmpfs: [/tmp]
+  volumes:
+    - run-openvswitch:/run/openvswitch
+    - run-ovn:/run/ovn
+x-openvswitch: &openvswitch
+  <<: *common
+  image: ${REGISTRY:-ghcr.io/ectobase}/ectobase-ovn-openvswitch:${TAG:?the version, as of the provider in central}
+  tmpfs: [/tmp]
+  volumes:
+    - run-openvswitch:/run/openvswitch
+    - database:/var/lib/openvswitch
+
+volumes:
+  run-openvswitch: &memory
+    driver_opts: {type: tmpfs, device: tmpfs}
+  run-ovn: *memory
+  database: {}
+
+services:
+  database:
+    <<: *openvswitch
+    command: [openvswitch-db]
+  vswitchd:
+    <<: *openvswitch
+    command: [vswitchd]
+    cap_add: [NET_ADMIN, NET_RAW]
+  # Says in the database of Open vSwitch who this machine is, and ends. The database keeps that.
+  identify:
+    <<: *ovn
+    restart: on-failure
+    command: [identify, "${FORWARDER:?the name of the Forwarder}", "${TUNNEL_ADDRESS:?spec.address of the Forwarder}"]
+  northbound:
+    <<: *ovn
+    command: [ovn-db, nb]
+  southbound:
+    <<: *ovn
+    command: [ovn-db, sb]
+  northd:
+    <<: *ovn
+    command: [northd]
+  ovn-controller:
+    <<: *ovn
+    command: [ovn-controller, /run/ovn/filled]
+  node:
+    <<: *common
+    image: ${REGISTRY:-ghcr.io/ectobase}/ectobase-ovn-node:${TAG:?the version, as of the provider in central}
+    command:
+      - --forwarder=${FORWARDER}
+      - --forwarder-cert-file=/etc/ectobase/tls.crt
+      - --forwarder-key-file=/etc/ectobase/tls.key
+      - --forwarder-vrf=${VRF:-}
+      - --server=${SERVER:?https://<address> of the API server of the provider}
+      - --server-ca-file=/etc/ectobase/provider-ca.crt
+      - --filled-file=/run/ovn/filled
+      - --sysctl-dir=/host/proc/sys/net
+      - --metrics-bind-address=${METRICS:-0}
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - run-openvswitch:/run/openvswitch
+      - run-ovn:/run/ovn
+      - /etc/ectobase/forwarder:/etc/ectobase:ro
+      - /proc/sys/net:/host/proc/sys/net
