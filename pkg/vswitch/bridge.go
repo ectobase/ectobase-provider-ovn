@@ -25,6 +25,7 @@ import (
 type Rules struct {
 	Flows  iter.Seq[Flow]
 	Meters []Meter
+	Groups iter.Seq[Group] // nil: the bridge never has any
 }
 
 // Change is what makes the rules of the last Write those of this one.
@@ -32,6 +33,8 @@ type Change struct {
 	Gone, Added iter.Seq[Flow]
 	// Meters are all that there are now.
 	Meters []Meter
+	// NewGroups are those that are new or different, and GoneGroups those that no flow names any more. nil: none.
+	NewGroups, GoneGroups iter.Seq[Group]
 }
 
 // Meter drops what is more than Rate packets a second. What its number means must not change while flows use it.
@@ -220,16 +223,30 @@ func (b *Bridge) whole(ctx context.Context, c *Conn) error {
 		if err := add(typeFlowMod, everyFlow()); err != nil {
 			return err
 		}
+		if rules.Groups != nil {
+			if err := add(typeGroupMod, Group{ID: everyGroup}.mod(groupDelete)); err != nil {
+				return err
+			}
+			if err := putGroups(rules.Groups, groupAdd, add); err != nil {
+				return err
+			}
+		}
 		return put(rules.Flows, flowAdd, add)
 	})
 }
 
 func (b *Bridge) change(ctx context.Context, c *Conn, change Change) error {
 	return b.bring(ctx, c, change.Meters, func(add func(byte, []byte) error) error {
+		if err := putGroups(change.NewGroups, groupAdd, add); err != nil {
+			return err
+		}
 		if err := put(change.Gone, flowDeleteStrict, add); err != nil {
 			return err
 		}
-		return put(change.Added, flowAdd, add)
+		if err := put(change.Added, flowAdd, add); err != nil {
+			return err
+		}
+		return putGroups(change.GoneGroups, groupDelete, add) // the flows of a group go with it
 	})
 }
 
@@ -402,14 +419,24 @@ func (b *Bridge) Missed() uint64 {
 }
 
 // Send sends a packet out of a port.
-func (b *Bridge) Send(packet []byte, port uint32) error {
+func (b *Bridge) Send(packet []byte, port uint32) error { return b.SendBy(packet, Output(port)) }
+
+// SendBy does something with a packet, as a flow would.
+func (b *Bridge) SendBy(packet []byte, do ...Action) error {
 	b.mu.Lock()
 	c := b.conn
 	b.mu.Unlock()
 	if c == nil {
 		return errors.New("there is no connection to Open vSwitch")
 	}
-	return c.packetOut(packet, Output(port))
+	return c.packetOut(packet, Action(slices.Concat(bytesOf(do)...)))
+}
+
+func bytesOf(all []Action) (b [][]byte) {
+	for _, a := range all {
+		b = append(b, []byte(a))
+	}
+	return b
 }
 
 // packetIn reads what Open vSwitch sent with a packet.

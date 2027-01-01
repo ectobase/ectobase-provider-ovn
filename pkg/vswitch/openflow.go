@@ -27,6 +27,7 @@ const (
 	typePacketIn      = 10
 	typePacketOut     = 13
 	typeFlowMod       = 14
+	typeGroupMod      = 15
 	typeMultipart     = 18 // and one more is the reply
 	typeBarrier       = 20 // the same
 	typeMeterMod      = 29

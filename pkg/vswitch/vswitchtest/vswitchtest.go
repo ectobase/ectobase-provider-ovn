@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -28,14 +29,15 @@ type Switch struct {
 
 	mu     sync.Mutex
 	flows  map[string]string // by table, priority and match: the cookie and the instructions
+	groups map[uint32]string
 	meters map[uint32]uint32
 	conns  map[net.Conn]bool
 	sizes  []int
 
 	// Open is called before a bundle is opened, Commit before one is done, and Round before the end of a round. All are for a test that wants something to happen there.
 	Open, Commit, Round func()
-	// Refuse says whether it refuses a flow with this cookie, as Open vSwitch does with one that it does not understand.
-	Refuse func(cookie uint64) bool
+	// Refuse says whether it refuses a flow with this cookie, or a group (kind 15) with this number, as Open vSwitch does with one that it does not understand.
+	Refuse func(kind byte, which uint64) bool
 
 	openFlowAt net.Listener
 }
@@ -47,7 +49,7 @@ func New(t *testing.T, bridge string) *Switch {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	s := &Switch{Dir: dir, t: t, bridge: bridge, flows: map[string]string{}, meters: map[uint32]uint32{}, conns: map[net.Conn]bool{}}
+	s := &Switch{Dir: dir, t: t, bridge: bridge, flows: map[string]string{}, groups: map[uint32]string{}, meters: map[uint32]uint32{}, conns: map[net.Conn]bool{}}
 	if err := os.WriteFile(filepath.Join(s.Dir, "ovs-vswitchd.pid"), []byte("7\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ func (s *Switch) control(c net.Conn) {
 func (s *Switch) Restart() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.flows, s.meters = map[string]string{}, map[uint32]uint32{}
+	s.flows, s.groups, s.meters = map[string]string{}, map[uint32]string{}, map[uint32]uint32{}
 	for c := range s.conns {
 		_ = c.Close()
 	}
@@ -118,7 +120,7 @@ func (s *Switch) Do(f func()) {
 	f()
 }
 
-// Flows are those that it has, as one text each, in a fixed order. Those of meters are among them.
+// Flows are those that it has, as one text each, in a fixed order. Its meters and groups are among them.
 func (s *Switch) Flows() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,6 +130,9 @@ func (s *Switch) Flows() []string {
 	}
 	for id, rate := range s.meters {
 		all = append(all, fmt.Sprintf("meter %d: %d", id, rate))
+	}
+	for id, g := range s.groups {
+		all = append(all, fmt.Sprintf("group %d: %x", id, g))
 	}
 	return slices.Sorted(slices.Values(all))
 }
@@ -210,10 +215,15 @@ func (s *Switch) openFlow(c net.Conn) {
 			s.mu.Lock()
 			refuse := s.Refuse
 			s.mu.Unlock()
-			if m := body[16:]; refuse != nil && refuse(binary.BigEndian.Uint64(m)) { // the rest of the bundle stays
+			m := body[8:]
+			which := binary.BigEndian.Uint64(m[8:])
+			if m[1] == 15 {
+				which &= 0xffffffff
+			}
+			if refuse != nil && refuse(m[1], which) { // the rest of the bundle stays
 				say(1, xid, []byte{0, 5, 0, 0})
 			} else {
-				bundle = append(bundle, m) // the flow_mod without its header
+				bundle = append(bundle, m)
 			}
 		}
 	}
@@ -272,14 +282,48 @@ func (s *Switch) commit(c net.Conn, all [][]byte) {
 	if !s.conns[c] {
 		return
 	}
-	flows := maps.Clone(s.flows)
+	flows, groups := maps.Clone(s.flows), maps.Clone(s.groups)
+	// names finds the groups that a flow goes to.
+	names := func(flow string) (ids []uint32) {
+		for {
+			_, rest, more := strings.Cut(flow, "\x00\x16\x00\x08")
+			if !more || len(rest) < 4 {
+				return ids
+			}
+			ids, flow = append(ids, binary.BigEndian.Uint32([]byte(rest))), rest[4:]
+		}
+	}
 	for _, m := range all {
+		kind := m[1]
+		m = m[8:]
+		if kind == 15 {
+			id, command := binary.BigEndian.Uint32(m[4:]), binary.BigEndian.Uint16(m)
+			for k, f := range flows {
+				if command == 2 && slices.ContainsFunc(names(f), func(n uint32) bool { return n == id || id == 0xfffffffc }) {
+					s.t.Errorf("the group %d goes, and a flow names it: %x", id, k)
+				}
+			}
+			switch {
+			case command == 2 && id == 0xfffffffc:
+				clear(groups)
+			case command == 2:
+				delete(groups, id)
+			default:
+				groups[id] = string(m[16:])
+			}
+			continue
+		}
 		const head = 40
 		size := int(binary.BigEndian.Uint16(m[head+2:]))
 		key := string(m[16]) + string(m[22:24]) + string(m[head+4:head+size])
 		switch m[17] {
 		case 0:
 			flows[key] = string(m[:8]) + string(m[head+(size+7)/8*8:])
+			for _, id := range names(flows[key]) {
+				if _, there := groups[id]; !there {
+					s.t.Errorf("a flow names the group %d, which is not there", id)
+				}
+			}
 		case 3:
 			clear(flows)
 		case 4:
@@ -289,6 +333,6 @@ func (s *Switch) commit(c net.Conn, all [][]byte) {
 			delete(flows, key)
 		}
 	}
-	s.flows = flows
+	s.flows, s.groups = flows, groups
 	s.sizes = append(s.sizes, len(all))
 }

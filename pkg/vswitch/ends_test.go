@@ -31,10 +31,10 @@ func TestICMPEnds(t *testing.T) {
 		packet []byte
 		want   vswitch.Ends
 	}{
-		"options of IPv4":                   {four(b4, a4, 1, 2, 0, ping4...), vswitch.Ends{Source: b4, Destination: a4, SourcePort: 0x1234, DestinationPort: 0x1234}},
-		"options of the packet inside":      {four(b4, a4, 1, 0, 0, failure(3, four(a4, b4, 17, 1, 0, udp...))...), vswitch.Ends{Source: b4, Destination: a4, SourcePort: 0x1234, DestinationPort: 53}},
-		"the first fragment of a ping":      {six(b6, a6, 44, append(first, ping6...)...), vswitch.Ends{Source: b6, Destination: a6, SourcePort: 0x1234, DestinationPort: 0x1234}},
-		"an error about a first fragment":   {six(b6, a6, 58, failure(2, six(a6, b6, 44, append([]byte{17, 0, 0, 1, 0, 0, 0, 0}, udp...)...))...), vswitch.Ends{Source: b6, Destination: a6, SourcePort: 0x1234, DestinationPort: 53}},
+		"options of IPv4":                   {four(b4, a4, 1, 2, 0, ping4...), vswitch.Ends{Source: b4, Destination: a4, SourcePort: 0x1234, DestinationPort: 0x1234, Protocol: 1}},
+		"options of the packet inside":      {four(b4, a4, 1, 0, 0, failure(3, four(a4, b4, 17, 1, 0, udp...))...), vswitch.Ends{Source: b4, Destination: a4, SourcePort: 0x1234, DestinationPort: 53, Protocol: 17}},
+		"the first fragment of a ping":      {six(b6, a6, 44, append(first, ping6...)...), vswitch.Ends{Source: b6, Destination: a6, SourcePort: 0x1234, DestinationPort: 0x1234, Protocol: 58}},
+		"an error about a first fragment":   {six(b6, a6, 58, failure(2, six(a6, b6, 44, append([]byte{17, 0, 0, 1, 0, 0, 0, 0}, udp...)...))...), vswitch.Ends{Source: b6, Destination: a6, SourcePort: 0x1234, DestinationPort: 53, Protocol: 17}},
 		"a later fragment of IPv6":          {six(b6, a6, 44, append(later, ping6...)...), vswitch.Ends{}},
 		"a later fragment of IPv4":          {four(b4, a4, 1, 0, 1, ping4...), vswitch.Ends{}},
 		"an error about a later fragment":   {four(b4, a4, 1, 0, 0, failure(3, four(a4, b4, 17, 0, 1, udp...))...), vswitch.Ends{}},
