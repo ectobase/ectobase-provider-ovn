@@ -58,6 +58,8 @@ type Mapping struct {
 	Rests bool
 	// Share is how many of the new connections it gets, next to the Shares of the others of this From. 0: its Size.
 	Share int
+	// Public: it is one of an address behind the forwarders (State.Public), and not of the host. A From can have both while it goes over from one to the other.
+	Public bool
 	// In: with a whole address, new connections from outside get in by it, as its VM is here. Those that the VM has go by it in any case.
 	In bool
 }
@@ -91,7 +93,8 @@ type State struct {
 	Mappings []Mapping
 	// Never are addresses that no VM reaches, whatever AllowPrivate says: those that the hosts have their tunnels at.
 	Never []netip.Addr
-	// Dedicated are those of VPCs that leave by Public, and never by the addresses of the host. Whatever has a whole address leaves by Public too.
+	// Dedicated are those of VPCs that leave by Public, and never by the addresses of the host. Of the others, each Mapping says it (Public), and whatever has a whole
+	// address leaves by Public too.
 	Dedicated []int
 	Public    Public
 }
