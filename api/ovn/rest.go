@@ -130,7 +130,10 @@ func (o *NetworkInterface) CopyStatusTo(obj runtime.Object) {
 }
 
 // SpecChanged counts metadata.generation, which a condition says it is about.
-func (o *VPC) SpecChanged(runtime.Object) bool { return false } // it has no spec
+func (o *VPC) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*VPC)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}
 
 // SpecChanged counts metadata.generation, which a condition says it is about.
 func (o *Subnet) SpecChanged(old runtime.Object) bool {

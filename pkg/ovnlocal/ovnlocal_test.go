@@ -160,3 +160,43 @@ func TestLimit(t *testing.T) {
 		}
 	}
 }
+
+// Each subnet hands out the servers of its families, in their order. Without one its rows stay what they were, so an update of the
+// provider writes none.
+func TestDNSServers(t *testing.T) {
+	subnets := []subnet{web, {UID: "four", Number: 1_000_002, IPv4: "10.0.2.0/24"}, {UID: "six", Number: 1_000_003, IPv6: "fd00:0:0:3::/64"}}
+	for _, c := range []struct {
+		name    string
+		servers []string
+		v4, v6  string
+	}{
+		{"none", nil, "", ""},
+		{"both", []string{"10.0.1.54", "fd00::54", "10.0.1.53", "fd00::53"}, "{10.0.1.54, 10.0.1.53}", "{fd00::54, fd00::53}"},
+		{"IPv4", []string{"10.0.1.53"}, "{10.0.1.53}", ""},
+		{"IPv6", []string{"fd00::53"}, "", "{fd00::53}"},
+	} {
+		v := vpc(subnets, nil)
+		v.DNSServers = c.servers
+		rows, err := rowsOf("h1", "v", v, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		four := map[string]string{"server_id": "10.0.2.1", "server_mac": "02:0f:42:42:00:01", "router": "10.0.2.1", "lease_time": "3600", "mtu": "1400"}
+		six := map[string]string{"server_id": "02:0f:42:43:00:01"}
+		if c.v4 != "" {
+			four["dns_server"] = c.v4
+		}
+		if c.v6 != "" {
+			six["dns_server"] = c.v6
+		}
+		if got := rows.dhcp[*dhcpKey("four", "IPv4")].Options; !maps.Equal(got, four) {
+			t.Errorf("%s: with IPv4 only %q, not %q", c.name, got, four)
+		}
+		if got := rows.dhcp[*dhcpKey("six", "IPv6")].Options; !maps.Equal(got, six) {
+			t.Errorf("%s: with IPv6 only %q, not %q", c.name, got, six)
+		}
+		if a, b := rows.dhcp[*dhcpKey("web", "IPv4")].Options["dns_server"], rows.dhcp[*dhcpKey("web", "IPv6")].Options["dns_server"]; len(rows.dhcp) != 4 || a != c.v4 || b != c.v6 {
+			t.Errorf("%s: with both %q and %q, in %d rows", c.name, a, b, len(rows.dhcp))
+		}
+	}
+}

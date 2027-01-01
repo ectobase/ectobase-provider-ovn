@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -664,19 +665,7 @@ func (g *vm) lease() {
 func (g *vm) leased() string {
 	x, t := g, g.w.t
 	t.Helper()
-	if g.release != nil {
-		g.release()
-	}
-	run(t, "ip", "-n", x.ns, "addr", "flush", "dev", "eth0", "scope", "global")
-	run(t, "ip", "-n", x.ns, "route", "flush", "default")
-	client := exec.Command("ip", "netns", "exec", x.ns, "unshare", "-m", "sh", "-c",
-		"mkdir -p /run/dhcpcd /var/db/dhcpcd; mount -t tmpfs t /run/dhcpcd; mount -t tmpfs t /var/db/dhcpcd; exec dhcpcd -f /dev/null -B -d --noarp eth0")
-	log, err := os.CreateTemp(t.TempDir(), "")
-	must(t, err)
-	client.Stdout, client.Stderr = log, log
-	must(t, client.Start())
-	g.release = sync.OnceFunc(func() { _ = client.Process.Signal(unix.SIGTERM); _ = client.Wait() }) // it gives everything back
-	t.Cleanup(g.release)
+	log, _ := g.client()
 	want := []string{x.v4.String() + "/24", x.v6.String() + "/", "mtu 1500", "default via 10.0.1.1", "default via fe80::"}
 	var got string
 	for range 100 {
@@ -692,8 +681,40 @@ func (g *vm) leased() string {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	said, _ := os.ReadFile(log.Name())
+	said, _ := os.ReadFile(log)
 	return fmt.Sprintf("not all of %q in:\n%s\n%s", want, got, said)
+}
+
+// client takes the addresses away from a guest, and starts its DHCP client anew, without the leases of an earlier one. It returns the client's
+// log, and where it writes the DNS servers that it learned, in the files v4 and v6.
+func (g *vm) client() (log, learned string) {
+	x, t := g, g.w.t
+	t.Helper()
+	if g.release != nil {
+		g.release()
+	}
+	run(t, "ip", "-n", x.ns, "addr", "flush", "dev", "eth0", "scope", "global")
+	run(t, "ip", "-n", x.ns, "route", "flush", "default")
+	dir := t.TempDir()
+	log, learned = filepath.Join(dir, "log"), filepath.Join(dir, "learned")
+	must(t, os.Mkdir(learned, 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, "hook"), []byte(`#!/bin/sh
+cd "`+learned+`" || exit
+case $reason in
+BOUND | RENEW | REBIND | REBOOT) echo "$new_domain_name_servers" > v4 ;;
+BOUND6 | RENEW6 | REBIND6 | REBOOT6) echo "$new_dhcp6_name_servers" > v6 ;;
+esac
+`), 0o700)) //nolint:gosec // it is a program
+	client := exec.Command("ip", "netns", "exec", x.ns, "unshare", "-m", "sh", "-c",
+		"mkdir -p /run/dhcpcd /var/lib/dhcpcd; mount -t tmpfs t /run/dhcpcd; mount -t tmpfs t /var/lib/dhcpcd; exec dhcpcd -f /dev/null -B -d --noarp --script "+filepath.Join(dir, "hook")+" eth0")
+	out, err := os.Create(log) //nolint:gosec // in our own directory
+	must(t, err)
+	client.Stdout, client.Stderr = out, out
+	must(t, client.Start())
+	g.renew = func() { must(t, client.Process.Signal(unix.SIGUSR1)) }
+	g.release = sync.OnceFunc(func() { _ = client.Process.Signal(unix.SIGTERM); _ = client.Wait(); _ = out.Close() }) // it gives everything back
+	t.Cleanup(g.release)
+	return log, learned
 }
 
 // What a VM sends to all reaches nobody, neither on another host nor on its own.

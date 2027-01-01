@@ -84,6 +84,8 @@ type Options struct {
 	Plugin string
 	// MTU is that of the VPCs. Default DefaultMTU.
 	MTU int32
+	// DefaultDNSServers are those of the VPCs that name none. Empty: their VMs learn of none.
+	DefaultDNSServers []string
 	// CloseTimeout and ContactTimeout are those of fabric.Config.
 	CloseTimeout, ContactTimeout time.Duration
 	// NAT is how dedicated NAT, and shared NAT from a pool, gives out ports: StartPorts, MaxPorts and Wait. The rest of it is for the hosts.
@@ -196,7 +198,7 @@ func Run(ctx context.Context, o Options) error {
 	l := &leader{Options: o, scheme: scheme, m: m, cells: providercell.New(o.Cells), there: &centralCells{}}
 	c, live := m.GetClient(), m.GetAPIReader()
 	l.hosts = &hosts{c: c, central: fromCentral, grants: newGrants(), cells: l.cells, log: o.Log}
-	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, shared: o.SharedPool, mtu: o.MTU, log: o.Log,
+	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, shared: o.SharedPool, mtu: o.MTU, dns: o.DefaultDNSServers, log: o.Log,
 		book: newBook(c, live), tables: &tables{log: o.Log}, ports: o.NAT}
 	l.network.book.whose, l.network.book.log = l.network.whose, o.Log
 	l.backend, err = fabric.New(fabric.Config{Client: c, Live: live, Groups: l.network.groupsOf, CloseTimeout: o.CloseTimeout, ContactTimeout: o.ContactTimeout, Wait: 2 * time.Second, Log: o.Log.With("component", "backend"),

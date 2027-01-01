@@ -33,6 +33,43 @@ kubectl wait vpcs.ovn.ectobase.dev/shop subnets.ovn.ectobase.dev/web --for=condi
 - **IPv4 is a range from /8 to /29, IPv6 a /64 of `fd00::/8`.** A subnet has one of them or both. The first address of each is the gateway's.
 - **Neither can be changed later.** Make another subnet for that.
 
+### DNS servers { #dns }
+
+Name the servers that the VMs of the VPC shall ask:
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: VPC
+metadata:
+  name: shop
+spec:
+  dnsServers: [10.0.1.53, "fd12:3456:789a:1::53"]
+```
+
+- **Each subnet hands out those of the families that it has**: IPv4 addresses by DHCP, IPv6 addresses by DHCPv6. At most 8, both families together, and the preferred one first. Many systems use only the first three.
+- **Without `dnsServers` the VMs get those of the operator**, if there are any. If you name one, only yours count, and never a mix, also if you name only IPv4 ones. This shows which servers count:
+
+    ```sh
+    kubectl get vpcs.ovn.ectobase.dev/shop -o jsonpath='{.status.dnsServers}'
+    ```
+
+- **The VMs have to reach the server.**
+    - *Inside the VPC*, it has to be reachable from all its subnets. If the server has a [security group](#groups), that lets them in at port 53, for UDP and TCP. A VM whose groups have `egress` has to be allowed to send there.
+    - *Outside*, the VPC needs a [`NATGateway`](#way-out), or the VM an [address of its own](#own). For a private address the operator has to [open the range](install.md#dns) too.
+- **If the operator has a server and your VPC has no way out**, its VMs ask in vain, unless they have an address of their own, and wait for each name until they give up. Name a server inside the VPC.
+
+You can change the list at any time. VMs that run hear of it late:
+
+| Changed server | When a running VM gets it |
+|---|---|
+| IPv4 | by itself, when it renews its lease: after about half an hour |
+| IPv6 | only when its DHCPv6 client asks for a new lease. This is a [limit of OVN](how-it-works/limits.md#subnet) |
+
+**For IPv6, a restart of the VM or of its client is enough only if the client has not stored its lease.** dhcpcd stores it, takes it up again, and goes on with the old server. Then have
+the client release its lease first, so that it forgets it.
+
+So let the old server run until all VMs know the new one, or give the new one [the same address](#keep).
+
 ## A VM in it { #machine }
 
 ```yaml
@@ -45,7 +82,7 @@ interfaces:
 ```
 
 The rest of the Machine is that of [The first Machine](https://ectobase.dev/operate/first-machine/). The guest gets its addresses, the gateway and the MTU
-by DHCP and DHCPv6. It gets no DNS server.
+by DHCP and DHCPv6, and the [DNS servers](#dns) of the VPC.
 
 The interface and its addresses go with the Machine. Until then they stay the same, also when it moves.
 

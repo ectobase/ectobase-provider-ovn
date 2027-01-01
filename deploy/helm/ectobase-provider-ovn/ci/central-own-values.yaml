@@ -9,3 +9,6 @@ apiserver:
 etcd: {enabled: false}
 nat:
   shared: {pool: internet}
+controller:
+  flags:
+    default-dns-servers: ["198.51.100.53", "2001:db8::53"]

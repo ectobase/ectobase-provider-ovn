@@ -3,6 +3,9 @@ apiVersion: ovn.ectobase.dev/v1alpha1
 kind: VPC
 metadata:
   name: shop
+spec:
+  # What the VMs learn by DHCP and DHCPv6. Leave it out for those of the operator, if there are any.
+  dnsServers: [10.0.1.53, "fd12:3456:789a:1::53"]
 ---
 apiVersion: ovn.ectobase.dev/v1alpha1
 kind: Subnet

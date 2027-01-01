@@ -27,6 +27,54 @@ func wants(t *testing.T, errs field.ErrorList, want string) {
 	}
 }
 
+func TestDNSServers(t *testing.T) {
+	for name, c := range map[string]struct {
+		servers []string
+		want    string
+	}{
+		"none":              {nil, ""},
+		"both":              {[]string{"10.0.1.53", "fd00::53"}, ""},
+		"public":            {[]string{"198.51.100.53", "2001:db8::53"}, ""},
+		"through NAT64":     {[]string{"64:ff9b::808:808"}, ""},
+		"as many as can be": {[]string{"10.0.1.1", "10.0.1.2", "10.0.1.3", "10.0.1.4", "10.0.1.5", "10.0.1.6", "10.0.1.7", "10.0.1.8"}, ""},
+		"one more": {[]string{"10.0.1.1", "10.0.1.2", "10.0.1.3", "10.0.1.4", "fd00::1", "fd00::2", "fd00::3", "fd00::4", "fd00::5"},
+			"spec.dnsServers: Too many: 9"},
+		"twice":              {[]string{"10.0.1.53", "fd00::53", "10.0.1.53"}, "spec.dnsServers[2]: Duplicate"},
+		"a name":             {[]string{"10.0.1.53", "dns.example.org"}, "spec.dnsServers[1]: Invalid"},
+		"nothing":            {[]string{""}, "not an address"},
+		"a range":            {[]string{"10.0.1.0/24"}, "not an address"},
+		"with a port":        {[]string{"10.0.1.53:53"}, "not an address"},
+		"not the shortest":   {[]string{"fd00:0::53"}, "did you mean fd00::53"},
+		"IPv4 in IPv6":       {[]string{"::ffff:10.0.1.53"}, "not an address"},
+		"any":                {[]string{"0.0.0.0"}, "no server can have"},
+		"any IPv6":           {[]string{"::"}, "no server can have"},
+		"the VM itself":      {[]string{"127.0.0.53"}, "no server can have"},
+		"the VM itself, v6":  {[]string{"::1"}, "no server can have"},
+		"link local":         {[]string{"169.254.169.254"}, "no server can have"},
+		"link local, v6":     {[]string{"fe80::53"}, "no server can have"},
+		"with its interface": {[]string{"fe80::53%eth0"}, "not an address"},
+		"multicast":          {[]string{"224.0.0.251"}, "no server can have"},
+		"multicast, v6":      {[]string{"ff02::fb"}, "no server can have"},
+		"broadcast":          {[]string{"255.255.255.255"}, "no server can have"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := &VPC{Spec: VPCSpec{DNSServers: c.servers}}
+			wants(t, v.Validate(context.Background()), c.want)
+			wants(t, v.ValidateUpdate(context.Background(), &VPC{}), c.want)
+			wants(t, (&VPC{}).ValidateUpdate(context.Background(), v), "")
+		})
+	}
+	was := &VPC{Status: VPCStatus{ID: "a"}}
+	wants(t, (&VPC{Status: VPCStatus{ID: "b"}}).ValidateUpdate(context.Background(), was), "status.id")
+	now := was.DeepCopy()
+	if now.SpecChanged(was) {
+		t.Error("a new generation for nothing")
+	}
+	if now.Spec.DNSServers = []string{"10.0.1.53"}; !now.SpecChanged(was) {
+		t.Error("no new generation")
+	}
+}
+
 func TestSubnet(t *testing.T) {
 	for name, c := range map[string]struct{ vpc, v4, v6, want string }{
 		"IPv4":                    {"blue", "10.0.1.0/24", "", ""},
