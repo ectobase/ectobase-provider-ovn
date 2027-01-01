@@ -108,6 +108,7 @@ func (n *network) reconcileOwn(ctx context.Context, address string) (time.Durati
 	p := &pass{n: n, own: address, user: o, gone: map[string]bool{}, now: time.Now()}
 	switch all := p.entries(); {
 	case len(all) > 0 && !isOwn(all[0].AddressPorts):
+		n.book.place(address, o)
 		return 0, nil // a NATGateway had it. The end of that is news
 	case len(all) == 0 && o == nil:
 		n.book.place(address, nil)
@@ -200,8 +201,12 @@ func (p *pass) giveOwn(ctx context.Context) error {
 	}
 	gives := false
 	for _, host := range sets.List(p.user.hosts) {
-		if _, still := has[host]; still || !p.hosts.Has(host) {
+		if _, still := has[host]; still {
 			continue // also one that has to close what it has first
+		}
+		if !p.hosts.Has(host) { // as after a restore
+			p.soon(again)
+			continue
 		}
 		gives = true
 		o.Spec.Given++
@@ -304,7 +309,7 @@ func (n *network) publicAddress(ctx context.Context, i *ovnv1alpha1.NetworkInter
 	switch {
 	case err != nil:
 		return verdict{}, err
-	case i.Status.ID == "" || o != nil && len(o.hosts) == 0:
+	case i.Status.ID == "" || o != nil && o.place == "":
 		return verdict{reason: reasonNotOpen, message: "no VM is on the network with this interface, which keeps the address"}, nil
 	case o == nil || !n.book.looked(a.Status.Address):
 		return verdict{}, errNotYet
@@ -313,7 +318,9 @@ func (n *network) publicAddress(ctx context.Context, i *ovnv1alpha1.NetworkInter
 		return verdict{reason: reasonWaiting, message: fmt.Sprintf(format, args...), state: "waiting"}, nil
 	}
 	if n.tables.wait() {
-		if all := n.book.one(a.Status.Address); len(all) == 0 || !slices.ContainsFunc(all[0].Spec.Pieces, func(x recordv1alpha1.AddressPiece) bool { return o.has(x) && !x.Waits }) {
+		if all := n.book.one(a.Status.Address); len(all) == 0 || !slices.ContainsFunc(all[0].Spec.Pieces, func(x recordv1alpha1.AddressPiece) bool {
+			return x.Endpoint == o.endpoint && x.Host == o.place && !x.Waits
+		}) {
 			return waits("the provider was restored just now, and nobody gets an address before the forwarders know that: %v at most", tablesWait)
 		}
 	}
@@ -340,18 +347,27 @@ func (n *network) publicAddress(ctx context.Context, i *ovnv1alpha1.NetworkInter
 			}
 		}
 		slices.Sort(hosts)
+		before := "a VM of another VPC"
+		if !isOwn(e.AddressPorts) {
+			before = "a NATGateway"
+		}
 		switch {
 		case e.Spec.Owner != string(o.vpc) && len(hosts) > 0:
-			return waits("a VM of another VPC had it, and %s did not close it yet. It is free %v after that", some(hosts), n.ports.Wait)
+			return waits("%s had it, and %s did not close it yet. It is free %v after that", before, some(slices.Compact(hosts)), n.ports.Wait)
 		case e.Spec.Owner != string(o.vpc):
-			return waits("a VM of another VPC had it. It is free at %s", moment(until))
+			return waits("%s had it. It is free at %s", before, moment(until))
 		case last.Endpoint != o.endpoint && len(hosts) > 0:
 			return waits("another VM had it, and %s did not close it yet", some(hosts))
 		case slices.Contains(hosts, o.place):
 			return waits("%s has to close it first for the run of before", o.place)
 		}
 	}
-	return verdict{}, errNotYet
+	if _, there, err := get(ctx, n.c, "", o.place, &dataplanev1alpha1.HostState{}); err != nil {
+		return verdict{}, err
+	} else if !there { // nobody knows for how long
+		return verdict{reason: reasonNotOpen, message: fmt.Sprintf("the VM is on the host %s, which the provider does not know", o.place), state: "not_open"}, nil
+	}
+	return verdict{}, errNotYet // it gets it now
 }
 
 func moment(t time.Time) string { return t.UTC().Format(time.RFC3339) }

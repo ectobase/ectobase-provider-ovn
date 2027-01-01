@@ -21,6 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
+
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
@@ -382,6 +384,65 @@ func TestWhoGetsAnOwnAddress(t *testing.T) {
 	if all := gives(user("next", vpcOf, h3)); len(all) != 3 {
 		t.Errorf("its own VM does not get it on another host: %v", all)
 	}
+
+	// Who had it last is also who closed it already.
+	change := func(how func(*recordv1alpha1.AddressPortsSpec)) {
+		t.Helper()
+		r := &recordv1alpha1.AddressPorts{}
+		must(t, n.own.Get(t.Context(), client.ObjectKey{Name: a}, r))
+		how(&r.Spec)
+		must(t, n.own.Update(t.Context(), r))
+	}
+	closed := func(r *recordv1alpha1.AddressPortsSpec) {
+		for k := range r.Pieces {
+			r.Pieces[k].Waits = r.Pieces[k].Waits || r.Pieces[k].Endpoint != id
+		}
+	}
+	change(closed)
+	change(func(r *recordv1alpha1.AddressPortsSpec) {
+		r.Pieces = slices.DeleteFunc(r.Pieces, func(x recordv1alpha1.AddressPiece) bool { return x.Host == h3 })
+	})
+	if all := gives(user("next", vpcOf, h3)); len(all) != 3 {
+		t.Errorf("it had it last, and does not get it on another host: %v", all)
+	}
+
+	// What the cache has is not enough to give or to take away.
+	change(closed)
+	change(func(r *recordv1alpha1.AddressPortsSpec) {
+		r.Pieces = slices.DeleteFunc(r.Pieces, func(x recordv1alpha1.AddressPiece) bool { return x.Endpoint != id })
+	})
+	nw := &network{c: stale{n.own}, live: n.own, central: n.central, book: newBook(n.own, n.own), tables: &tables{over: true}, ports: n.nat}
+	must(t, nw.book.load(t.Context()))
+	p := &pass{n: nw, own: a, user: user("next", vpcOf, h2.name), gone: map[string]bool{}, now: time.Now()}
+	_, err := p.readHosts(t.Context())
+	must(t, err)
+	must(t, p.giveOwn(t.Context()))
+	if all := n.holders(a); !slices.Equal(all, []string{had}) {
+		t.Errorf("another VM has it, and only the cache says that the host is cut off: %v", all)
+	}
+	if p.user, err = nw.ownerOf(t.Context(), nw.c, a); err != nil || p.user == nil || len(p.user.hosts) > 0 {
+		t.Fatalf("the cache does not say that the VM is off: %+v %v", p.user, err)
+	}
+	must(t, p.takeBack(t.Context()))
+	if e := nw.book.one(a)[0]; len(e.closing) > 0 {
+		t.Errorf("its host has to close it, and only the cache says that the VM is not there: %v", e.closing)
+	}
+}
+
+// stale is a cache that is not right: all hosts are cut off, and all VMs are off.
+type stale struct{ client.Client }
+
+func (s stale) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	err := s.Client.Get(ctx, key, o, opts...)
+	switch o := o.(type) {
+	case *dataplanev1alpha1.TunnelHost:
+		o.Spec.DroppedFor = []string{"some run"}
+	case *dataplanev1alpha1.Endpoint:
+		o.Spec.Place = nil
+	case *recordv1alpha1.InterfaceRecord:
+		o.Spec.Runs = nil
+	}
+	return err
 }
 
 // Inside the VPC it goes on at once. To another VPC and to a NATGateway it goes only after each host that had it closed it, also for
@@ -590,6 +651,25 @@ func TestOwnAddressIsNotOpen(t *testing.T) {
 	h1.silent.Store(false)
 	n.says(i, reasonAvailable)
 	n.reached(n.address("web-v4"), id)
+
+	// The provider knows nothing of its host, as after a restore to before it came, and central does not say that there is one.
+	a := n.cells["a"]
+	host := *find(a.cc.Status.Hosts, func(h computev1alpha1.CellHost) bool { return h.Name == "h1" })
+	a.leaves("h1") // it stays for now, as a VM is there
+	must(t, n.own.Delete(t.Context(), &dataplanev1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: h1.name}}))
+	n.says(i, reasonNotOpen, "the VM is on the host a.h1, which the provider does not know")
+	if v := testutil.ToFloat64(publicGauge.WithLabelValues("not_open")); v != 1 {
+		t.Errorf("%v are not open by the metric", v)
+	}
+	// It is there again. Nothing of the VM changed, so somebody has to come back to its address.
+	eventually(t, "the cell has the host again", func() error {
+		must(t, n.central.Get(t.Context(), client.ObjectKeyFromObject(a.cc), a.cc))
+		a.cc.Status.Hosts = append(a.cc.Status.Hosts, host)
+		return n.central.Status().Update(t.Context(), a.cc)
+	})
+	h1.silent.Store(false)
+	n.says(i, reasonAvailable)
+	n.reached(n.address("web-v4"), id)
 }
 
 // After a restore who has one goes on with it. Nobody gets one before the forwarders have the new table, also not the same VM on another host.
@@ -619,9 +699,12 @@ func TestOwnAddressAfterRestore(t *testing.T) {
 	end := h1.ports.Keeps(id)
 	n.forwarders["e2"].cut.Store(true)
 	n.restore(saved)
+	for writes := range int64(4) {
+		n.life(1 + writes) // it is killed in the middle of it
+	}
 	n.lead()
 	n.served()
-	began := time.Now()
+	began := time.Now() // each one waits by itself
 	n.reached(b, "")
 	n.names(i, "new-v4")
 	n.says(i, reasonWaiting, "the provider was restored just now")
@@ -675,11 +758,16 @@ func TestOwnAddressOfTwoLeaders(t *testing.T) {
 // The controller is killed after each few writes, and the next one goes on from the record alone.
 func TestOwnAddressInManyLives(t *testing.T) {
 	n := dedicated(t)
+	v, far := vpc("tenant", "far"), subnet("tenant", "far", "far", "10.0.0.0/24", "")
+	n.create(v, far)
+	n.ready(reasonAvailable, v, far)
 	n.reserve("web-v4")
 	a := n.address("web-v4")
 	one, two := n.interfaceWith("one", "web"), n.interfaceWith("two", "web")
+	other := n.interfaceWith("other", "far")
 	m, oneID := n.runs("one", "h1")
 	_, twoID := n.runs("two", "h1")
+	_, otherID := n.runs("other", "h1")
 	n.net.Together("main", oneID, twoID)
 	ended, done, lives := make(chan struct{}), make(chan struct{}), 0
 	go func() {
@@ -712,8 +800,32 @@ func TestOwnAddressInManyLives(t *testing.T) {
 	m.promote(3)
 	eventually(t, "it is on the network at h2", func() error { return m.on(3) })
 	n.reached(a, oneID)
+	m.stop(2)
+	// It is off, and on again.
+	m.stop(3)
+	n.reached(a, "")
+	m.start(4, "h2", active)
+	n.reached(a, oneID)
+	// Its host is lost, and back.
+	h2 := n.cells["a"].hosts["h2"]
+	h2.silent.Store(true)
+	m.fence(4)
+	m.start(5, "h1", active)
+	n.reached(a, oneID)
+	h2.silent.Store(false)
+	n.held(a, n.cells["a"].hosts["h1"].name+"/"+string(oneID))
+	m.stop(4)
+	// Everything ends, and another VPC gets the same address.
 	m.down()
-	n.names(one)
+	must(t, n.own.Delete(t.Context(), one))
+	n.gone(one)
+	x := publicAddress("tenant", "web-v4", "", "", "")
+	must(t, n.own.Delete(t.Context(), x))
+	n.gone(x)
+	n.create(publicAddress("tenant", "moved", "wan", a, ovnv1alpha1.IPv4))
+	n.names(other, "moved")
+	n.reached(a, otherID)
+	n.names(other)
 	close(ended)
 	<-done
 	t.Logf("%d lives", lives)
