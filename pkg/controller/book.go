@@ -6,6 +6,8 @@ package controller
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"log/slog"
 	"maps"
 	"net/netip"
 	"slices"
@@ -32,7 +34,11 @@ import (
 type book struct {
 	c    client.Client
 	live client.Reader
-	// news are the keys of what changed: hostKey for the pieces of a host, objectKey for the numbers of a NATGateway, that after lookAt if
+	// log has a line for each piece that somebody gets and for each that is closed: an operator has to be able to say who had an address and a port at some
+	// time. whose says in words who an interface is. Nil: nobody wants to know.
+	log   *slog.Logger
+	whose func(context.Context, types.UID) whose
+	// news are the keys of what changed: hostKey for the pieces of a host, objectKey for the numbers of a NATGateway or a pool, that after lookAt if
 	// somebody has to look at its addresses again, addressKey, or everything. For an own address of an interface it is publicKey, and that after
 	// lookAt if somebody has to look at it again.
 	news topic
@@ -72,7 +78,12 @@ type page struct {
 	left time.Time
 	// opens is for a whole one that has not to be closed: since when this leader knows of it, or zero once its host has opened it.
 	opens map[int64]time.Time
+	// who is whose the pieces are that do not wait. When one is closed, its interface may be gone.
+	who map[int64]whose
 }
+
+// whose is an interface and its VPC, each as <namespace>/<name>. They are empty if that is not known.
+type whose struct{ vpc, iface string }
 
 // isOwn says whether an address is that of an interface alone.
 func isOwn(o *recordv1alpha1.AddressPorts) bool { return strings.HasPrefix(o.Spec.Object, kindVPC+"/") }
@@ -97,6 +108,7 @@ func (b *book) load(ctx context.Context) error {
 	}
 	for i := range l.Items {
 		b.enter(&l.Items[i], time.Now())
+		b.learn(ctx, l.Items[i].Spec.Address)
 	}
 	return nil
 }
@@ -108,7 +120,7 @@ func (b *book) enter(o *recordv1alpha1.AddressPorts, now time.Time) {
 	p := b.of[o.Spec.Address]
 	b.forget(o.Spec.Address)
 	if p == nil || p.stored.UID != o.UID {
-		p = &page{since: map[int64]time.Time{}, closing: sets.New[int64](), opens: map[int64]time.Time{}}
+		p = &page{since: map[int64]time.Time{}, closing: sets.New[int64](), opens: map[int64]time.Time{}, who: map[int64]whose{}}
 	}
 	p.stored, b.of[o.Spec.Address] = o, p
 	for k := range p.keys() {
@@ -128,6 +140,7 @@ func (b *book) enter(o *recordv1alpha1.AddressPorts, now time.Time) {
 		}
 	}
 	maps.DeleteFunc(p.opens, func(g int64, _ time.Time) bool { return !there[g] })
+	maps.DeleteFunc(p.who, func(g int64, _ whose) bool { return !there[g] })
 	maps.DeleteFunc(p.since, func(g int64, _ time.Time) bool { return !there[g] })
 	for g := range p.closing {
 		if !there[g] {
@@ -172,8 +185,69 @@ func (b *book) put(ctx context.Context, o *recordv1alpha1.AddressPorts) error {
 		return b.again(ctx, o, err)
 	}
 	b.enter(o, time.Now())
+	b.learn(ctx, o.Spec.Address)
+	b.note(o, was)
 	b.tell(o, was)
 	return nil
+}
+
+// learn notes whose the pieces of an address are.
+func (b *book) learn(ctx context.Context, address string) {
+	if b.whose == nil {
+		return
+	}
+	unknown, of := map[int64]types.UID{}, map[types.UID]whose{}
+	b.mu.Lock()
+	if p := b.of[address]; p != nil {
+		for _, x := range p.stored.Spec.Pieces {
+			if _, known := p.who[x.Giving]; !known && !x.Waits {
+				unknown[x.Giving] = x.Endpoint
+			}
+		}
+	}
+	b.mu.Unlock()
+	for _, id := range unknown {
+		if _, known := of[id]; !known {
+			of[id] = b.whose(ctx, id)
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if p := b.of[address]; p != nil {
+		for g, id := range unknown {
+			p.who[g] = of[id]
+		}
+	}
+}
+
+// note writes a line for each piece that is new, and for each that is closed.
+func (b *book) note(o *recordv1alpha1.AddressPorts, was []recordv1alpha1.AddressPiece) {
+	if b.log == nil {
+		return
+	}
+	waited := map[int64]bool{}
+	for _, x := range was {
+		waited[x.Giving] = x.Waits
+	}
+	b.mu.Lock()
+	who := map[int64]whose{}
+	if p := b.of[o.Spec.Address]; p != nil {
+		who = maps.Clone(p.who)
+	}
+	b.mu.Unlock()
+	for _, x := range o.Spec.Pieces {
+		did := ""
+		switch before, there := waited[x.Giving]; {
+		case !there && !x.Waits:
+			did = "ports given"
+		case there && x.Waits && !before:
+			did = "ports closed"
+		default:
+			continue
+		}
+		b.log.Info(did, "address", o.Spec.Address, "ports", fmt.Sprintf("%d-%d", x.First, x.First+x.Ports-1), "vpc", who[x.Giving].vpc, "interface", who[x.Giving].iface,
+			"host", x.Host, "id", x.Endpoint, "giving", x.Giving)
+	}
 }
 
 // tell tells the hosts whose pieces changed.
@@ -224,6 +298,7 @@ func (b *book) reread(ctx context.Context, address string) error {
 	case there:
 		was := b.pieces(address)
 		b.enter(is, time.Now())
+		b.learn(ctx, address)
 		b.tell(is, was) // another leader wrote that, just before its end
 	default:
 		b.mu.Lock()
