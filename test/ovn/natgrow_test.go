@@ -287,8 +287,10 @@ func TestGrowsUnderLoad(t *testing.T) {
 		}
 	})
 	var last int32
-	// A block goes back in four looks (nat.Look): it is not needed, it rests, it is empty, its wait is over. One that is still needed at
-	// the first look, as some connections are still there, begins at the third. So this takes up to a minute, and more on a busy host.
+	// A block goes back in four looks, 10 s apart (nat.Look): it is not needed, it rests, it is empty, its wait is over. The first one is up to
+	// 10 s away, so that is 30 to 42 s. Where the first look still counts connections that are just ending, the block needs one or two more: up to
+	// 63 s. It took 35 to 56 s here, the longest with busy CPUs. The kernel keeps an ended connection for 10 s, which adds nothing, as the block
+	// rests for that long anyway. So twelve looks are about twice the longest time.
 	within(t, 12*nat.Look, "the ports go back", func() error {
 		hs, err := a.state()
 		if now := free(hs)["IPv4"]; err == nil && now != last {
