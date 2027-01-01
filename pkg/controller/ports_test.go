@@ -87,6 +87,16 @@ func dedicated(t *testing.T) *natWorld {
 	n.ready(reasonAvailable, v, s)
 	n.forward("e1", "192.0.2.1")
 	n.forward("e2", "192.0.2.2")
+	eventually(n.world, "each host has begun", func() error { // the first look closes all that is there, and a VM would begin with two pieces
+		all := &dataplanev1alpha1.HostStateList{}
+		must(t, n.own.List(t.Context(), all))
+		for _, hs := range all.Items {
+			if hs.Status.Applied == nil {
+				return fmt.Errorf("%s has not", hs.Name)
+			}
+		}
+		return nil
+	})
 	return n
 }
 

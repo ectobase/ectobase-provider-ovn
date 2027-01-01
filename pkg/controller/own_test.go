@@ -5,11 +5,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -239,8 +242,32 @@ func TestOwnAddressMoves(t *testing.T) {
 	n.is(h1, a, dataplanev1alpha1.PieceOpen)
 	end(t)
 	n.says(i, reasonAvailable)
+	// The target may hear Open only once the switch is stored: before, its agent would not let the VM in yet.
+	switched := atomic.Bool{}
+	atH1 := func() bool {
+		e := &dataplanev1alpha1.Endpoint{}
+		return n.own.Get(t.Context(), client.ObjectKey{Name: string(id)}, e) == nil && e.Spec.Place != nil && e.Spec.Place.Host == h1.name
+	}
+	late := func(_ int64, r *http.Request) error {
+		if strings.Contains(r.URL.Path, "/endpoints/") && atH1() {
+			time.Sleep(300 * time.Millisecond)
+			if open := n.state(h2, a) == dataplanev1alpha1.PieceOpen; open && atH1() {
+				t.Error("the target was told Open before the switch was stored")
+			}
+			switched.Store(true)
+		}
+		return nil
+	}
+	n.write.Store(&late)
 	m.promote(4)
 	n.is(h2, a, dataplanev1alpha1.PieceOpen)
+	eventually(t, "the switch is written", func() error {
+		if !switched.Load() {
+			return errors.New("it is not")
+		}
+		return nil
+	})
+	n.write.Store(nil)
 	eventually(t, "it is on the network at h2", func() error { return m.on(4) })
 	n.reached(a, id)
 	n.out(id, h2, true)
@@ -661,6 +688,7 @@ func TestOwnAddressIsNotOpen(t *testing.T) {
 	if v := testutil.ToFloat64(publicGauge.WithLabelValues("not_open")); v != 1 {
 		t.Errorf("%v are not open by the metric", v)
 	}
+	n.held(n.address("web-v4"))
 	// It is there again. Nothing of the VM changed, so somebody has to come back to its address.
 	eventually(t, "the cell has the host again", func() error {
 		must(t, n.central.Get(t.Context(), client.ObjectKeyFromObject(a.cc), a.cc))
@@ -740,16 +768,28 @@ func TestOwnAddressOfTwoLeaders(t *testing.T) {
 		lease: client.ObjectKey{Namespace: DefaultNamespace, Name: LeaderElectionID}, identity: "old"}
 	must(t, old.book.load(t.Context()))
 	old.served.Store(true)
-	const other = "another controller leads"
-	if _, err := old.reconcileOwn(t.Context(), a); err == nil || err.Error() != other {
+	const lead = "another controller leads"
+	if _, err := old.reconcileOwn(t.Context(), a); err == nil || err.Error() != lead {
 		t.Errorf("it sees to an address: %v", err)
 	}
-	must(t, n.own.Get(t.Context(), client.ObjectKeyFromObject(i), i))
-	for _, public := range [][]string{{"free"}, nil} { // as it knows the interface, which is from before
-		was := i.DeepCopy()
-		was.Spec.PublicAddresses = public
-		if err := old.publicAddresses(t.Context(), was); err == nil || !strings.Contains(err.Error(), other) {
-			t.Errorf("it changes who uses an address, with %v: %v", public, err)
+	other := n.interfaceWith("other", "web")
+	n.ready(reasonAvailable, other)
+	for _, c := range []struct {
+		i      *ovnv1alpha1.NetworkInterface
+		public []string
+	}{{other, []string{"free"}}, {i, nil}} { // as it knows the interface, which is from before
+		must(t, n.own.Get(t.Context(), client.ObjectKeyFromObject(c.i), c.i))
+		was := c.i.DeepCopy()
+		was.Spec.PublicAddresses = c.public
+		if err := old.publicAddresses(t.Context(), was); err == nil || !strings.Contains(err.Error(), lead) {
+			t.Errorf("it changes who uses an address, with %v: %v", c.public, err)
+		}
+		if c.public != nil {
+			x := publicAddress("tenant", c.public[0], "", "", "")
+			must(t, n.own.Get(t.Context(), client.ObjectKeyFromObject(x), x))
+			if x.Status.UsedBy != nil {
+				t.Errorf("it gave %s to %s", x.Name, x.Status.UsedBy.Name)
+			}
 		}
 	}
 	n.reached(a, id)
