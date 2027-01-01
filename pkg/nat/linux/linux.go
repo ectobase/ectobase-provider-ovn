@@ -324,8 +324,8 @@ func (t *Translator) Found(ctx context.Context) ([]nat.Block, bool, error) {
 		}
 		seen[nat.Block{Address: address, First: uint16(first), Last: uint16(last)}] = true
 	}
-	if err := connectionsOf(ctx, nil, func(c *connection) error {
-		if c.translated() {
+	if err := connectionsOf(ctx, nil, true, func(c *connection) error {
+		if c.translated() && !c.own { // a whole address is never one of the host, and who has it is on record elsewhere
 			seen[nat.Block{Address: c.public, First: c.port, Last: c.port}] = true
 		}
 		return nil
@@ -370,7 +370,7 @@ func (t *Translator) Use(ctx context.Context, of []nat.From) (nat.Use, error) {
 	use := nat.Use{Most: map[nat.From]int{}, Open: map[nat.Block]int{}, Full: map[nat.Block]int{}}
 	count := func(c *connection) error {
 		b, there := has.of(c)
-		if !there {
+		if !there || c.own { // it does not run out of ports
 			return nil
 		}
 		use.Open[b]++
@@ -383,7 +383,7 @@ func (t *Translator) Use(ctx context.Context, of []nat.From) (nat.Use, error) {
 		}
 		return nil
 	}
-	return use, connectionsOf(ctx, of, count)
+	return use, connectionsOf(ctx, of, false, count)
 }
 
 // port sets up the port of a VPC. False: it is not there.

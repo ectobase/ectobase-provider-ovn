@@ -32,6 +32,9 @@ func (b Block) String() string {
 // Size is how many ports it has.
 func (b Block) Size() int { return int(b.Last) - int(b.First) + 1 }
 
+// Whole: it is an address that an interface has for itself. New connections of this From go by it, and by no other Block, and each keeps its port.
+func (b Block) Whole() bool { return b.First == 0 && b.Last == 65535 }
+
 func (b Block) overlaps(o Block) bool {
 	return b.Address == o.Address && b.First <= o.Last && o.First <= b.Last
 }
@@ -55,6 +58,8 @@ type Mapping struct {
 	Rests bool
 	// Share is how many of the new connections it gets, next to the Shares of the others of this From. 0: its Size.
 	Share int
+	// In: with a whole address, new connections from outside get in by it. Those that the VM has, and those that it opens, go by it in any case.
+	In bool
 }
 
 // Share is that of a block that has so many ports in use for one destination: about as many as are free. One that is older has more in
@@ -86,13 +91,13 @@ type State struct {
 	Mappings []Mapping
 	// Never are addresses that no VM reaches, whatever AllowPrivate says: those that the hosts have their tunnels at.
 	Never []netip.Addr
-	// Dedicated are those of VPCs that leave by Public, and never by the addresses of the host.
+	// Dedicated are those of VPCs that leave by Public, and never by the addresses of the host. Whatever has a whole address leaves by Public too.
 	Dedicated []int
 	Public    Public
 }
 
-// Public is a device of the host with the forwarders behind it, for VPCs with public addresses of their own (dedicated NAT). From there the host
-// takes only answers to connections of these VPCs, and pings to the address of the device.
+// Public is a device of the host with the forwarders behind it, for VPCs with public addresses of their own (dedicated NAT), and for VMs with a whole one.
+// From there the host takes only answers to their connections, what is for a whole address, and pings to the address of the device.
 type Public struct {
 	// Device is its name. Empty: there is none, and then those VPCs do not get out. While it is not there yet, they do not either.
 	Device string

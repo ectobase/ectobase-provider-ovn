@@ -17,13 +17,15 @@ import (
 
 const tableName = "ectobase-nat"
 
-// Mark is what the marks and the routing tables of the VPCs begin at. The number of the VPC is in the last 10 bits.
-const Mark, markMask = 0x5ec00000, 0xfffffc00
+// Mark is what the marks and the routing tables of the VPCs begin at. The number of the VPC is in the last 10 bits. What goes by the forwarders, out or in, has
+// byEdge in its mark as well: in one VPC, some VMs may leave by the host and others by an address of their own. markMask leaves the number and that out.
+const Mark, byEdge, numbers, markMask = 0x5ec00000, 0x10000, 0x3ff, 0xfffefc00
 
 // forwarders is the mark, and the table, of what goes to the forwarders. No VPC has this number.
 const forwarders = Mark | 1023
 
 func markOf(vpc int) uint32 { return Mark | uint32(vpc) }           //nolint:gosec // up to nat.MaxVPCs
+func edgeOf(vpc int) uint32 { return markOf(vpc) | byEdge }         // of the same VPC, by the forwarders
 func zoneOf(vpc int) int    { return ovnlocal.FirstZone - 1 + vpc } // up to 65511
 
 var (
@@ -95,6 +97,16 @@ func vmsOf(all []nat.Mapping) (vms []vm) {
 	return vms
 }
 
+// own is its whole address, or nil.
+func (m vm) own() *nat.Mapping {
+	for i := range m.blocks {
+		if m.blocks[i].Whole() {
+			return &m.blocks[i]
+		}
+	}
+	return nil
+}
+
 // chain is the name of the one that translates for it.
 func (m vm) chain() string {
 	return fmt.Sprintf("vpc%d-%s", m.VPC, strings.ReplaceAll(m.Inner.String(), ":", "_"))
@@ -113,6 +125,9 @@ func (m vm) ports() (n int) {
 // byChance are the rules that take one of the blocks, each as often as its share. The largest is first, so most connections
 // meet one or two of them. One rule with a map would do, but nft has none for IPv6 with an address and ports.
 func (m vm) byChance(l3 string) (rules []string) {
+	if own := m.own(); own != nil {
+		return []string{fmt.Sprintf("snat %s to %s", l3, own.Address)}
+	}
 	open := slices.DeleteFunc(slices.Clone(m.blocks), func(b nat.Mapping) bool { return b.Rests })
 	left := 0
 	for i, b := range open {
@@ -197,12 +212,53 @@ func (t *Translator) table(want nat.State) *table {
 	never = slices.Compact(never)
 	all, public := fmt.Sprintf("%q", nat.PortPrefix+"*"), fmt.Sprintf("%q", want.Public.Device)
 	shared, dedicated := kinds(want)
-	// On a host without a dedicated VPC, all is as if there were no such thing.
-	theirs := "{ " + joined(dedicated, func(v int) string { return fmt.Sprintf("%q", nat.Port(v)) }) + " }"
-	zones := func(of []int) string {
-		return joined(of, func(v int) string { return fmt.Sprintf("%d : %#x", zoneOf(v), markOf(v)) })
+	// edged are those with something that goes by the forwarders. On a host without one, all is as if there were no such thing. mixed are the shared ones of them.
+	edged := byForwarders(want)
+	mixed := slices.DeleteFunc(slices.Clone(edged), func(v int) bool { return slices.Contains(dedicated, v) })
+	theirs := "{ " + joined(edged, func(v int) string { return fmt.Sprintf("%#x", edgeOf(v)) }) + " }"
+	zones := func(of []int, mark func(int) uint32) string {
+		return joined(of, func(v int) string { return fmt.Sprintf("%d : %#x", zoneOf(v), mark(v)) })
+	}
+	devices := func(of []int, mark func(int) uint32) []string {
+		var all []string
+		for _, v := range of {
+			all = append(all, fmt.Sprintf("%q : %#x", nat.Port(v), mark(v)))
+		}
+		return all
+	}
+	// The marks that packets of a VPC may have.
+	marksOf := func(vpc int) (all []uint32) {
+		if slices.Contains(shared, vpc) {
+			all = append(all, markOf(vpc))
+		}
+		if slices.Contains(edged, vpc) {
+			all = append(all, edgeOf(vpc))
+		}
+		return all
 	}
 	hasPublic := want.Public.Device != ""
+	var owners []vm // those with a whole address
+	for _, m := range vms {
+		if m.own() != nil {
+			owners = append(owners, m)
+		}
+	}
+	// own is a map for the owners of a family, or "": from key to value.
+	own := func(v4 bool, all []vm, key, value func(vm) string) string {
+		of := family(all, func(m vm) netip.Addr { return m.Inner }, v4)
+		if len(of) == 0 {
+			return ""
+		}
+		return "{ " + joined(of, func(m vm) string { return key(m) + " : " + value(m) }) + " }"
+	}
+	at := func(m vm) string { return fmt.Sprintf("%q . %s", nat.Port(m.VPC), m.Inner) }
+	address := func(m vm) string { return m.own().Address.String() }
+	zone := func(m vm) string { return fmt.Sprint(zoneOf(m.VPC)) }
+	edge := func(m vm) string { return fmt.Sprintf("%#x", edgeOf(m.VPC)) }
+	both := []struct {
+		v4     bool
+		l3, to string
+	}{{true, "ip", "4"}, {false, "ip6", "6"}}
 	var rest []vm // those that only keep what they have open
 	for _, m := range vms {
 		if m.ports() == 0 {
@@ -226,13 +282,18 @@ func (t *Translator) table(want nat.State) *table {
 			}
 		}
 		slices.SortFunc(public, netip.Addr.Compare)
-		set("vms"+n, "ifname . "+kind, joined(mine, func(m vm) string { return fmt.Sprintf("%q . %s", nat.Port(m.VPC), m.Inner) }))
-		set("known"+n, "mark . "+kind, joined(mine, func(m vm) string { return fmt.Sprintf("%#x . %s", markOf(m.VPC), m.Inner) }))
+		set("vms"+n, "ifname . "+kind, joined(mine, at))
+		set("known"+n, "mark . "+kind, joined(mine, func(m vm) string {
+			return joined(marksOf(m.VPC), func(mark uint32) string { return fmt.Sprintf("%#x . %s", mark, m.Inner) })
+		}))
+		if len(owners) > 0 {
+			set("owners"+n, "ifname . "+kind, joined(family(owners, func(m vm) netip.Addr { return m.Inner }, v4), at))
+		}
 		// Who opens many connections (busy). It is there for two looks of the agent.
 		p("\tset busy%s { type mark . %s; flags dynamic, timeout; timeout 1s; size 65536; }", n, kind)
 		set("public"+n, kind, joined(slices.Compact(public), netip.Addr.String))
 		if len(rest) > 0 {
-			set("resting"+n, "ifname . "+kind, joined(family(rest, func(m vm) netip.Addr { return m.Inner }, v4), func(m vm) string { return fmt.Sprintf("%q . %s", nat.Port(m.VPC), m.Inner) }))
+			set("resting"+n, "ifname . "+kind, joined(family(rest, func(m vm) netip.Addr { return m.Inner }, v4), at))
 		}
 		set("never"+n, kind, joined(family(never, func(a netip.Addr) netip.Addr { return a }, v4), netip.Addr.String))
 		set("open"+n, kind+"; flags interval", joined(family(t.AllowPrivate, netip.Prefix.Addr, v4), netip.Prefix.String))
@@ -246,7 +307,17 @@ func (t *Translator) table(want nat.State) *table {
 	// Each VPC has a zone of its own for what its VMs send, as they may have the same addresses. An answer comes to the
 	// host's address, of which each port belongs to one VM only. This is before the kernel puts fragments together (-400):
 	// else those of two VPCs would get into one packet.
+	// With a whole address both directions are in that zone. So a packet of its VM belongs to a connection that came from outside, or to any that the VM opened,
+	// by this address or by another one. The first zone that is set counts.
 	p("\tchain zones { type filter hook prerouting priority -450; policy accept;")
+	for _, f := range both {
+		if all := own(f.v4, owners, at, zone); all != "" {
+			p("\t\tct zone set iifname . %s saddr map %s", f.l3, all)
+		}
+		if all := own(f.v4, owners, address, zone); all != "" && hasPublic {
+			p("\t\tiifname %s ct zone set %s daddr map %s", public, f.l3, all)
+		}
+	}
 	if len(vpcs) > 0 {
 		p("\t\tct original zone set iifname map { %s }", joined(vpcs, func(v int) string { return fmt.Sprintf("%q : %d", nat.Port(v), zoneOf(v)) }))
 	}
@@ -254,21 +325,35 @@ func (t *Translator) table(want nat.State) *table {
 	// The mark says of which VPC a packet is, for the policy routes.
 	p("\tchain marks { type filter hook prerouting priority mangle; policy accept;")
 	if len(vpcs) > 0 {
-		p("\t\tmeta mark set iifname map { %s }", joined(vpcs, func(v int) string { return fmt.Sprintf("%q : %#x", nat.Port(v), markOf(v)) }))
+		p("\t\tmeta mark set iifname map { %s }", strings.Join(append(devices(shared, markOf), devices(dedicated, edgeOf)...), ", "))
+	}
+	if len(mixed) > 0 {
+		p("\t\tct reply zone >= %d meta mark set iifname map { %s }", ovnlocal.FirstZone, strings.Join(devices(mixed, edgeOf), ", "))
 	}
 	if hasPublic {
 		// A forwarder may have an old table, and then this is for a connection that nobody has here. Only the looks of the forwarders, and the answers
 		// to ours, are for the host itself.
 		p("\t\tiifname %s meta mark set 0", public)
 		p("\t\tiifname %s icmpv6 type { echo-request, echo-reply, nd-neighbor-solicit, nd-neighbor-advert } ip6 saddr fe80::/10 accept", public)
-		if len(dedicated) > 0 {
-			p("\t\tiifname %s ct direction reply ct state established,related meta mark set ct original zone map { %s }", public, zones(dedicated))
+		if len(edged) > 0 {
+			p("\t\tiifname %s ct direction reply ct state established,related meta mark set ct original zone map { %s }", public, zones(edged, edgeOf))
+		}
+		// And what somebody outside began: with an address that is open here, or a connection that is.
+		for _, f := range both {
+			open := slices.DeleteFunc(slices.Clone(owners), func(m vm) bool { return !m.own().In })
+			shut := slices.DeleteFunc(slices.Clone(owners), func(m vm) bool { return m.own().In })
+			if all := own(f.v4, open, address, edge); all != "" {
+				p("\t\tiifname %s ct direction original meta mark set %s daddr map %s", public, f.l3, all)
+			}
+			if all := own(f.v4, shut, address, edge); all != "" {
+				p("\t\tiifname %s ct direction original ct state established,related meta mark set %s daddr map %s", public, f.l3, all)
+			}
 		}
 		p("\t\tiifname %s meta mark 0 drop", public)
 		p("\t\tiifname %s accept", public)
 	}
 	if len(shared) > 0 {
-		p("\t\tiifname != %s ct direction reply meta mark set ct original zone map { %s }", all, zones(shared))
+		p("\t\tiifname != %s ct direction reply meta mark set ct original zone map { %s }", all, zones(shared, markOf))
 	}
 	// An answer to a VPC that is gone: its connections are about to end. Without a mark it would take the way of the host.
 	p("\t\tiifname != %s ct direction reply ct original zone >= %d meta mark & %#x != %#x drop", all, ovnlocal.FirstZone, uint32(markMask), uint32(Mark))
@@ -278,16 +363,22 @@ func (t *Translator) table(want nat.State) *table {
 	// the way of the host, translated like the connection that it is about: that an answer from the outside is too large for
 	// the VPC. A refusal to a VM without a block must not go that way.
 	p("\tchain errors { type filter hook output priority -450; policy accept;")
+	zoned := func(vpc int) string {
+		return joined(marksOf(vpc), func(mark uint32) string { return fmt.Sprintf("%#x : %d", mark, zoneOf(vpc)) })
+	}
+	with := slices.DeleteFunc(slices.Clone(vpcs), func(v int) bool { return !slices.ContainsFunc(owners, func(m vm) bool { return m.VPC == v }) })
+	if len(with) > 0 {
+		p("\t\tct zone set meta mark map { %s }", joined(with, zoned))
+	}
 	if len(vpcs) > 0 {
-		p("\t\tct original zone set meta mark map { %s }", joined(vpcs, func(v int) string { return fmt.Sprintf("%#x : %d", markOf(v), zoneOf(v)) }))
+		p("\t\tct original zone set meta mark map { %s }", joined(vpcs, zoned))
 	}
 	p("\t}")
 	outwards := fmt.Sprintf("meta mark & %#x == %#x meta mark set 0", uint32(markMask), uint32(Mark))
 	p("\tchain outwards { type route hook output priority mangle; policy accept;")
-	if hasPublic && len(dedicated) > 0 {
-		marks := joined(dedicated, func(v int) string { return fmt.Sprintf("%#x", markOf(v)) })
-		p("\t\ticmp type destination-unreachable icmp code frag-needed ct state related meta mark . ip daddr != @known4 meta mark { %s } meta mark set %#x accept", marks, forwarders)
-		p("\t\ticmpv6 type packet-too-big ct state related meta mark . ip6 daddr != @known6 meta mark { %s } meta mark set %#x accept", marks, forwarders)
+	if hasPublic && len(edged) > 0 {
+		p("\t\ticmp type destination-unreachable icmp code frag-needed ct state related meta mark . ip daddr != @known4 meta mark %s meta mark set %#x accept", theirs, forwarders)
+		p("\t\ticmpv6 type packet-too-big ct state related meta mark . ip6 daddr != @known6 meta mark %s meta mark set %#x accept", theirs, forwarders)
 	}
 	p("\t\ticmp type destination-unreachable icmp code frag-needed ct state related meta mark . ip daddr != @known4 %s", outwards)
 	p("\t\ticmpv6 type packet-too-big ct state related meta mark . ip6 daddr != @known6 %s", outwards)
@@ -301,6 +392,11 @@ func (t *Translator) table(want nat.State) *table {
 	p("\t}")
 	p("\tchain forward { type filter hook forward priority filter; policy accept;")
 	p("\t\tiifname != %s oifname %s ct direction reply ct state established,related accept", all, all)
+	if len(owners) > 0 && hasPublic {
+		// For a whole address, which the chain inwards has changed to that of its VM. Whether the VM lets it in is up to its groups, in OVN.
+		p("\t\tiifname %s oifname . ip daddr @owners4 goto arrives", public)
+		p("\t\tiifname %s oifname . ip6 daddr @owners6 goto arrives", public)
+	}
 	p("\t\tiifname != %s oifname %s drop", all, all)
 	p("\t\tiifname != %s accept", all)
 	// Each kind leaves by its own way, or not at all.
@@ -310,11 +406,11 @@ func (t *Translator) table(want nat.State) *table {
 		}
 		return fmt.Sprintf("oifname != %q ", device)
 	}
-	if len(dedicated) == 0 {
+	if len(edged) == 0 {
 		p("\t\t%sgoto refuse", not(t.Interface))
 	} else {
-		p("\t\tiifname %s %sgoto refuse", theirs, not(want.Public.Device))
-		p("\t\tiifname != %s %sgoto refuse", theirs, not(t.Interface))
+		p("\t\tmeta mark %s %sgoto refuse", theirs, not(want.Public.Device))
+		p("\t\tmeta mark != %s %sgoto refuse", theirs, not(t.Interface))
 	}
 	p("\t\tiifname . ip saddr != @vms4 goto refuse")
 	p("\t\tiifname . ip6 saddr != @vms6 goto refuse")
@@ -322,7 +418,7 @@ func (t *Translator) table(want nat.State) *table {
 	p("\t\tct state established,related accept")
 	p("\t\tct state invalid drop")
 	// With an address of its own, a VM goes on with a connection that only another host knows: it is translated to the same there. So after a live
-	// move such a packet must not get the reset. Own addresses and public load balancers put their rules here, and nobody has any yet.
+	// move such a packet must not get the reset. Public load balancers will put their rules there too.
 	p("\t\tjump middle")
 	// A connection that the VM had on another host, or before its block was another one.
 	p("\t\ttcp flags & (syn | ack | rst) == ack reject with tcp reset")
@@ -338,16 +434,41 @@ func (t *Translator) table(want nat.State) *table {
 	p("\t\ticmpv6 type echo-request accept")
 	p("\t\tgoto refuse")
 	p("\t}")
-	p("\tchain middle {\n\t}")
+	p("\tchain middle {")
+	if len(owners) > 0 {
+		for _, f := range both {
+			p("\t\tiifname . %s saddr @owners%s tcp flags & (fin | syn | rst | ack) == ack accept", f.l3, f.to)
+		}
+	}
+	p("\t}")
+	if len(owners) > 0 && hasPublic {
+		p("\tchain arrives {")
+		p("\t\tct state established,related accept")
+		p("\t\tct state invalid drop")
+		p("\t\tudp dport { %s } drop", tunnels)
+		p("\t\tmeta l4proto { tcp, udp } accept")
+		p("\t\ticmp type echo-request accept")
+		p("\t\ticmpv6 type echo-request accept")
+		p("\t\tdrop")
+		p("\t}")
+		// Before the chains of others, as with translate.
+		p("\tchain inwards { type nat hook prerouting priority dstnat - 1; policy accept;")
+		for _, f := range both {
+			if all := own(f.v4, slices.DeleteFunc(slices.Clone(owners), func(m vm) bool { return !m.own().In }), address, func(m vm) string { return m.Inner.String() }); all != "" {
+				p("\t\tiifname %s meta l4proto @protocols dnat %s to %s daddr map %s", public, f.l3, f.l3, all)
+			}
+		}
+		p("\t}")
+	}
 	p("\tchain destination {")
-	// Another table changed where it goes, for example to a Service of Kubernetes or a published port of Docker.
-	p("\t\tct status dnat goto refuse")
+	// Another table changed where it goes, for example to a Service of Kubernetes or a published port of Docker. An answer to somebody outside has that from us.
+	p("\t\tct direction original ct status dnat goto refuse")
 	p("\t\tip daddr @never4 goto refuse")
 	p("\t\tip6 daddr @never6 goto refuse")
 	// Geneve and VXLAN, whose receivers believe the address of the sender. To another host this packet comes from this
 	// host, so it would take it for one of the tunnel, with whatever VPC it names. This does not depend on the addresses
 	// of the hosts, which may be news.
-	p("\t\tudp dport { 4789, 6081, 8472 } goto refuse")
+	p("\t\tudp dport { %s } goto refuse", tunnels)
 	p("\t\tip daddr @open4 return")
 	p("\t\tip6 daddr @open6 return")
 	p("\t\tip daddr @closed4 goto refuse")
@@ -364,7 +485,7 @@ func (t *Translator) table(want nat.State) *table {
 		}
 		s.Reset()
 		// It sees only the first packet of each connection.
-		if ports := m.ports(); ports < t.MaxPorts || slices.Contains(dedicated, m.VPC) { // of dedicated NAT, only the provider knows the most
+		if ports := m.ports(); m.own() == nil && (ports < t.MaxPorts || slices.Contains(dedicated, m.VPC)) { // of dedicated NAT, only the provider knows the most
 			rate, burst := busyAt(ports)
 			p("\t\tlimit rate over %d/second burst %d packets update @busy%s { meta mark . %s saddr }", rate, burst, n, l3)
 		}
@@ -396,6 +517,21 @@ func (t *Translator) table(want nat.State) *table {
 	p("\t}")
 	r.after = s.String()
 	return r
+}
+
+// tunnels are the ports of Geneve and VXLAN.
+const tunnels = "4789, 6081, 8472"
+
+// byForwarders are the VPCs with something that goes by the forwarders: all of it, or only the VMs with a whole address.
+func byForwarders(want nat.State) []int {
+	_, all := kinds(want)
+	for _, m := range want.Mappings {
+		if m.Whole() && !slices.Contains(all, m.VPC) {
+			all = append(all, m.VPC)
+		}
+	}
+	slices.Sort(all)
+	return all
 }
 
 // kinds are the numbers of the VPCs, by how they leave.
