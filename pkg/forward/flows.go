@@ -47,7 +47,7 @@ const (
 	unknown                // and as Unsupported
 	host                   // one for each host, with its number
 	note                   // does nothing. It says from which life of the store the flows are
-	piece                  // one for each piece: its first port, and its host
+	piece                  // one for each piece: its first port, its host, and the number of its address
 	shared                 // for what comes for a shared address: its number
 	target                 // who gets what comes for a whole address
 	owner                  // who may send as one
@@ -284,7 +284,7 @@ func (r *rules) changing(other *rules) iter.Seq[vswitch.Flow] {
 			if was.Grains[g] == h && meters[g.Address] == m {
 				continue
 			}
-			if !flow(vswitch.NewFlow(pieces, 100, piece, uint64(h)<<16|uint64(g.First), fields{vswitch.Register(addressIs, m), vswitch.Register(portIs, uint32(g.First))},
+			if !flow(vswitch.NewFlow(pieces, 100, piece, uint64(m)<<32|uint64(h)<<16|uint64(g.First), fields{vswitch.Register(addressIs, m), vswitch.Register(portIs, uint32(g.First))},
 				vswitch.Set(vswitch.Register(hostIs, uint32(h))), vswitch.Goto(goes))) { //nolint:gosec // as above
 				return
 			}

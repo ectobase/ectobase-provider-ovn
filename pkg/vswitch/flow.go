@@ -286,17 +286,6 @@ func (m Match) Address(of func(netip.Prefix) Field) (a netip.Addr, ok bool) {
 	return a, false
 }
 
-// Register is the value that a register has to have.
-func (m Match) Register(number uint8) (value uint32, ok bool) {
-	want := Register(number, 0)[:4]
-	for b := []byte(m); len(b) >= 4 && 4+int(b[3]) <= len(b); b = b[4+int(b[3]):] {
-		if string(b[:4]) == string(want) {
-			return binary.BigEndian.Uint32(b[4:]), true
-		}
-	}
-	return 0, false
-}
-
 // Seen is a flow as the bridge has it.
 type Seen struct {
 	Match   Match

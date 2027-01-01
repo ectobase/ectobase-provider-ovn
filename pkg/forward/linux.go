@@ -234,9 +234,10 @@ func (l *Linux) adopt(ctx context.Context, b *vswitch.Bridge) (*rules, error) {
 			addresses[n], meters[a] = a, n
 		}
 	}
+	// The number of the address is in the value, as Open vSwitch does not give registers back as they were written: it puts two into one field.
 	for _, s := range pieces {
-		if n, ok := s.Match.Register(addressIs); ok && addresses[n].IsValid() {
-			t.Grains[Grain{addresses[n], uint16(s.Value)}] = int32(s.Value >> 16) //nolint:gosec // as above
+		if a := addresses[uint32(s.Value>>32)]; a.IsValid() { //nolint:gosec // as above
+			t.Grains[Grain{a, uint16(s.Value)}] = int32(uint16(s.Value >> 16)) //nolint:gosec // as above
 		}
 	}
 	for _, s := range targets {
