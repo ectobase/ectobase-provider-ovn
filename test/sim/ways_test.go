@@ -38,6 +38,10 @@ func natConfig(blocks int) nat.Config {
 		StartPorts: 64, MaxPorts: 256, VMsPerHost: 4, Wait: 20 * time.Second, Idle: 15 * time.Second}
 }
 
+// behind is how long OVN may have the old way out of a VPC while a VM already leaves by new pieces: the host opens those first, so that the VM does not wait for OVN.
+// Each pass of the agent fails now and then here, and the next one comes some seconds later.
+const behind = 20 * time.Second
+
 // ways is the translator of a host, and what its kernel has of it. That outlives the agent, but not the host. What was
 // seen of the blocks outlives both. All of it is below wire.mu.
 //
@@ -49,6 +53,8 @@ type ways struct {
 	applied bool
 	rules   []nat.Mapping
 	pieces  map[int]bool          // the VPCs that leave by pieces of public addresses: porttest.Net knows who may have these
+	turned  map[types.UID]bool    // the VPCs of which OVN knows that as well
+	ahead   map[string]time.Time  // since when a VM leaves by pieces and OVN does not know it yet
 	to      []nat.Forwarder       // where those go
 	open    map[nat.Block]traffic // the connections by a block
 
@@ -71,7 +77,7 @@ type use struct {
 
 func newWays(h *host, n int) *ways {
 	return &ways{h: h, outside: []netip.Addr{netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", n)), netip.MustParseAddr(fmt.Sprintf("2001:db8::%d", n))},
-		open: map[nat.Block]traffic{}, last: map[nat.Block]use{}}
+		open: map[nat.Block]traffic{}, last: map[nat.Block]use{}, turned: map[types.UID]bool{}}
 }
 
 // offLocked: the host lost its power.
@@ -102,7 +108,13 @@ func (k *ways) rulesLocked(vpc types.UID, a netip.Addr) (all []nat.Mapping) {
 // talkLocked has each VM send something, and checks by whose block that goes.
 func (k *ways) talkLocked() (wrong []string) {
 	by := map[nat.Block]string{}
+	ahead := map[string]time.Time{}
 	for uid, vpc := range k.h.sees.VPCs {
+		if !k.pieces[vpc.WayOut] {
+			delete(k.turned, uid)
+		} else if vpc.NAT == dataplanev1alpha1.NATDedicated {
+			k.turned[uid] = true
+		}
 		for name, e := range vpc.Endpoints {
 			if k.h.open[name] == "" {
 				continue
@@ -138,7 +150,13 @@ func (k *ways) talkLocked() (wrong []string) {
 						continue
 					}
 					if is := map[bool]dataplanev1alpha1.NATType{true: dataplanev1alpha1.NATDedicated, false: dataplanev1alpha1.NATShared}[k.pieces[m.VPC]]; vpc.NAT != is {
-						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and the way out of its VPC is %q", k.h.name, name, b, vpc.NAT))
+						// Only on the way from the host to pieces, and only by ports that nobody else had just now. What leaves the other way, or gets no way out, is closed first.
+						if ahead[name] = k.ahead[name]; ahead[name].IsZero() {
+							ahead[name] = time.Now()
+						}
+						if vpc.NAT != dataplanev1alpha1.NATShared || k.turned[uid] || k.othersLocked(name, b) || time.Since(ahead[name]) > behind {
+							wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and the way out of its VPC is %q", k.h.name, name, b, vpc.NAT))
+						}
 					}
 					if other := by[b]; other != "" {
 						wrong = append(wrong, fmt.Sprintf("%s: %s and %s both have %s", k.h.name, name, other, b))
@@ -159,7 +177,18 @@ func (k *ways) talkLocked() (wrong []string) {
 			}
 		}
 	}
+	k.ahead = ahead
 	return wrong
+}
+
+// othersLocked says whether somebody else had one of these ports within the wait.
+func (k *ways) othersLocked(name string, b nat.Block) bool {
+	for other, was := range k.last {
+		if was.who != name && other.Address == b.Address && other.First <= b.Last && b.First <= other.Last && time.Since(was.at) < portsWait {
+			return true
+		}
+	}
+	return false
 }
 
 // heldLocked checks that no interface that never needed much holds two blocks of a family: when it comes back, it gets the one that waits for it.
