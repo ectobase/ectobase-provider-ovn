@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // ectobase-ovn-node is the agent of a host: core's NetworkPlugin there, and what brings the host's OVN to
-// what the provider says. Whatever it made goes on without it.
+// what the provider says. With --forwarder it is that of a forwarder, which passes packets on between the hosts and the outside.
+// One machine can be both. Whatever it made goes on without it.
 package main
 
 import (
@@ -17,12 +18,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/go-logr/logr"
 	"google.golang.org/grpc"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,7 +37,9 @@ import (
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
@@ -44,6 +49,8 @@ import (
 type options struct {
 	endpoint      string
 	host, address string
+	cert, key     string
+	forwarder     forwarderOptions
 	api           rest.Config
 	ovn           ovnlocal.Config
 	state, filled string
@@ -51,20 +58,27 @@ type options struct {
 	renew         time.Duration
 	patience      time.Duration
 	limits        node.Limits
+	probes        node.Probes
 	nat           nat.Config
 	level         slog.Level
 	metrics       string
 }
 
+type forwarderOptions struct{ name, cert, key, vrf string }
+
 func parse(args []string) (*options, error) {
 	o := &options{}
 	fs := flag.NewFlagSet("ectobase-ovn-node", flag.ContinueOnError)
-	fs.StringVar(&o.host, "host", "", "The name of this host, <cell>.<host>. Open vSwitch has to have it as external_ids:system-id, and the certificate has to be that of the host. Required.")
-	fs.StringVar(&o.address, "tunnel-address", "", "The address that this host has the tunnels at: external_ids:ovn-encap-ip in Open vSwitch. Required.")
+	fs.StringVar(&o.host, "host", "", "The name of this host, <cell>.<host>. Open vSwitch has to have it as external_ids:system-id, and the certificate has to be that of the host. Empty: this machine is only a forwarder.")
+	fs.StringVar(&o.address, "tunnel-address", "", "The address that this host has the tunnels at: external_ids:ovn-encap-ip in Open vSwitch. Required for a host.")
 	fs.StringVar(&o.api.Host, "server", "", "The URL of ectobase-ovn-apiserver. Required.")
 	fs.StringVar(&o.api.CAFile, "server-ca-file", "", "The CA of its certificate. Required.")
-	fs.StringVar(&o.api.CertFile, "cert-file", "", "The host's certificate, from the CA of its cell. It is read again when it changes. Required.")
-	fs.StringVar(&o.api.KeyFile, "key-file", "", "Its key. Required.")
+	fs.StringVar(&o.cert, "cert-file", "", "The host's certificate, from the CA of its cell. It is read again when it changes. Required for a host.")
+	fs.StringVar(&o.key, "key-file", "", "Its key. Required for a host.")
+	fs.StringVar(&o.forwarder.name, "forwarder", "", "The name of the Forwarder that this machine is. If it is no host, Open vSwitch has to have that name as external_ids:system-id. Default: it is none.")
+	fs.StringVar(&o.forwarder.cert, "forwarder-cert-file", "", "The certificate of the forwarder, forwarder:<name>, from the CA for forwarders. It is read again when it changes. Required for a forwarder.")
+	fs.StringVar(&o.forwarder.key, "forwarder-key-file", "", "Its key. Required for a forwarder.")
+	fs.StringVar(&o.forwarder.vrf, "forwarder-vrf", "", "The VRF that has the way to the outside, and gets the routes of the public addresses while the forwarder is ready. The device edge0 becomes a part of it. Default: none, all is in the main table.")
 	fs.StringVar(&o.endpoint, "endpoint", "unix:///run/ectobase/plugins/ovn-node.sock", "The socket of the NetworkPlugin, where the computelet looks for its plugins.")
 	fs.StringVar(&o.state, "state-dir", "/var/lib/ectobase-ovn", "Where the agent keeps its record (node.json). It has to outlive the agent.")
 	fs.StringVar(&o.ovn.Northbound, "northbound", "unix:/run/ovn/ovnnb_db.sock", "OVN's northbound database on this host.")
@@ -75,6 +89,12 @@ func parse(args []string) (*options, error) {
 	fs.StringVar(&o.sysctl, "sysctl-dir", "/proc/sys/net", "The host's network sysctls. A container has them mounted elsewhere, as it may not write to its own.")
 	fs.DurationVar(&o.renew, "renew-interval", 4*time.Second, "How often the host gives a sign of life. The controller counts it as lost after --contact-timeout, so this has to be well below.")
 	fs.DurationVar(&o.patience, "ovn-timeout", 30*time.Second, "How long OVN and Open vSwitch have to follow a change, before the host says that it is not ready.")
+	o.probes = node.DefaultProbes
+	fs.DurationVar(&o.probes.Period, "probe-period", o.probes.Period, "How often a host looks at each forwarder, and a forwarder at its next routers, the hosts and its own OVN. All hosts and forwarders should have the same --probe-* values. Together they say how fast one that is lost is left: after --probe-failure-threshold times this, and --probe-timeout. That may be 10s at most.")
+	fs.DurationVar(&o.probes.Timeout, "probe-timeout", o.probes.Timeout, "How long the answers to one look may take. At least 100ms, and shorter than --probe-period.")
+	fs.DurationVar(&o.probes.Retry, "probe-retry-interval", o.probes.Retry, "When one look asks those again that did not answer yet, so that a few lost packets are no bad look. At least 50ms, and not longer than --probe-timeout.")
+	fs.IntVar(&o.probes.Failures, "probe-failure-threshold", o.probes.Failures, "After how many bad looks in a row a host leaves a forwarder, and a forwarder takes back its routes.")
+	fs.IntVar(&o.probes.Successes, "probe-success-threshold", o.probes.Successes, "After how many good looks in a row it comes back. With --probe-period that may be 1m at most.")
 	d := node.DefaultLimits
 	fs.IntVar(&o.limits.MbitsPerVCPU, "vm-bandwidth-per-vcpu", d.MbitsPerVCPU, "What a VM may send through each of its interfaces for each of its vCPUs, in Mbit/s. What is above is dropped. A VM with half a vCPU gets half of it, and one whose vCPUs core does not name gets that of one vCPU. 0: no limit. All hosts should have the same values, or a VM gets another limit when it moves.")
 	fs.IntVar(&o.limits.MbitsMax, "vm-bandwidth-max", d.MbitsMax, "The most that a VM may send through each interface, however many vCPUs it has, in Mbit/s.")
@@ -116,13 +136,28 @@ func parse(args []string) (*options, error) {
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	if _, _, ok := dataplane.SplitHostName(o.host); !ok {
-		return nil, fmt.Errorf("--host=%q is not of the form <cell>.<host>", o.host)
+	required := map[string]string{"server": o.api.Host, "server-ca-file": o.api.CAFile}
+	if o.ovn.Host = o.host; o.host != "" {
+		if _, _, ok := dataplane.SplitHostName(o.host); !ok {
+			return nil, fmt.Errorf("--host=%q is not of the form <cell>.<host>", o.host)
+		}
+		if _, err := netip.ParseAddr(o.address); err != nil {
+			return nil, fmt.Errorf("--tunnel-address: %w", err)
+		}
+		required["cert-file"], required["key-file"] = o.cert, o.key
 	}
-	if _, err := netip.ParseAddr(o.address); err != nil {
-		return nil, fmt.Errorf("--tunnel-address: %w", err)
+	if f := o.forwarder; f.name != "" {
+		if msgs := validation.IsDNS1123Label(f.name); len(msgs) > 0 {
+			return nil, fmt.Errorf("--forwarder=%q: %s", f.name, strings.Join(msgs, ", "))
+		}
+		required["forwarder-cert-file"], required["forwarder-key-file"] = f.cert, f.key
+		if o.host == "" {
+			o.ovn.Host = f.name
+		}
+	} else if o.host == "" {
+		return nil, errors.New("--host, --forwarder or both are required")
 	}
-	for name, v := range map[string]string{"server": o.api.Host, "server-ca-file": o.api.CAFile, "cert-file": o.api.CertFile, "key-file": o.api.KeyFile} {
+	for name, v := range required {
 		if v == "" {
 			return nil, fmt.Errorf("--%s is required", name)
 		}
@@ -132,6 +167,9 @@ func parse(args []string) (*options, error) {
 	}
 	if err := o.limits.Check(); err != nil {
 		return nil, fmt.Errorf("--vm-bandwidth-*, --vm-packets-* or --vm-connections-*: %w", err)
+	}
+	if err := o.probes.Check(); err != nil {
+		return nil, err
 	}
 	if err := o.nat.Check(); err != nil {
 		return nil, fmt.Errorf("--nat-*: %w", err)
@@ -164,47 +202,76 @@ func main() {
 
 func run(ctx context.Context, o *options, log logr.Logger) error {
 	scheme := runtime.NewScheme()
-	if err := errors.Join(v1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)); err != nil {
+	if err := errors.Join(v1alpha1.AddToScheme(scheme), ovnv1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)); err != nil {
 		return err
 	}
 	o.api.UserAgent = "ectobase-ovn-node"
-	api, err := client.NewWithWatch(&o.api, client.Options{Scheme: scheme, Mapper: node.Mapper()})
-	if err != nil {
-		return err
+	api := func(cert, key string, protocols ...string) (client.WithWatch, error) {
+		c := o.api
+		c.CertFile, c.KeyFile, c.NextProtos = cert, key, protocols
+		return client.NewWithWatch(&c, client.Options{Scheme: scheme, Mapper: node.Mapper()})
 	}
-	o.ovn.Host, o.ovn.Log = o.host, log.WithName("ovn")
-	n, err := node.New(node.Config{
-		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
-		Connect: func(ctx context.Context) (node.Local, error) { return ovnlocal.New(ctx, o.ovn) },
-		Table:   func() error { return node.ConnectionTable(o.sysctl) },
-		Filled:  o.filled,
-		NAT:     o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
-		Renew:    o.renew,
-		Patience: o.patience,
-		Limits:   o.limits,
-		Log:      log,
-	})
-	if err != nil {
-		return err
-	}
-	if path, ok := strings.CutPrefix(o.endpoint, "unix://"); ok {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	o.ovn.Log = log.WithName("ovn")
+	connect := shared(func(ctx context.Context) (node.Local, error) { return ovnlocal.New(ctx, o.ovn) })
+
+	var n *node.Node
+	var f *node.ForwarderAgent
+	if o.host != "" {
+		c, err := api(o.cert, o.key)
+		if err != nil {
 			return err
 		}
+		config := node.Config{
+			Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: c, Taps: node.KernelTaps{SysctlDir: o.sysctl},
+			Connect: connect,
+			Table:   func() error { return node.ConnectionTable(o.sysctl) },
+			Filled:  o.filled,
+			NAT:     o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
+			Look:     forward.Forwarders,
+			Renew:    o.renew,
+			Patience: o.patience,
+			Limits:   o.limits,
+			Probes:   o.probes,
+			Log:      log,
+		}
+		if o.forwarder.name != "" {
+			config.Forwarder = func() ovnlocal.PublicPort { return f.Port() }
+		}
+		if n, err = node.New(config); err != nil {
+			return err
+		}
+		metrics.Registry.MustRegister(n)
 	}
-	l, err := socket.Listen(o.endpoint)
-	if err != nil {
-		return err
+	if o.forwarder.name != "" {
+		c, err := api(o.forwarder.cert, o.forwarder.key)
+		if err != nil {
+			return err
+		}
+		// With HTTP/1.1 an answer that does not come ends its connection, and the next question gets a new one.
+		ask, err := api(o.forwarder.cert, o.forwarder.key, "http/1.1")
+		if err != nil {
+			return err
+		}
+		config := node.ForwarderConfig{
+			Name: o.forwarder.name, API: c, Ask: ask, CertFile: o.forwarder.cert,
+			Edge:     &forward.Linux{SysctlDir: o.sysctl, VRF: o.forwarder.vrf},
+			Connect:  connect,
+			Node:     n,
+			Patience: o.patience,
+			Probes:   o.probes,
+			Log:      log.WithName("forwarder"),
+		}
+		if n == nil {
+			config.Filled = o.filled
+		}
+		if f, err = node.NewForwarder(ctx, config); err != nil {
+			return err
+		}
+		metrics.Registry.MustRegister(f)
 	}
-	srv := grpc.NewServer()
-	n.Register(srv)
+
 	ctx, cancel := context.WithCancel(ctx)
-	ended := make(chan error, 1)
-	go func() {
-		defer cancel()
-		ended <- srv.Serve(l)
-	}()
-	metrics.Registry.MustRegister(n)
+	defer cancel()
 	m, err := metricsserver.NewServer(metricsserver.Options{BindAddress: o.metrics}, &o.api, nil)
 	if err != nil {
 		return err
@@ -216,8 +283,53 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 			}
 		}()
 	}
-	log.Info("serving the NetworkPlugin", "endpoint", o.endpoint, "host", o.host)
+	if n == nil {
+		log.Info("this machine is a forwarder", "name", o.forwarder.name)
+		f.Run(ctx)
+		return nil
+	}
+
+	if path, ok := strings.CutPrefix(o.endpoint, "unix://"); ok {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+	}
+	l, err := socket.Listen(o.endpoint)
+	if err != nil {
+		return err
+	}
+	srv := grpc.NewServer()
+	n.Register(srv)
+	ended := make(chan error, 1)
+	go func() {
+		defer cancel()
+		ended <- srv.Serve(l)
+	}()
+	log.Info("serving the NetworkPlugin", "endpoint", o.endpoint, "host", o.host, "forwarder", o.forwarder.name)
+	var both sync.WaitGroup
+	if f != nil {
+		both.Go(func() { f.Run(ctx) })
+	}
 	n.Run(ctx)
+	both.Wait()
 	srv.Stop()
 	return <-ended // nil, unless it ended by itself
+}
+
+// shared connects once, for the host and the forwarder.
+func shared(connect func(context.Context) (node.Local, error)) func(context.Context) (node.Local, error) {
+	var mu sync.Mutex
+	var l node.Local
+	return func(ctx context.Context) (node.Local, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if l != nil {
+			return l, nil
+		}
+		got, err := connect(ctx)
+		if err == nil {
+			l = got
+		}
+		return got, err
+	}
 }

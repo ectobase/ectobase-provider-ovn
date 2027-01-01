@@ -182,10 +182,10 @@ func TestAddressPortsThroughTheServer(t *testing.T) {
 	if err := c.Update(ctx, second); err != nil {
 		t.Errorf("a piece that has waited: %v", err)
 	}
-	// And nobody gets the dedicated NAT yet.
+	// This version offers the dedicated NAT.
 	g := &v1alpha1.NATGateway{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "dedicated"}, Spec: v1alpha1.NATGatewaySpec{VPCRef: v1alpha1.LocalReference{Name: "x"},
 		Type: v1alpha1.NATGatewayDedicated, Addresses: []string{"out-1"}}}
-	if err := c.Create(ctx, g); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "spec.type") {
+	if err := c.Create(ctx, g); err != nil {
 		t.Errorf("a NATGateway of the type Dedicated: %v", err)
 	}
 }

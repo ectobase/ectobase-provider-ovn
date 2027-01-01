@@ -29,10 +29,15 @@ type kernel struct {
 	own    []netip.Addr
 	before bool
 	rules  []nat.Mapping
+	wants  nat.State // the last one
+	no6    bool      // it does not forward IPv6
+	byOne  bool      // the hash policies are not set
+	closes bool      // the provider has a piece closed, so connections of a VM that is there may end
 	fails  error
-	stays  error         // the rules are written, and the connections do not end
-	takes  time.Duration // how long the connections take to end
-	ended  time.Duration // when they had, the first time that it took long
+	stays  error           // the rules are written, and the connections do not end
+	heard  func(nat.State) // for a test that waits
+	takes  time.Duration   // how long the connections take to end
+	ended  time.Duration   // when they had, the first time that it took long
 	open   []conn
 	whole  int // how often somebody counted all
 }
@@ -45,7 +50,7 @@ type conn struct {
 }
 
 func (k *kernel) Host(context.Context) (nat.Host, error) {
-	return nat.Host{Out: k.out, Own: append(slices.Clone(k.out), k.own...)}, k.fails
+	return nat.Host{Out: k.out, Own: append(slices.Clone(k.out), k.own...), Forwards6: !k.no6, ByPort: !k.byOne}, k.fails
 }
 
 func (k *kernel) Found(context.Context) (blocks []nat.Block, before bool, err error) {
@@ -60,16 +65,23 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	r, err := loadRecord(k.dir, k.boot)
 	must(k.t, err)
 	for _, m := range want.Mappings {
-		if r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
+		piece := r != nil && slices.ContainsFunc(r.Ports.open(), func(x piece) bool {
+			l, ok := x.lease()
+			return ok && l.Block == m.Block && l.Rests == m.Rests && slices.Contains(want.Dedicated, m.VPC)
+		})
+		if !piece && (r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
 			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests
-		}) {
+		})) {
 			k.t.Errorf("%+v is translated, and the record on the disk does not have it", m)
 		}
 	}
 	if k.fails != nil {
 		return k.fails
 	}
-	k.before, k.rules = true, want.Mappings
+	k.before, k.rules, k.wants = true, want.Mappings, want
+	if k.heard != nil {
+		k.heard(want)
+	}
 	if time.Sleep(k.takes); k.takes > 0 && k.ended == 0 {
 		k.ended, err = uptime()
 		must(k.t, err)
@@ -83,7 +95,7 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 			by = by || m.From() == c.from && m.Block == c.by
 			there = there || m.From() == c.from
 		}
-		if !by && there {
+		if !by && there && !k.closes {
 			k.t.Errorf("%+v ends, and its VM is there", c)
 		}
 		return !by
@@ -157,6 +169,11 @@ type waysHost struct {
 	vms map[string]vmOfWays
 	// isolated are the VPCs that have no way out.
 	isolated map[types.UID]bool
+	// dedicated are those that leave by pieces, and says what the provider gives of these.
+	dedicated map[types.UID]bool
+	says      *v1alpha1.HostPortsSpec
+	hosts     map[string]v1alpha1.TunnelHostSpec
+	between   func() // while the agent waits for OVN
 }
 
 type vmOfWays struct {
@@ -184,12 +201,15 @@ func (h *waysHost) restart() {
 // pass is what the agent does with each change, and what it says after it.
 func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
 	h.t.Helper()
-	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Taps: map[string]string{}}
+	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Taps: map[string]string{}, Hosts: h.hosts}
 	for id, vm := range h.vms {
 		if want.VPCs[vm.vpc].Endpoints == nil {
 			v := ovnlocal.VPC{Endpoints: map[string]v1alpha1.EndpointSpec{}}
 			if !h.isolated[vm.vpc] {
 				v.NAT = v1alpha1.NATShared
+			}
+			if h.dedicated[vm.vpc] {
+				v.NAT = v1alpha1.NATDedicated
 			}
 			want.VPCs[vm.vpc] = v
 		}
@@ -197,7 +217,11 @@ func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
 		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: &v1alpha1.Place{Host: "c.h", Attachment: id}}
 		want.Taps[id] = "tap-" + id
 	}
-	if w := h.beginWays(h.t.Context(), &want); w != nil {
+	want.Public.Host = publicPort("c.h", want)
+	if w := h.beginWays(h.t.Context(), &want, h.says); w != nil {
+		if h.between != nil {
+			h.between()
+		}
 		h.finishWays(h.t.Context(), w)
 	}
 	if h.wayOut == nil {
@@ -227,7 +251,7 @@ func (h *waysHost) has(ids ...string) {
 func (h *waysHost) over() {
 	r := h.rec.NAT.Clone()
 	r.Expire(1<<62, 0)
-	must(h.t, h.keepWays(r))
+	must(h.t, h.keepWays(r, h.rec.Ports))
 }
 
 // starts a VM. After a # in its id is the number of the run, and what is before stays the same.
@@ -461,7 +485,7 @@ func TestIsolatedVPC(t *testing.T) {
 	h.has("2", "3")
 
 	// One that this agent does not know is no way out either.
-	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{"v": {VPCStateSpec: v1alpha1.VPCStateSpec{NAT: "Dedicated"},
+	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{"v": {VPCStateSpec: v1alpha1.VPCStateSpec{NAT: "Later"},
 		Endpoints: map[string]v1alpha1.EndpointSpec{"i": {VPC: "v", Place: &v1alpha1.Place{Host: "c.h", Attachment: "a"}}}}}, Taps: map[string]string{"a": "tap-a"}}
 	if all := h.leavers(want); len(all) > 0 {
 		t.Errorf("%+v gets out", all[0])

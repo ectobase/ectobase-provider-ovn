@@ -3549,7 +3549,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewaySpec(ref common.Ref
 					},
 					"type": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Type is Shared. It cannot be changed.",
+							Description: "Type is Shared or Dedicated. It cannot be changed.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -3562,7 +3562,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewaySpec(ref common.Ref
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Addresses are for the type Dedicated, which cannot be used yet: the names of IPAddresses of an AddressPool. They can be changed. A VM may get ports of any of them. When they are full, nothing is added by itself.",
+							Description: "Addresses are for the type Dedicated: the names of IPAddresses of an AddressPool. They can be changed. A VM may get ports of any of them. When they are full, nothing is added by itself.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

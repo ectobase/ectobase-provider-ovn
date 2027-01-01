@@ -1,0 +1,19 @@
+# The part of a cell with two forwarders: one on a host, and one on a node of its own.
+image: {tag: e2e}
+server: https://172.18.0.2:30643
+certManager: {enabled: true}
+apiserver: {enabled: false}
+etcd: {enabled: false}
+controller: {enabled: false}
+node:
+  enabled: true
+  cell: cell-a
+  hosts:
+    - {name: host-1, node: kind-worker}
+  forwarders:
+    - {name: edge-1, node: kind-worker}
+    - {name: edge-2, node: kind-worker2, tunnelAddress: "fd00:18::4", vrf: outside, flags: {probe-failure-threshold: 5}}
+  forwarderIssuer: forwarders
+  hostNixStore: true
+nat:
+  allowPrivate: [10.9.0.0/24]   # counts for public addresses too, and nat is off

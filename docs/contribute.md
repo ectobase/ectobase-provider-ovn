@@ -66,7 +66,8 @@ chart, `make chart-golden` writes down what it renders, so that the change is se
 
 `make test-install` installs core and the provider from their charts, as a user would, and takes about 5 minutes. It has a VM with a small
 Kubernetes (k3s) that is central, the cell and its host in one. All images are in the VM from the start. The test makes a VPC, reserves a public address, waits until
-the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, gives the VPC a `NATGateway`, reads the metrics of the agent, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
+the host is ready, restarts Open vSwitch and the agent, switches the way out on and off, gives the VPC a `NATGateway`, first with the address of the host and then with a public address of its own and the host as the forwarder,
+reads the metrics of both programs, and goes through the steps of a restore. It starts no VM of a customer. CI does not run it.
 
 ## With VMs of customers on two hosts { #hosts }
 
@@ -91,6 +92,22 @@ So in `balancer`, a move is another VM with the same interface on the other host
 it in again. For the network that is what a live move is, with a host that never saw the connection. It does not show how long the gap is, nor the [help](how-it-works/limits.md#help) of the agent,
 as that is only for a move without a stop in between.
 
+## With forwarders and a router { #forwarders }
+
+`make test-forwarders` has the two hosts of above, three forwarders and a router with FRR, each a VM with a kernel of its own. One forwarder is a node of the Kubernetes, with the chart. One is a router
+with Podman and one with Docker, both with the file in `deploy/router`. It takes about 35 minutes and 10 GB of memory. CI does not run it.
+
+| Part | What it shows |
+|---|---|
+| `way` | two customers with the same addresses inside leave by public addresses of their own, with TCP, UDP and ping, IPv4 and IPv6. Large files arrive whole |
+| `away` | a forwarder loses its power, comes back, and a third one is new. Open connections from both hosts go on each time, and new ones work |
+| `cut` | a forwarder loses its router, then the hosts, then only large packets. It takes back its route by itself each time. With a loss of 10% in each direction, for five minutes, it stays, and the hosts go on sending to it |
+| `deaf` | a VM goes, answers for it still come, and another VM gets its ports and asks the same server from the same ports. It gets only its own answers, also while a forwarder hears nothing of all this |
+| `restore` | the store is as it was before a VM was there. That VM has no way out any more, and all others go on |
+| `host` | a host loses its power, and its ports stay with it. It comes back, loses its power again and is deleted, and the ports are free after the wait |
+
+`make test-forwarders RUN="away cut"` runs some of them.
+
 ## With all of ectobase, but no OVN { #sim }
 
 `make test-sim` runs the three programs in [core's simulator](https://ectobase.dev/providers/simulator/): central, two or more cells
@@ -104,7 +121,9 @@ minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 | `TestUnrest` | the controller, the API server or an agent dies every few seconds, wherever it is with its work |
 | `TestRestore` | a backup that is older than some VMs, put back while they run. Since then one moved, one was cut off with its host, and one is new, on a host that hears of nothing while another VM gets its address |
 | `TestWaysOut` | VMs start again, and new ones come in place of others, on hosts with few blocks of ports. Each gets its own block back, or another one after the wait |
-| `TestDedicated` | the controller gives VMs ports of public addresses, which no agent and no forwarder uses yet: small stand-ins open and close them. VMs start, move and go, a host is lost, a stand-in of a forwarder hears of nothing any more, and the store is restored twice. Whoever answers from outside, also late, reaches the VM that asked, or nobody |
+| `TestDedicated` | the controller gives VMs ports of public addresses, and the agents of the hosts open and close them. The forwarders are small stand-ins. VMs start, move and go, a host is lost, a forwarder hears of nothing any more, and the store is restored twice. Whoever answers from outside, also late, reaches the VM that asked, or nobody |
+| `TestDedicatedScenarios` | core's scenarios of lost, silent and deleted hosts and of lost cells, with public addresses. No port goes to somebody else while its host may still have it |
+| `TestDedicatedLeaders` | the controller that leads is stopped in the middle of its work, and goes on once another one leads. It takes no ports from a host |
 | `TestWaysGrow` | VMs need many ports now and few then, on hosts that have too few for all, while they move and programs die. Each gets what it needs or is told that there is no more, none of its open connections ends for it, and at the end it has given back all but its first block |
 
 In all of them, no two hosts have the port of one interface or of one address open, unless one of them is cut off, and no agent takes the tap of a VM away

@@ -191,6 +191,17 @@ func (h *Host) Off() {
 	h.off, h.ran, h.held, h.closed, h.number = true, false, map[string]dataplanev1alpha1.HostPiece{}, nil, 0
 }
 
+// Has is for a host whose real agent runs, which does not call Step: its number, the forwarders that it sends to and hears, by their tunnel addresses with
+// the numbers of their ports, and the pieces by which a VM may send, or still has connections.
+func (h *Host) Has(number int32, known map[string]int32, pieces []dataplanev1alpha1.HostPiece) {
+	h.n.mu.Lock()
+	defer h.n.mu.Unlock()
+	h.off, h.number, h.known, h.held = false, number, known, map[string]dataplanev1alpha1.HostPiece{}
+	for _, x := range pieces {
+		h.held[key(x)] = x
+	}
+}
+
 // On is that machine again.
 func (h *Host) On() {
 	h.n.mu.Lock()

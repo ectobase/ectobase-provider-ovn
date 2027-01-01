@@ -54,8 +54,6 @@ func dedicated(change func(*NATGatewaySpec)) *NATGateway {
 
 func TestDedicatedNATGateway(t *testing.T) {
 	ctx := context.Background()
-	defer func(was bool) { OffersDedicatedNAT = was }(OffersDedicatedNAT)
-	OffersDedicatedNAT = true
 	many := make([]string, MaxNATAddresses+1)
 	for i := range many {
 		many[i] = fmt.Sprintf("out-%d", i)
@@ -83,9 +81,4 @@ func TestDedicatedNATGateway(t *testing.T) {
 			wants(t, dedicated(c.change).ValidateUpdate(ctx, dedicated(func(*NATGatewaySpec) {})), c.onUpdate)
 		})
 	}
-}
-
-// Nothing passes packets on for it yet.
-func TestDedicatedIsNotOffered(t *testing.T) {
-	wants(t, dedicated(func(*NATGatewaySpec) {}).Validate(context.Background()), `spec.type: Unsupported value: "Dedicated": supported values: "Shared"`)
 }

@@ -212,6 +212,137 @@ ranges with `nat.allowPrivate`, for example for your DNS server. **Never open ar
 The agent uses these on the host. Leave them to it: the marks and routing tables from `0x5ec00000` to `0x5ec003ff`, the rules of policy routing with the preferences 90 to 93, and the conntrack zones from
 64512 on. OVN gets the zones below. It also sets `fwmark_reflect`.
 
+## 5. Give VPCs public addresses of their own { #forwarders }
+
+With the type [`Dedicated`](use.md#dedicated) a `NATGateway` has public addresses that no other VPC has. They belong to no host. So you need **forwarders**: a few Linux machines that pass
+packets on between the hosts and the outside. Each of them has all addresses, so any can fail. Take two or more.
+
+```mermaid
+flowchart LR
+  h1["host"]:::host <-- "tunnel" --> f1["forwarder"]:::cell
+  h1 <-- "tunnel" --> f2["forwarder"]:::cell
+  f1 <--> r["your router"]:::neutral
+  f2 <--> r
+  r <--> out["outside"]:::neutral
+  classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
+  classDef host fill:#DCE9F5,stroke:#3F6E9A,color:#042D31
+  classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
+```
+
+A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a router without Kubernetes. The steps are the same but for the third.
+
+1. **Make a CA for forwarders**, and name it in central. Take one of its own: whoever has a certificate `forwarder:<name>` from it can read which host has which public port.
+
+    ```sh
+    kubectl --context central -n ectobase-providers create secret generic ovn-forwarder-ca --from-file=ca.crt
+    ```
+
+    ```yaml
+    # the values of central
+    apiserver:
+      forwarderCASecret: ovn-forwarder-ca
+    ```
+
+2. **Make a `Forwarder` for each machine**, and a [pool](operate.md#pools) with the addresses:
+
+    ```sh
+    kubectl --context central apply -f - <<X
+    apiVersion: ovn.ectobase.dev/v1alpha1
+    kind: Forwarder
+    metadata: {name: edge-1}
+    spec: {address: 10.0.0.21}    # where the hosts send to. For a host of ectobase: {host: cell-a.host-1}
+    X
+    ```
+
+3. **Start the program there**: [with the chart](#forwarder-chart) or [on a router](#forwarder-router).
+4. **Tell your network the way** to the addresses: [below](#forwarder-route).
+5. See that it is ready. If not, the message says what is missing:
+
+    ```sh
+    kubectl --context central wait forwarders.ovn.ectobase.dev/edge-1 --for=condition=Ready --timeout=2m
+    kubectl --context central get forwarders.ovn.ectobase.dev -o wide
+    ```
+
+### What the machines need { #forwarder-needs }
+
+**A forwarder:**
+
+- **Linux with the modules** `openvswitch`, `geneve`, `nf_tables` and `nft_tproxy`. On a node the chart loads them, if it may.
+- **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent says if it is off, and changes nothing.
+- **A default route for each family** that the pools have, in the main table or in a VRF. The next routers of this route are those that it looks at. It may be static, or come from BGP.
+- **UDP port 6081** open from and to all hosts, and a way to the provider's API server.
+- **A firewall that lets the packets through**, from and to the device `edge0`. The agent has a table of its own and changes no rule of others. **Docker drops all that it does not forward itself**, unless forwarding was on before it started. So on a
+  machine with Docker:
+
+    ```sh
+    for c in iptables ip6tables; do $c -I DOCKER-USER -i edge0 -j ACCEPT; $c -I DOCKER-USER -o edge0 -j ACCEPT; done
+    ```
+
+- **On a host of ectobase** the agent also sets `net.ipv4.icmp_errors_use_inbound_ifaddr=1`. Without that, a server outside would not hear that its packet is too large.
+
+**Each host of the cells**, for VPCs with this type:
+
+- **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for the shared way out.
+- **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if there is more than one forwarder. Otherwise all connections of a VM to one address take the same one. The chart sets both if they are 0.
+  `node.multipathHashPolicy: false` leaves that to you.
+- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` are for the shared way out.
+
+**MTU:** a packet of a VM has to fit through the tunnel, as between hosts. Nothing else is to be set. If a packet from outside is too large for a VPC, the sender hears it from the forwarder.
+
+### On a node, with the chart { #forwarder-chart }
+
+```yaml
+# the values of a cell
+certManager:
+  enabled: true
+node:
+  forwarderIssuer: ovn-forwarders     # an Issuer in this namespace, with the CA of step 1
+  forwarders:
+    - {name: edge-1, node: worker-9, tunnelAddress: 10.0.0.21}
+```
+
+- `name` is that of the `Forwarder`. Without `tunnelAddress` it is the IP of the node, and has to be `spec.address`.
+- **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then.
+- `vrf` names the VRF with the way to the outside, if it is not in the main table.
+- `flags` has those of `node.flags` that differ on this machine.
+- Without cert-manager, fill the Secret `<release>-forwarder-<name>-tls` with `tls.crt` and `tls.key`.
+
+### On a router, with containers { #forwarder-router }
+
+[`deploy/router`](https://github.com/ectobase/ectobase-provider-ovn/tree/main/deploy/router) has a file for `docker compose` and `podman-compose`. It starts what the chart starts, in the network of the router.
+
+1. Load the modules at each start of the machine, and allow forwarding:
+
+    ```sh
+    printf '%s\n' openvswitch geneve nft_tproxy > /etc/modules-load.d/ectobase.conf
+    printf '%s\n' net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 > /etc/sysctl.d/ectobase.conf
+    ```
+
+2. Put three files into `/etc/ectobase/forwarder`: `tls.crt` and `tls.key` with the name `forwarder:edge-1` and the usage "client authentication", from the CA of step 1, and `provider-ca.crt`, the CA of the provider's API server.
+   That one is `ca.crt` of the Secret `ovn-apiserver-tls` in central. To renew the certificate, replace the files. The agent reads them again.
+3. Copy `compose.yaml` and `env.example`, this one as `.env`, and fill it in.
+4. `docker compose up -d`, or `podman-compose up -d`. Podman starts the containers again after a start of the machine only with `systemctl enable podman-restart`.
+
+**An Open vSwitch that runs on the router already cannot stay beside this one**, as the kernel has room for one.
+
+### The way to the addresses { #forwarder-route }
+
+While a forwarder is ready, and only then, its kernel has a route for each range of the pools, to the device `edge0` and with the protocol number 94. **Pass that route on to your network.** The provider speaks no BGP itself.
+
+- **With FRR:** `redistribute kernel` with a list of your ranges. [`frr.conf.example`](https://github.com/ectobase/ectobase-provider-ovn/blob/main/deploy/router/frr.conf.example) is a complete one, for IPv4 and IPv6.
+- **Without BGP:** let keepalived look whether the route is there, and move an address that your router sends to.
+
+Your router should spread connections over all forwarders (ECMP), by addresses and ports. On Linux that is again `fib_multipath_hash_policy=1`. Two things to know:
+
+- **How fast it notices a lost forwarder is up to your router.** One that is well takes back its route by itself. One without power cannot, and your router sends to it until BGP or BFD says that it is gone: 3 seconds with the timers of the
+  example.
+- **All parts of a cut packet have to reach the same forwarder.** A Linux router does that. Ask the maker of another one.
+
+### How many VMs one address serves { #dedicated-size }
+
+An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with the shared way out. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
+`nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for the shared one. The customer names more addresses when one is too little.
+
 ## Settings { #settings }
 
 `helm show values deploy/helm/ectobase-provider-ovn` has all of them with a comment. These are worth a look:
@@ -222,12 +353,16 @@ The agent uses these on the host. Leave them to it: the marks and routing tables
 | `node.flags.vm-packets-per-vcpu`, `vm-packets-max` | 0, no limit | [a VM that floods](how-it-works/limits.md#flood) |
 | `node.flags.vm-connections-per-vcpu`, `vm-connections-max` | 8000, 32000 | [how many connections a VM may have](how-it-works/limits.md#connections) |
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
+| `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
-| `controller.flags.metrics-bind-address` | "0", off | [how full the pools of public addresses are](operate.md#pools) |
+| `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |
-| `apiserver.forwarderCASecret` | none | the CAs of the forwarders for public addresses. Nothing uses them yet |
+| `apiserver.forwarderCASecret` | none | the CAs of the [forwarders](#forwarders). Without it there are none |
+| `node.forwarders`, `node.forwarderIssuer` | none | [which machines are forwarders](#forwarder-chart), and who makes their certificates |
+| `node.multipathHashPolicy` | true | [spreads the connections over the forwarders](#forwarder-needs). It counts for all that the machine sends |
+| `controller.flags.nat-start-ports`, `nat-max-ports`, `nat-wait` | 64, 4096, 10m | [the ports of public addresses](#dedicated-size). A shorter wait lets late answers reach the next VM |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |
 
 ## Add a host or a cell later { #more }

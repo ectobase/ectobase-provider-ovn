@@ -8,6 +8,9 @@
 # shellcheck source=nix/chart/install.sh
 source "$(dirname "$0")/install.sh"
 
+for_central=("${forwarders_in_central[@]}")
+before_central() { forwarder_ca; }
+before_cell() { forwarder_issuer; }
 install_central 1
 kubectl create namespace tenant
 kubectl apply -f - <<X
@@ -92,23 +95,47 @@ kubectl -n tenant wait natgateways.ovn.ectobase.dev/internet --for=condition=Rea
 told Shared || fail "the hosts are not told that the VPC has a way out"
 say "the VPC has a way out"
 
+# The same by a public address of its own, with the one host as the forwarder. The init container sets how connections are spread.
+policy() { sysctl -n net.ipv4.fib_multipath_hash_policy net.ipv6.fib_multipath_hash_policy | xargs; }
+[ "$(policy)" = "1 1" ] || fail "the hash policy is $(policy), and the chart had to set it"
+upgrade "${forwarders_in_cell[@]}" --set-json "node.forwarders=[{\"name\":\"edge-1\",\"node\":\"$(hostname)\"}]" --set-string node.flags.metrics-bind-address=127.0.0.1:9464
+kubectl apply -f - <<X
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: Forwarder
+metadata: {name: edge-1}
+spec: {host: cell-a.host-1}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata: {name: own, namespace: tenant}
+spec: {vpcRef: {name: vpc}, type: Dedicated, addresses: [shop]}
+X
+kubectl wait forwarders.ovn.ectobase.dev/edge-1 --for=condition=Ready --timeout=120s || fail "$(kubectl get forwarders.ovn.ectobase.dev -o yaml)"
+ip route show proto 94 | grep "198.51.100.0/24 dev edge0" || fail "there is no route to the public addresses"
+kubectl -n tenant delete natgateways.ovn.ectobase.dev/internet
+kubectl -n tenant wait natgateways.ovn.ectobase.dev/own --for=condition=Ready --timeout=60s
+told Dedicated || fail "the hosts are not told that the VPC has addresses of its own"
+metrics | grep "^ectobase_ovn_forwarder_ready 1" || fail "the forwarder does not say in its metrics that it is ready"
+say "the VPC has a public address of its own"
+
 # What docs/how-it-works/limits.md tells an operator to run.
 on_host() { kubectl -n "$ns" exec daemonset/ovn-openvswitch -c vswitchd -- "$@"; }
 on_host ovs-appctl dpctl/show | grep "lookups:"
 on_host ovs-ofctl -O OpenFlow15 dump-ports br-int > /dev/null
 
 # What docs/operate.md says after a restore. The etcd is the same here, so nothing is lost.
-central=ectobase-providers
-kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --replicas=0
-kubectl -n $central wait pod --for=delete -l 'app.kubernetes.io/instance=ovn,app.kubernetes.io/component in (controller,apiserver)' --timeout=2m
-kubectl -n $central create job --from=cronjob/ovn-restored ovn-restored-1
-kubectl -n $central wait job/ovn-restored-1 --for=condition=Complete --timeout=2m
-kubectl -n $central scale deployment/ovn-controller deployment/ovn-apiserver --replicas=2
+providers=ectobase-providers
+kubectl -n $providers scale deployment/ovn-controller deployment/ovn-apiserver --replicas=0
+kubectl -n $providers wait pod --for=delete -l 'app.kubernetes.io/instance=ovn,app.kubernetes.io/component in (controller,apiserver)' --timeout=2m
+kubectl -n $providers create job --from=cronjob/ovn-restored ovn-restored-1
+kubectl -n $providers wait job/ovn-restored-1 --for=condition=Complete --timeout=2m
+kubectl -n $providers scale deployment/ovn-controller deployment/ovn-apiserver --replicas=2
 served() { ovn_api get histories.record.ovn.ectobase.dev history -o json | jq -e .spec.served; }
 until_ok 120 "nothing is served after a restore" served
 until_ok 60 "the host does not get ready after a restore" ready host-1 "$(now)"
-kubectl -n tenant wait vpc/vpc subnet/subnet natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeout=60s
-told Shared || fail "after a restore the VPC has no way out"
+kubectl wait forwarders.ovn.ectobase.dev/edge-1 --for=condition=Ready --timeout=60s
+kubectl -n tenant wait vpc/vpc subnet/subnet natgateways.ovn.ectobase.dev/own --for=condition=Ready --timeout=60s
+told Dedicated || fail "after a restore the VPC has no way out"
 public condition=Ready
 public "jsonpath={.status.address}=$address"
 controller_lives
@@ -116,6 +143,12 @@ say "it serves again after a restore"
 
 on_ovn() { kubectl -n "$ns" exec deployment/ovn-node-host-1 -c ovn-controller -- "$@"; }
 on_ovn ovn-nbctl show | grep -q ectobase-marker
+
+# A forwarder goes, and its route with it.
+kubectl -n tenant delete natgateways.ovn.ectobase.dev/own
+kubectl delete forwarders.ovn.ectobase.dev/edge-1
+no_route() { [ -z "$(ip route show proto 94)" ]; }
+until_ok 30 "the route stays" no_route
 
 # A pool goes with its last address.
 kubectl delete addresspools.ovn.ectobase.dev/internet --wait=false

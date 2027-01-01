@@ -73,7 +73,8 @@ install_central() { # the number of the machines
   until_ok 60 "central has no CA for providers" kubectl -n ectobase-providers wait issuer/ectobase-provider-ca --for=condition=Ready --timeout=1s
   say "central runs"
 
-  ovn ectobase-ovn-system --set certManager.enabled=true
+  before_central
+  ovn ectobase-ovn-system --set certManager.enabled=true "${for_central[@]}"
   kubectl wait apiservice/v1alpha1.ovn.ectobase.dev --for=condition=Available --timeout=60s
   kubectl get networkplugin ovn.ectobase.dev > /dev/null
   # Central looks once a minute which kinds there are.
@@ -91,8 +92,33 @@ controller_lives() {
   done
 }
 
-# More for the chart of this provider in a cell.
-nat=()
+# The CA of the forwarders. It is not that of the provider: as if somebody else ran it.
+pki=/run/forwarders
+# The flags for both charts, with it.
+# shellcheck disable=SC2034 # the tests use them
+forwarders_in_central=(--set apiserver.forwarderCASecret=forwarders)
+# shellcheck disable=SC2034
+forwarders_in_cell=(--set certManager.enabled=true --set node.forwarderIssuer=forwarders)
+forwarder_ca() { # for before_central
+  mkdir -p $pki
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -keyout $pki/ca.key -subj "/CN=forwarders" -out $pki/ca.crt 2> /dev/null
+  kubectl -n ectobase-providers create secret generic forwarders --from-file=ca.crt=$pki/ca.crt
+}
+forwarder_issuer() { # for before_cell
+  kubectl -n "$ns" create secret tls forwarders --cert=$pki/ca.crt --key=$pki/ca.key
+  kubectl -n "$ns" apply -f - <<'X'
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: forwarders}
+spec: {ca: {secretName: forwarders}}
+X
+}
+
+# What a test adds: flags for the chart of this provider in central and in a cell, and what has to be there before each of the two.
+for_central=()
+for_cell=()
+before_central() { :; }
+before_cell() { :; }
 
 # install_cell HOST=NODE... -- FLAG...: the cell-a and this provider in it. The flags are for the chart of core.
 install_cell() {
@@ -116,10 +142,11 @@ install_cell() {
   kubectl wait computecell/cell-a --for=condition=Trusted --timeout=180s
   say "the cell has joined"
 
+  before_cell
   # NixOS has its modules at a place of its own.
   ovn $ns --set apiserver.enabled=false --set etcd.enabled=false --set controller.enabled=false \
     --set node.enabled=true --set-json "node.$on_hosts" --set node.cell=cell-a --set-json "node.hosts=$(jq -c 'map({name, node})' <<< "$hosts")" \
-    --set node.modulesPath=/run/booted-system/kernel-modules/lib/modules --set node.hostNixStore=true "${nat[@]}"
+    --set node.modulesPath=/run/booted-system/kernel-modules/lib/modules --set node.hostNixStore=true "${for_cell[@]}"
 }
 
 # pem SECRET DIR: the files of a certificate, with which kubectl can ask as its owner.

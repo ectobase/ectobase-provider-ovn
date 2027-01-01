@@ -46,7 +46,7 @@ func TestManyPorts(t *testing.T) {
 	perAddress := 900
 	addresses := (hosts*vmsPerVPC*piecesPerVM + perAddress - 1) / perAddress
 
-	s := &site{scheme: controller.Scheme(), api: "../../internal/porttest/apiserver"}
+	s := &site{scheme: controller.Scheme()}
 	t.Cleanup(s.stop)
 	s.start()
 	s.controllerProgram(t)

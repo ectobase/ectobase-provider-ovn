@@ -12,7 +12,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-utils.follows = "flake-utils";
     };
-    # For the VMs of make test-hosts, and for nothing else.
+    # For the VMs of make test-hosts and make test-forwarders, and for nothing else.
     provider-ch = {
       url = "github:ectobase/ectobase-provider-cloud-hypervisor";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -32,7 +32,7 @@
       let
         pkgs = import nixpkgs { inherit system; };
         inherit (pkgs) lib;
-        # The machines of make test-install and make test-hosts.
+        # The machines of make test-install, test-hosts and test-forwarders.
         machines = import ./nix/chart {
           inherit pkgs;
           packages = self.packages.${system};
@@ -108,6 +108,19 @@
             };
             needsVMs = "a host loses its power, and its kernel with it";
             testScript = builtins.readFile ./nix/chart/test-hosts.py;
+          };
+          # make test-forwarders: public addresses of a VPC, with two hosts, three forwarders and a router.
+          vm-forwarders = ectobase.lib.vmtest.mkTest {
+            inherit pkgs;
+            name = "forwarders";
+            machines = {
+              # Less than in make test-hosts, as there are more of them.
+              kube = { lib, ... }: { imports = with machines; [ kube guests hosts ]; virtualisation.memorySize = lib.mkForce 4608; };
+              hostb = { lib, ... }: { imports = with machines; [ node guests ]; virtualisation.memorySize = lib.mkForce 2048; };
+              inherit (machines) edge1 edge2 edge3 router;
+            };
+            needsVMs = "a forwarder loses its power, and its kernel with it";
+            testScript = builtins.readFile ./nix/chart/test-forwarders.py;
           };
         };
 

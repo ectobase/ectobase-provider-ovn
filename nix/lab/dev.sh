@@ -2,7 +2,7 @@
 # Copyright ectobase contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The developer's loop: make dev, dev-load, dev-sh, dev-stop, test-ovn, test-install and test-hosts. It never
+# The developer's loop: make dev, dev-load, dev-sh, dev-stop, test-ovn, test-install, test-hosts and test-forwarders. It never
 # starts Open vSwitch, OVN or one of our programs on this machine, only in the VMs of nix/lab or of nix/chart.
 #
 # Everything of the VM is in one directory below /var/tmp, as /tmp is in memory on some machines, and
@@ -173,6 +173,11 @@ hosts() {
   VMTEST_DIR=/var/tmp ECTOBASE_VMTEST_RUN=${RUN:-} vmtest vm-hosts
 }
 
+forwarders() {
+  needs "make test-forwarders" 10 25
+  VMTEST_DIR=/var/tmp ECTOBASE_VMTEST_RUN=${RUN:-} vmtest vm-forwarders
+}
+
 case ${1:-} in
   start) start ;;
   load) load "${@:2}" ;;
@@ -181,5 +186,6 @@ case ${1:-} in
   test) check ;;
   install) install ;;
   hosts) hosts ;;
-  *) fail "start, load [PROGRAM], sh (CMD=COMMAND), stop, test, install or hosts" ;;
+  forwarders) forwarders ;;
+  *) fail "start, load [PROGRAM], sh (CMD=COMMAND), stop, test, install, hosts or forwarders" ;;
 esac

@@ -14,11 +14,13 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 )
 
@@ -124,6 +126,21 @@ func TestFollowRestored(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		if err := has("two", "100", "new"); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// The API server knows each kind by the name that the mapper gives it.
+func TestMapper(t *testing.T) {
+	m := Mapper()
+	for kind, want := range map[schema.GroupVersionKind]string{
+		v1alpha1.SchemeGroupVersion.WithKind("HostState"): "hoststates", v1alpha1.SchemeGroupVersion.WithKind("TunnelHost"): "tunnelhosts",
+		v1alpha1.SchemeGroupVersion.WithKind("HostPorts"): "hostports", ovnv1alpha1.SchemeGroupVersion.WithKind("Forwarder"): "forwarders",
+		ovnv1alpha1.SchemeGroupVersion.WithKind("AddressPool"): "addresspools", recordv1alpha1.SchemeGroupVersion.WithKind("History"): "histories",
+	} {
+		got, err := m.RESTMapping(kind.GroupKind(), kind.Version)
+		if err != nil || got.Resource.Resource != want {
+			t.Errorf("%s: %v, %v, not %s", kind.Kind, got, err, want)
 		}
 	}
 }

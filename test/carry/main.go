@@ -1,7 +1,7 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// carry is a client and a server in the guests of make test-hosts, whose open TCP connections can go on in another
+// carry is a client and a server in the guests of make test-hosts and make test-forwarders, whose open TCP connections can go on in another
 // VM that has the same addresses: as in a live move, which the disks of that test cannot do. The kernel gives the state
 // of a socket out, and takes it in again (TCP_REPAIR, made for CRIU). Neither side sends anything for that.
 //
@@ -14,6 +14,9 @@
 //	carry ask                         has open send a line on each connection, and says who answers
 //	carry push                        has serve send a line on each connection that it was given by thaw
 //	carry heard                       says from whom open got a line without asking for it
+//	carry late PORT SECONDS           answers each UDP packet with what is in it, and says the same again every 0.2 s for so long
+//	carry named ADDRESS PORT FIRST N NAME   sends NAME from N UDP ports each second. NAME has to be all that comes back
+//	carry names                       says how many answers named got, and which others than its own
 package main
 
 import (
@@ -36,8 +39,9 @@ import (
 )
 
 const (
-	control  = "/tmp/carry" // the socket at which serve and open take freeze, ask, push and heard
-	patience = 3 * time.Second
+	control      = "/tmp/carry"       // the socket at which serve and open take freeze, ask, push and heard
+	controlNamed = "/tmp/carry-named" // that of named, which runs beside them
+	patience     = 3 * time.Second
 )
 
 // These are in linux/tcp.h, and not in package syscall.
@@ -116,8 +120,16 @@ func run(args []string) error {
 			return serve(number(2), args[3], all)
 		}
 		return keep(all)
-	case (word == "freeze" || word == "ask" || word == "push" || word == "heard") && len(args) == 1:
-		c, err := net.Dial("unix", control)
+	case word == "late" && len(args) == 3:
+		return late(number(1), time.Duration(number(2))*time.Second)
+	case word == "named" && len(args) == 6:
+		return named(args[1], number(2), number(3), number(4), args[5])
+	case (word == "freeze" || word == "ask" || word == "push" || word == "heard" || word == "names") && len(args) == 1:
+		at := control
+		if word == "names" {
+			at = controlNamed
+		}
+		c, err := net.Dial("unix", at)
 		if err != nil {
 			return err
 		}
@@ -218,7 +230,7 @@ func ask(address string, port, from int) string {
 
 // keep holds the connections of a client.
 func keep(all []*conn) error {
-	return listen(func(word string, out io.Writer) bool {
+	return listen(control, func(word string, out io.Writer) bool {
 		for _, c := range all {
 			switch word {
 			case "ask":
@@ -230,6 +242,95 @@ func keep(all []*conn) error {
 		}
 		_, _ = fmt.Fprintln(out)
 		return word == "freeze" && freeze(all, out)
+	})
+}
+
+// udp takes packets at a port of all addresses, and answers each from the address that it came to. Linux would take that of the device.
+func udp(port int, got func(says string, from *net.UDPAddr, answer func(string))) error {
+	u, err := net.ListenUDP("udp", &net.UDPAddr{Port: port})
+	if err != nil {
+		return err
+	}
+	raw, err := u.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var failed error
+	if err := errors.Join(raw.Control(func(fd uintptr) {
+		failed = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_RECVPKTINFO, 1)
+	}), failed); err != nil {
+		return err
+	}
+	go func() {
+		b, info := make([]byte, 100), make([]byte, 100)
+		for {
+			n, m, _, from, err := u.ReadMsgUDP(b, info)
+			if err != nil {
+				continue // a port that is closed by now
+			}
+			to := append([]byte{}, info[:m]...)
+			if m >= syscall.CmsgLen(syscall.SizeofInet6Pktinfo) {
+				clear(to[syscall.CmsgLen(syscall.SizeofInet6Pktinfo)-4 : syscall.CmsgLen(syscall.SizeofInet6Pktinfo)]) // any device
+			}
+			got(string(b[:n]), from, func(says string) { _, _, _ = u.WriteMsgUDP([]byte(says), to, from) })
+		}
+	}()
+	return nil
+}
+
+// late is a server whose answers also come long after they were asked for.
+func late(port int, long time.Duration) error {
+	err := udp(port, func(says string, _ *net.UDPAddr, answer func(string)) {
+		go func() {
+			for end := time.Now().Add(long); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+				answer(says)
+			}
+		}()
+	})
+	if err != nil {
+		return err
+	}
+	select {}
+}
+
+// named asks all the time, and counts who is answered.
+func named(address string, port, first, n int, name string) error {
+	var mu sync.Mutex
+	own, others := 0, map[string]int{}
+	for i := range n {
+		d := net.Dialer{LocalAddr: &net.UDPAddr{Port: first + i}}
+		c, err := d.Dial("udp", net.JoinHostPort(address, strconv.Itoa(port)))
+		if err != nil {
+			return err
+		}
+		go func() {
+			for ; ; time.Sleep(time.Second) {
+				_, _ = fmt.Fprint(c, name)
+			}
+		}()
+		go func() {
+			b := make([]byte, 100)
+			for {
+				n, err := c.Read(b)
+				if err != nil {
+					time.Sleep(10 * time.Millisecond) // it was refused
+					continue
+				}
+				mu.Lock()
+				if s := string(b[:n]); s == name {
+					own++
+				} else {
+					others[s]++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	return listen(controlNamed, func(_ string, out io.Writer) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = fmt.Fprintln(out, "own", own, "others", others)
+		return false
 	})
 }
 
@@ -256,18 +357,9 @@ func serve(port int, name string, all []*conn) error {
 	if err != nil {
 		return err
 	}
-	u, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
-	if err != nil {
+	if err := udp(port, func(_ string, from *net.UDPAddr, answer func(string)) { answer(to(from)) }); err != nil {
 		return err
 	}
-	go func() {
-		b := make([]byte, 100)
-		for {
-			if _, from, err := u.ReadFrom(b); err == nil {
-				_, _ = u.WriteTo([]byte(to(from)), from)
-			}
-		}
-	}()
 	go func() {
 		for {
 			k, err := l.Accept()
@@ -286,7 +378,7 @@ func serve(port int, name string, all []*conn) error {
 			go answer(c)
 		}
 	}()
-	return listen(func(word string, out io.Writer) bool {
+	return listen(control, func(word string, out io.Writer) bool {
 		mu.Lock()
 		defer mu.Unlock()
 		if word == "push" {
@@ -300,9 +392,9 @@ func serve(port int, name string, all []*conn) error {
 }
 
 // listen does what it is told until do says that it is over.
-func listen(do func(word string, out io.Writer) bool) error {
-	_ = os.Remove(control)
-	l, err := net.Listen("unix", control)
+func listen(at string, do func(word string, out io.Writer) bool) error {
+	_ = os.Remove(at)
+	l, err := net.Listen("unix", at)
 	if err != nil {
 		return err
 	}

@@ -5,12 +5,12 @@ package linux
 
 import (
 	"encoding/binary"
-	"errors"
 	"net/netip"
 
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
+	"github.com/ectobase/ectobase-provider-ovn/internal/nft"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
@@ -34,16 +34,16 @@ func elements(set string) (all []nat.From, err error) {
 		if len(m) < nl.SizeofNfgenmsg {
 			return true
 		}
-		attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, _ []byte) {
+		nft.Attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, _ []byte) {
 			if kind != elementsList {
 				return
 			}
-			attributes(v, func(_ uint16, v, _ []byte) {
-				attributes(v, func(kind uint16, v, _ []byte) {
+			nft.Attributes(v, func(_ uint16, v, _ []byte) {
+				nft.Attributes(v, func(kind uint16, v, _ []byte) {
 					if kind != elementKey {
 						return
 					}
-					attributes(v, func(kind uint16, v, _ []byte) {
+					nft.Attributes(v, func(kind uint16, v, _ []byte) {
 						if kind != dataValue || len(v) != markSize+address4 && len(v) != markSize+addr6 {
 							return
 						}
@@ -56,30 +56,4 @@ func elements(set string) (all []nat.From, err error) {
 		return true
 	})
 	return all, err
-}
-
-const msgGetGeneration, generationID = 16, 1
-
-// generation is a number that changes with each change of the rules, whoever makes it.
-func generation() (id uint32, err error) {
-	r := nl.NewNetlinkRequest(unix.NFNL_SUBSYS_NFTABLES<<8|msgGetGeneration, 0)
-	r.AddData(&nl.Nfgenmsg{NfgenFamily: unix.AF_UNSPEC, Version: nl.NFNETLINK_V0})
-	all, err := r.Execute(unix.NETLINK_NETFILTER, 0)
-	if err != nil {
-		return 0, err
-	}
-	for _, m := range all {
-		if len(m) < nl.SizeofNfgenmsg {
-			continue
-		}
-		attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, _ []byte) {
-			if kind == generationID && len(v) == 4 {
-				id = binary.BigEndian.Uint32(v)
-			}
-		})
-	}
-	if id == 0 {
-		return 0, errors.New("nftables does not say its generation")
-	}
-	return id, nil
 }

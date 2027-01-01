@@ -6,6 +6,8 @@ package main
 import (
 	"net/netip"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +35,28 @@ func TestLimitFlags(t *testing.T) {
 	}
 }
 
+func TestProbeFlags(t *testing.T) {
+	required := []string{"--forwarder=edge-1", "--forwarder-cert-file=cert", "--forwarder-key-file=key", "--server=https://ovn", "--server-ca-file=ca"}
+	ms := time.Millisecond
+	for _, c := range []struct {
+		flags []string
+		want  node.Probes
+	}{
+		{want: node.Probes{Period: 500 * ms, Timeout: 400 * ms, Retry: 100 * ms, Failures: 3, Successes: 10}},
+		{flags: []string{"--probe-period=1s", "--probe-timeout=900ms", "--probe-retry-interval=300ms", "--probe-failure-threshold=5", "--probe-success-threshold=20"},
+			want: node.Probes{Period: 1000 * ms, Timeout: 900 * ms, Retry: 300 * ms, Failures: 5, Successes: 20}},
+	} {
+		if o, err := parse(append(slices.Clone(required), c.flags...)); err != nil || o.probes != c.want {
+			t.Errorf("%v: %+v, %v", c.flags, o, err)
+		}
+	}
+	for _, wrong := range []string{"--probe-period=400ms", "--probe-timeout=99ms", "--probe-retry-interval=0s", "--probe-failure-threshold=20", "--probe-success-threshold=121"} {
+		if _, err := parse(append(slices.Clone(required), wrong)); err == nil || !strings.Contains(err.Error(), wrong) {
+			t.Errorf("%s: %v", wrong, err)
+		}
+	}
+}
+
 func TestNATFlags(t *testing.T) {
 	required := []string{"--host=cell-a.host-1", "--tunnel-address=10.0.0.1", "--server=https://ovn", "--server-ca-file=ca", "--cert-file=cert", "--key-file=key"}
 	o, err := parse(required)
@@ -51,6 +75,33 @@ func TestNATFlags(t *testing.T) {
 	for _, wrong := range []string{"--nat-ports=40000", "--nat-ports=5-4", "--nat-ports=1-70000", "--nat-start-ports=100", "--nat-start-ports=32", "--nat-max-ports=1000", "--nat-max-ports=65536", "--nat-allow-private=8.8.8.0/24", "--nat-allow-private=127.0.0.0/8", "--nat-address-ranges=x"} {
 		if o, err := parse(append(required, "--nat-interface=bond0", wrong)); err == nil {
 			t.Errorf("%s is taken as %+v", wrong, o.nat)
+		}
+	}
+}
+
+// A machine is a host, a forwarder, or both.
+func TestRoles(t *testing.T) {
+	server := []string{"--server=https://ovn", "--server-ca-file=ca"}
+	host := []string{"--host=cell-a.host-1", "--tunnel-address=10.0.0.1", "--cert-file=cert", "--key-file=key"}
+	forwarder := []string{"--forwarder=edge-1", "--forwarder-cert-file=fcert", "--forwarder-key-file=fkey"}
+	for name, c := range map[string]struct {
+		flags  []string
+		system string // the name that OVN has, or "": it is refused
+	}{
+		"a host":                         {host, "cell-a.host-1"},
+		"a forwarder":                    {forwarder, "edge-1"},
+		"both":                           {slices.Concat(host, forwarder), "cell-a.host-1"},
+		"none":                           {nil, ""},
+		"a forwarder with a dot":         {append(slices.Clone(forwarder), "--forwarder=a.b"), ""},
+		"a forwarder without its key":    {forwarder[:2], ""},
+		"a host with a forwarder's cert": {slices.Concat(host[:2], forwarder), ""},
+	} {
+		o, err := parse(slices.Concat(server, c.flags))
+		switch {
+		case err != nil && c.system != "":
+			t.Errorf("%s: %v", name, err)
+		case err == nil && o.ovn.Host != c.system:
+			t.Errorf("%s: OVN is that of %q, not %q", name, o.ovn.Host, c.system)
 		}
 	}
 }

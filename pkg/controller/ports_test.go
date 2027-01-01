@@ -31,7 +31,6 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
-	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/api/record"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
@@ -64,7 +63,6 @@ type natWorld struct {
 // dedicated is a world in which NATGateways can be Dedicated, with the forwarders e1 and e2, and the VPC main.
 func dedicated(t *testing.T) *natWorld {
 	n := &natWorld{forwarders: map[string]*forwarder{}}
-	ovn.OffersDedicatedNAT = true
 	n.world = newWorldWith(t, porttest.New(late))
 	n.nat = nat.Config{StartPorts: 64, MaxPorts: 4096, Wait: portsWait}
 	n.label("tenant", "yes")

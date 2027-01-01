@@ -127,7 +127,7 @@ All of this mends itself:
 | a host starts again | the same. All blocks that were in use or waited there wait anew, each for its own interface. Others get only those that were free | ten minutes from the start |
 | the agent stops | nothing that is open. New VMs, more ports for a VM that needs them, changes, and the repair of rules that somebody removed wait | until it runs again |
 | the provider is away | nothing that is open. A `NATGateway` that is made or deleted has no effect yet. [New VMs wait](how-it-works/index.md#away), with or without a way out. Blocks go on to VMs that the host knows of | until it is back |
-| [a restore](#restore) of the provider's etcd | nothing that is open, if the network of the VM and the `NATGateway` [are in the backup](#restore). New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew |
+| [a restore](#restore) of the provider's etcd | nothing that is open, if the network of the VM and the `NATGateway` [are in the backup](#restore). What goes by forwarders [stands still](#restore-forwarders) for about a minute. New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew |
 
 A block never goes to somebody else too early in any of these cases: a wait may only take longer.
 
@@ -139,7 +139,7 @@ reach a new one.
 
 ## Public addresses { #pools }
 
-An `AddressPool` has public addresses, of which customers [take single ones](use.md#public). They can only reserve them: **nothing uses one so far**, and the provider announces none.
+An `AddressPool` has public addresses, of which customers [take single ones](use.md#public), for the [way out of a VPC](use.md#dedicated). [Forwarders](#forwarders) tell your network of them.
 
 ```yaml
 apiVersion: ovn.ectobase.dev/v1alpha1
@@ -164,7 +164,7 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 | What you do | What happens |
 |---|---|
 | add a range | those that wait get an address at once |
-| take a range away | nothing more is given out from it. The `IPAddress`es that have one of its addresses keep it, and say `NoRange` |
+| take a range away | nothing more is given out from it. The `IPAddress`es that have one of its addresses keep it, and say `NoRange`. The forwarders keep the way to those that VMs use |
 | delete the pool | it gives out nothing more, and goes once the last address was given back. Until then `Ready` says how many are left |
 | two pools have some of the same addresses | none is given out twice. The younger pool has the condition `Overlaps`. Both go on, and an address that is in both counts as in use in both |
 
@@ -190,6 +190,123 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
     summary: "The AddressPool {{ $labels.pool }} has few {{ $labels.family }} addresses left. Add a range."
 ```
 
+## Forwarders { #forwarders }
+
+[Forwarders](install.md#forwarders) pass on the packets of VPCs with [public addresses of their own](use.md#dedicated). All of them do the same, so one can go at any time if others are there.
+
+```sh
+kubectl --context central get forwarders.ovn.ectobase.dev       # which are ready, and why not
+ovn get addressports.record.ovn.ectobase.dev 198.51.100.7 -o yaml   # who has which ports of an address
+```
+
+The second one is [as the controller](#as-controller). **A forwarder that is off stays as it last said it was.** Whether it works, the hosts know: `ectobase_ovn_way_out_forwarder_answers`.
+
+| What you do | What happens |
+|---|---|
+| add one: `Forwarder`, then the program | once it is ready, hosts and your router use it too. Open connections may change their forwarder, and none ends |
+| take one out: **delete the `Forwarder` first**, and stop the program after 10 seconds | its route goes at once, and it passes on for 10 seconds what still comes. Nothing ends |
+| update or restart its agent | rules and route stay, and nothing ends |
+| update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before |
+| take out the last one | no VM of these VPCs gets out. Their `NATGateway`s say `NoForwarder` |
+
+| Reason in `Ready` | What is missing |
+|---|---|
+| `Waiting` | nothing. It begins once all was well for 5 seconds, [with the defaults](#probes) |
+| `Starting`, `NoTable` | it is not connected to OVN, or did not hear from the provider yet which host has which ports |
+| `MachineNotReady` | a setting of the kernel, which the message names |
+| `NoNextRouter` | a default route, or the next router on it does not answer to ARP or ND |
+| `NoHostAnswers` | no host answers through the tunnel: UDP port 6081, or the MTU between the machines |
+| `NoRules` | its rules in nftables. It puts them back by itself. The message names a module that is missing |
+| `OVNNotReady` | OVN or Open vSwitch do not answer on this machine |
+| `Deleted` | the `Forwarder` was deleted |
+
+### Watch them { #dedicated-metrics }
+
+The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-out-metrics), and the controller at [its own](#pools):
+
+| Metric (`ectobase_ovn_...`) | Of | What it is |
+|---|---|---|
+| `nat_gateway_ports{namespace, name, family, state}` | controller | the ports of the addresses of a `NATGateway`: `in_use`, `waiting` or `free` |
+| `forwarder_old_table{forwarder}` | controller | 1 while a forwarder goes by what was there before the last restore |
+| `way_out_forwarder_answers{forwarder}` | each host | 0 for a forwarder that does not answer this host. Only hosts with a VM of a VPC with addresses of its own have it |
+| `way_out_hash_policy_missing` | each host | 1 if all connections from one address to another take the same forwarder |
+| `forwarder_ready` | each forwarder | 1 while it is ready |
+| `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
+| `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
+| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping |
+
+```yaml
+groups:
+  - name: ectobase-ovn-forwarders
+    rules:
+      - alert: ForwarderNotReady          # Ready of the Forwarder says why
+        expr: ectobase_ovn_forwarder_ready == 0
+        for: 1m
+      - alert: ForwarderIsAway            # no host gets an answer. If only some do not: the next one
+        expr: max by (forwarder) (ectobase_ovn_way_out_forwarder_answers) == 0
+        for: 2m
+      - alert: HostLacksForwarder         # some answers to its VMs are lost. Take this forwarder out, or mend the network between the two
+        expr: ectobase_ovn_way_out_forwarder_answers == 0 and on (forwarder) max by (forwarder) (ectobase_ovn_way_out_forwarder_answers) == 1
+        for: 2m
+      - alert: ForwarderHearsNothing      # it goes by what it knows. What VMs got since does not work by it
+        expr: ectobase_ovn_forwarder_contact_seconds > 300
+      - alert: ForwarderCertificateEnds
+        expr: ectobase_ovn_forwarder_certificate_seconds < 20 * 86400
+      - alert: ForwarderHasOldTable       # after a restore: stop this forwarder
+        expr: ectobase_ovn_forwarder_old_table > 0
+        for: 1m
+      - alert: NATGatewayNearlyFull       # the customer has to name one more address
+        expr: >
+          sum by (namespace, name, family) (ectobase_ovn_nat_gateway_ports{state="free"})
+            / sum by (namespace, name, family) (ectobase_ovn_nat_gateway_ports) < 0.2
+        for: 10m
+      - alert: ConnectionsAreNotSpread    # set net.ipv4.fib_multipath_hash_policy and that of ipv6 to 1
+        expr: ectobase_ovn_way_out_hash_policy_missing > 0
+        for: 10m
+```
+
+`WayOutIsMissing` [from above](#way-out-metrics) is for these VPCs too. cert-manager renews a certificate after two thirds of its time, which is 30 days before the end of one of 90 days. The alert for it has to be later than that.
+
+### When something fails { #dedicated-fails }
+
+All of this mends itself, but for the last two:
+
+| What fails | What breaks | For how long |
+|---|---|---|
+| a forwarder loses its power | what goes by it, for all VPCs. Open connections go on by the others | hosts leave it after 1.5 to 2 seconds, [with the defaults](#probes). Your router does as fast as BGP or BFD sees it |
+| a forwarder loses its router, the hosts, or all large packets | the same. It takes back its route by itself | with the defaults 2 seconds at most until the route is gone, and as long again until the hosts leave it. Then your router's time for a route |
+| all forwarders are away | no VM of these VPCs gets out. Their open connections go on if one is back in time | until one is ready |
+| a forwarder does not hear from the provider | nothing that is open. **New ports do not work by it**, so some of the new connections of new VMs, or of those that needed more ports, fail | until it hears again. Take it out if that takes long |
+| the provider is away | nothing that is open. VMs that are new, or need more ports, get none | until it is back |
+| a host is lost | its VMs get other ports elsewhere, of the same addresses. Those that they had stay `silent`: nobody gets them, as the host may still run | until the host is back, or you [remove it](#remove-host) |
+| one host does not reach one forwarder, and all others do | the host sends nothing by it, but answers that your router sends there are lost | until you mend the network, or take that forwarder out |
+| a forwarder that announces but passes nothing on, as its kernel is broken | a part of all packets | until you take it out |
+
+### How fast a loss is noticed { #probes }
+
+Each host looks at each forwarder again and again, and each forwarder at its next routers, at some of the hosts, and at its own OVN. These are flags of `ectobase-ovn-node`: `node.flags` in the chart, and [`PROBE_PERIOD` and so on](https://github.com/ectobase/ectobase-provider-ovn/blob/main/deploy/router/env.example) on a router.
+
+| Flag | Default | What it does | A higher value |
+|---|---|---|---|
+| `probe-period` | 500ms | the time from one look to the next | fewer packets, and a loss is noticed later |
+| `probe-timeout` | 400ms, at least 100ms | how long the answers to a look may take. Shorter than the period | slow answers count, and a loss is noticed a little later |
+| `probe-retry-interval` | 100ms, at least 50ms | when a look asks those again that did not answer yet | fewer packets to one that is lost, and lost packets make more looks bad |
+| `probe-failure-threshold` | 3 | bad looks in a row until it is left | a short disturbance changes nothing, and a loss is noticed later |
+| `probe-success-threshold` | 10 | good looks in a row until it is used again | one that comes and goes is used less, and a new one begins later |
+
+- **A loss is noticed after `probe-failure-threshold` × `probe-period` + `probe-timeout` at most**, with the defaults 1.9 seconds. More than 10 seconds are refused: so long a forwarder that is deleted passes packets on, and until then all hosts have to leave it.
+- **It is used again after `probe-success-threshold` × `probe-period`**, 5 seconds. More than a minute is refused, as [the alert](#dedicated-metrics) would come at each start.
+- **Hosts and forwarders should have the same values.** `flags` of one entry of `node.forwarders` changes them for one machine, for example if its next router answers slowly. How fast the hosts leave it is still up to theirs.
+- **What it costs:** with 1,000 hosts, a forwarder gets 2,000 packets a second and answers as many, 24 Mbit/s each way. While it is lost, the hosts send 8,000, which is 96 Mbit/s. With the lowest values that are allowed these are 10,000 and 20,000 packets, 120 and 240 Mbit/s.
+
+### A host that does not come back { #remove-host }
+
+A host that is lost keeps its ports of public addresses, as it may still run and use them. To get them back, [remove the host](https://ectobase.dev/operate/remove-host/).
+
+!!! danger "To delete a host says that it is off"
+
+    From then on others get its ports after ten minutes. If it still runs, two VMs use the same address and port, and one may get answers for the other. So switch the machine off before.
+
 ## A lost host { #lost-host }
 
 **There is nothing to do.** ectobase orders a [Fence](https://ectobase.dev/operate/fences/) for each VM of the host. If the host does not confirm within
@@ -211,14 +328,18 @@ old ports, and then the others take it in again by themselves.
 | any object that is newer than the backup, such as a VPC, or an address that you only reserved | is lost. Its address may go to somebody else |
 | a public address that is newer than the backup | is lost too, and nobody has it. Its owner can ask for it again with `spec.address`, and gets it if nobody was faster |
 | a VPC whose `NATGateway` is newer than the backup | is isolated, and its open connections to the outside end |
+| a VM that got its ports of a public address after the backup | gets others. Its open connections to the outside end |
 | what you changed or deleted since the backup | is as it was. Look at the rules of your security groups, and for each `NATGateway` that you deleted: the way out is open again |
 | a VM that was cut off | stays cut off |
 
 So **a backup is only as good as it is recent**.
 
+**With [forwarders](#forwarders), look at step 1 twice.** If one goes on by what was there before the restore, an answer may reach the wrong VM: see [below](#restore-forwarders).
+
 If central is lost too, restore central first. If you restore central later, do all of this once more. The steps are the same in both cases.
 
-1. Stop the provider in central:
+1. Stop each forwarder that you added after the backup, or shortly before it: the containers on the router, or its Deployment. The backup does not know it, so nobody would wait for it. If you do not know which, stop all
+   that you can spare. Then stop the provider in central:
 
     ```sh
     kubectl --context central -n ectobase-providers scale deployment/ovn-controller deployment/ovn-apiserver --replicas=0
@@ -253,9 +374,34 @@ If central is lost too, restore central first. If you restore central later, do 
     Make again what is missing. The provider makes its own interfaces again by itself. Then give each of these VMs a new run, with
     [`ectoctl move`](https://ectobase.dev/reference/cli/ectoctl/#move). To switch it off and on is not enough: that is still the same run for ectobase, with the interface that is gone.
 
+6. Make the `Forwarder`s again that the backup does not have, and then start their programs. See that none has an old table:
+
+    ```sh
+    kubectl --context central get forwarders.ovn.ectobase.dev
+    kubectl --context central get forwarders.ovn.ectobase.dev -o json | jq -r '.items[] | "\(.metadata.name) \(.status.applied.history)"'   # the same for all
+    ```
+
+    One that names another life than the others, and does not change that within a minute, has to be stopped.
+
 **What breaks meanwhile.** While the provider is stopped, all goes on as [without it](how-it-works/index.md#away). Then each host reads the state anew, and closes the ports of VMs that it does not name. A host asks for the state every 5 to 10 seconds while the API server is away, so all that reach it were done within 11 seconds after it was back: 4 and 6 hosts in the simulator, and 1,000 in a test. Until it is done, the
-other hosts do not talk to it: **VMs on different hosts do not reach each other for about a minute** (59 and 61 seconds in the simulator). Those on one host do, and so do connections to the outside. The controller waits up to 10 seconds for the cells to say where their VMs run. The VMs of a cell that takes longer
+other hosts do not talk to it: **VMs on different hosts do not reach each other for about a minute** (59 and 61 seconds in the simulator). Those on one host do. Connections to the outside go on, but those by [forwarders](#forwarders)
+stand still for the same minute, as forwarders do not talk to the host either. **A new VM gets its network after about a minute too** (65 seconds). The controller waits up to 10 seconds for the cells to say where their VMs run. The VMs of a cell that takes longer
 have no network until it does.
+
+### Public addresses after a restore { #restore-forwarders }
+
+Hosts and forwarders get the new state one after the other. **The controller gives out no ports of public addresses until each forwarder that it knows has the new state, for 30 seconds at most.** Open connections of VMs that are in the backup
+stand still for about a minute, and then they go on. TCP tries again ever more rarely, so a connection that sent something meanwhile may need up to two minutes. A program that does not wait that long for an answer gives up. New connections wait as long.
+
+This is what remains. In each case it takes a VM that has a connection with the same public address, port and protocol to the same address and port outside:
+
+| What | Who gets something wrong | What you can do |
+|---|---|---|
+| a VM got ports after the backup, and an answer for it comes late | the VM that has these ports now gets this answer, also if it is of another customer | nothing. Take backups often |
+| a forwarder has the old state for more than 30 seconds, and the host of the VM from before does not hear of the restore either | each of the two VMs can get answers for the other, until one of them hears of it | **stop that forwarder.** The alert `ForwarderHasOldTable` names it |
+| a forwarder that the backup does not have, or that had not reported when it was made | the same, without the 30 seconds | stop it before the restore, as in step 1 |
+
+**While such a forwarder is cut off, each new leader of the controller waits for it again**, up to 30 seconds. That ends once it is back, or once you delete its `Forwarder`.
 
 **A host that nobody can reach** needs nothing. No other host talks to it before it has closed what the state does not name. Its own VMs still reach each other until then.
 

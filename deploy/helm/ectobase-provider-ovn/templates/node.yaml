@@ -4,12 +4,27 @@
 {{- $cell := required "node.cell is required: the name of the cell" $v.cell }}
 {{- $state := required "node.flags.state-dir is required" (get $v.flags "state-dir") }}
 {{- $nodes := list }}{{- $names := list }}
+{{- $machines := list }}
 {{- range $v.hosts }}
 {{- $names = append $names (required "node.hosts[].name is required" .name) }}
 {{- $nodes = append $nodes (required "node.hosts[].node is required" .node) }}
+{{- $machines = append $machines (dict "name" .name "node" .node "tunnelAddress" .tunnelAddress "host" true) }}
 {{- end }}
-{{- if not $names }}{{ fail "node.hosts is required with node.enabled: the cell's hosts, as in core's cell.hosts" }}{{ end }}
 {{- if or (ne (len $names) (len (uniq $names))) (ne (len $nodes) (len (uniq $nodes))) }}{{ fail "two of node.hosts have the same name or the same node" }}{{ end }}
+{{- $edges := list }}{{- $at := list }}
+{{- range $f := $v.forwarders }}
+{{- $edges = append $edges (required "node.forwarders[].name is required" $f.name) }}
+{{- $at = append $at (required "node.forwarders[].node is required" $f.node) }}
+{{- if has $f.node $nodes }}
+{{- if $f.tunnelAddress }}{{ fail (printf "node.forwarders: %s is on a host, so it has the tunnelAddress of that one" $f.name) }}{{ end }}
+{{- range $machines }}{{- if eq .node $f.node }}{{- $_ := set . "forwarder" $f }}{{- end }}{{- end }}
+{{- else }}
+{{- $machines = append $machines (dict "name" $f.name "node" $f.node "tunnelAddress" $f.tunnelAddress "host" false "forwarder" $f) }}
+{{- end }}
+{{- end }}
+{{- if or (ne (len $edges) (len (uniq $edges))) (ne (len $at) (len (uniq $at))) }}{{ fail "two of node.forwarders have the same name or the same node" }}{{ end }}
+{{- $nodes = concat $nodes $at | uniq }}
+{{- if not $machines }}{{ fail "node.hosts is required with node.enabled: the cell's hosts, as in core's cell.hosts" }}{{ end }}
 # Open vSwitch. It is apart from OVN and the agent: they can restart while it forwards the packets.
 apiVersion: apps/v1
 kind: DaemonSet
@@ -54,29 +69,7 @@ spec:
       {{- end }}
       {{- if and $v.loadModules $v.modules }}
       initContainers:
-        # Loads what is not in /sys/module yet, from the module directory of the host.
-        - name: modules
-          image: {{ include "ectobase.image" (list . $v.openvswitchImage) }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command:
-            - /opt/ectobase/bin/sh
-            - -euc
-            - for m; do [ -d "/sys/module/$m" ] || /opt/ectobase/bin/modprobe "$m"; done
-            - modules
-            {{- toYaml $v.modules | nindent 12 }}
-          resources:
-            {{- toYaml $v.databaseResources | nindent 12 }}
-          securityContext:
-            privileged: true
-          volumeMounts:
-            - name: modules
-              mountPath: /lib/modules
-              readOnly: true
-            {{- if $v.hostNixStore }}
-            - name: nix-store
-              mountPath: /nix/store
-              readOnly: true
-            {{- end }}
+        {{- include "ovn.loadModules" (list . $v.modules true) | nindent 8 }}
       {{- end }}
       containers:
         - name: database
@@ -126,48 +119,74 @@ spec:
             path: /var/lib/openvswitch
             type: DirectoryOrCreate
         {{- if and $v.loadModules $v.modules }}
-        - name: modules
-          hostPath:
-            path: {{ $v.modulesPath }}
-            type: Directory
-        {{- if $v.hostNixStore }}
-        - name: nix-store
-          hostPath:
-            path: /nix/store
-            type: Directory
+        {{- include "ovn.moduleVolumes" . | nindent 8 }}
         {{- end }}
-        {{- end }}
-{{- range $h := $v.hosts }}
-{{- $flags := deepCopy $v.flags }}
+{{- range $h := $machines }}
+{{- $f := $h.forwarder }}
+{{- $id := ternary (printf "%s.%s" $cell $h.name) $h.name $h.host }}
+{{- $component := ternary "node" "forwarder" $h.host }}
+{{- $who := printf "ectobase.dev/ovn-%s: %s" (ternary "host" "forwarder" $h.host) $h.name }}
+{{- $secret := printf "%s-forwarder-%s-tls" $.Release.Name ($f | default dict).name }}
 {{- $address := $h.tunnelAddress | default "$(HOST_IP)" }}
-{{- $_ := set $flags "host" (printf "%s.%s" $cell $h.name) }}
-{{- $_ := set $flags "tunnel-address" $address }}
+{{- $flags := deepCopy $v.flags }}
+{{- $_ := mergeOverwrite $flags (deepCopy (($f | default dict).flags | default dict)) }}
 {{- $_ := set $flags "server" $server }}
 {{- $_ := set $flags "server-ca-file" "/etc/ectobase/central-trust/provider-ca.crt" }}
-{{- $_ := set $flags "cert-file" "/etc/ectobase/host/tls.crt" }}
-{{- $_ := set $flags "key-file" "/etc/ectobase/host/tls.key" }}
 {{- $_ := set $flags "filled-file" "/run/ovn/filled" }}
 {{- $_ := set $flags "sysctl-dir" "/host/proc/sys/net" }}
-{{- with $.Values.nat }}{{- if .enabled }}
+{{- if $f }}
+{{- $_ := set $flags "forwarder" $f.name }}
+{{- $_ := set $flags "forwarder-cert-file" "/etc/ectobase/forwarder/tls.crt" }}
+{{- $_ := set $flags "forwarder-key-file" "/etc/ectobase/forwarder/tls.key" }}
+{{- $_ := set $flags "forwarder-vrf" ($f.vrf | default "") }}
+{{- end }}
+{{- if $h.host }}
+{{- $_ := set $flags "host" $id }}
+{{- $_ := set $flags "tunnel-address" $address }}
+{{- $_ := set $flags "cert-file" "/etc/ectobase/host/tls.crt" }}
+{{- $_ := set $flags "key-file" "/etc/ectobase/host/tls.key" }}
+{{- with $.Values.nat }}
+{{- if .allowPrivate }}{{- /* also for the public addresses of a VPC */}}
+{{- $_ := set $flags "nat-allow-private" (join "," .allowPrivate) }}
+{{- end }}
+{{- if .enabled }}
 {{- $_ := set $flags "nat-interface" (required "nat.interface is required with nat.enabled: the interface of the hosts that leads out" .interface) }}
 {{- $_ := set $flags "nat-address-ranges" (join "," .addressRanges) }}
 {{- $_ := set $flags "nat-ports" .ports }}
 {{- $_ := set $flags "nat-start-ports" .startPorts }}
 {{- $_ := set $flags "nat-max-ports" .maxPorts }}
 {{- $_ := set $flags "nat-vms-per-host" .vmsPerHost }}
-{{- $_ := set $flags "nat-allow-private" (join "," .allowPrivate) }}
 {{- end }}{{- end }}
+{{- end }}
 {{- $ovn := include "ectobase.image" (list $ $v.ovnImage) }}
+{{- if and $f $.Values.certManager.enabled }}
 ---
-# OVN and the agent of host {{ $h.name }}. A DaemonSet cannot give each host its own certificate.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secret }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "ectobase.labels" (list $ "forwarder") | nindent 4 }}
+spec:
+  secretName: {{ $secret }}
+  commonName: forwarder:{{ $f.name }}
+  usages: [digital signature, client auth]
+  {{- include "ovn.keys" $ | nindent 2 }}
+  issuerRef:
+    kind: Issuer
+    name: {{ required "node.forwarderIssuer is required with node.forwarders and certManager.enabled: the Issuer of the CA for forwarders" $v.forwarderIssuer }}
+{{- end }}
+---
+# OVN and the agent of {{ ternary "host" "forwarder" $h.host }} {{ $h.name }}. A DaemonSet cannot give each machine its own certificate.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $.Release.Name }}-node-{{ $h.name }}
+  name: {{ $.Release.Name }}-{{ $component }}-{{ $h.name }}
   namespace: {{ $.Release.Namespace }}
   labels:
-    {{- include "ectobase.labels" (list $ "node") | nindent 4 }}
-    ectobase.dev/ovn-host: {{ $h.name }}
+    {{- include "ectobase.labels" (list $ $component) | nindent 4 }}
+    {{ $who }}
 spec:
   replicas: 1
   # Never two on a host.
@@ -175,13 +194,13 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "ectobase.selectorLabels" (list $ "node") | nindent 6 }}
-      ectobase.dev/ovn-host: {{ $h.name }}
+      {{- include "ectobase.selectorLabels" (list $ $component) | nindent 6 }}
+      {{ $who }}
   template:
     metadata:
       labels:
-        {{- include "ectobase.labels" (list $ "node") | nindent 8 }}
-        ectobase.dev/ovn-host: {{ $h.name }}
+        {{- include "ectobase.labels" (list $ $component) | nindent 8 }}
+        {{ $who }}
     spec:
       automountServiceAccountToken: false
       hostNetwork: true
@@ -197,11 +216,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
-        # Says in the database of Open vSwitch who this host is, and waits for that database.
+        # Says in the database of Open vSwitch who this machine is, and waits for that database.
         - name: identify
           image: {{ $ovn }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
-          args: [identify, {{ get $flags "host" | quote }}, {{ $address | quote }}]
+          args: [identify, {{ $id | quote }}, {{ $address | quote }}]
           env: &env
             - name: HOST_IP
               valueFrom:
@@ -217,6 +236,32 @@ spec:
               mountPath: /run/ovn
             - name: tmp
               mountPath: /tmp
+        {{- if $v.multipathHashPolicy }}
+        # Only with this do the connections to one address spread over several forwarders or routers. Another value than 0 is the choice of
+        # whoever set it. The pod starts also if it fails: the agent says what is missing.
+        - name: hash-policy
+          image: {{ $ovn }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - for f in /host/proc/sys/net/ipv?/fib_multipath_hash_policy; do [ "$(cat "$f")" != 0 ] || echo 1 > "$f"; done; true
+          resources:
+            {{- toYaml $v.databaseResources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+          volumeMounts:
+            - name: proc-sys-net
+              mountPath: /host/proc/sys/net
+        {{- end }}
+        {{- if and $f $v.loadModules }}
+        # The pod starts also without it, as a host does not need it. The agent says so.
+        {{- include "ovn.loadModules" (list $ (list "nft_tproxy") false) | nindent 8 }}
+        {{- end }}
       containers:
         {{- $programs := list (list "northbound" "databaseResources" "ovn-db" "nb") (list "southbound" "databaseResources" "ovn-db" "sb") (list "northd" "ovnResources" "northd") (list "ovn-controller" "ovnResources" "ovn-controller" "/run/ovn/filled") }}
         {{- range $programs }}
@@ -240,23 +285,26 @@ spec:
           env: *env
           resources:
             {{- toYaml $v.resources | nindent 12 }}
-          # The taps, what filters at them, and the rules of the NAT.
+          # The taps, what filters at them, the rules of the NAT, and the looks between hosts and forwarders.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [NET_ADMIN]
+              add: [NET_ADMIN, NET_RAW]
           volumeMounts:
             - name: run-openvswitch
               mountPath: /run/openvswitch
             - name: run-ovn
               mountPath: /run/ovn
+            {{- if $h.host }}
             - name: tun
               mountPath: /dev/net/tun
+            {{- end }}
             # Writable: the agent sets the sysctls of its taps.
             - name: proc-sys-net
               mountPath: /host/proc/sys/net
+            {{- if $h.host }}
             - name: state
               mountPath: {{ $state }}
             - name: plugins
@@ -264,6 +312,12 @@ spec:
             - name: host
               mountPath: /etc/ectobase/host
               readOnly: true
+            {{- end }}
+            {{- if $f }}
+            - name: forwarder
+              mountPath: /etc/ectobase/forwarder
+              readOnly: true
+            {{- end }}
             - name: central-trust
               mountPath: /etc/ectobase/central-trust
               readOnly: true
@@ -277,14 +331,17 @@ spec:
         # OVN's databases. They go with the pod, and the agent fills them again.
         - name: run-ovn
           emptyDir: {}
+        {{- if $h.host }}
         - name: tun
           hostPath:
             path: /dev/net/tun
             type: CharDevice
+        {{- end }}
         - name: proc-sys-net
           hostPath:
             path: /proc/sys/net
             type: Directory
+        {{- if $h.host }}
         - name: state
           hostPath:
             path: {{ $state }}
@@ -298,6 +355,17 @@ spec:
           secret:
             secretName: ectobase-hypervisor-{{ $h.name }}
             defaultMode: 0400
+        {{- end }}
+        {{- if $f }}
+        # That of the forwarder, from the CA for forwarders.
+        - name: forwarder
+          secret:
+            secretName: {{ $secret }}
+            defaultMode: 0400
+        {{- if $v.loadModules }}
+        {{- include "ovn.moduleVolumes" $ | nindent 8 }}
+        {{- end }}
+        {{- end }}
         # The CA for providers. Core keeps it here once the cell has joined central.
         - name: central-trust
           configMap:

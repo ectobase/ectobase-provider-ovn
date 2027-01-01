@@ -29,16 +29,35 @@ func ruleKey(r *netlink.Rule) string {
 	return fmt.Sprint(r.Family, " ", r.Priority, " ", r.IifName, " ", r.Mark, " ", max(r.Table, 0))
 }
 
-func rulesOf(vpcs []int, out string) map[string]*netlink.Rule {
-	all := map[string]*netlink.Rule{}
-	rules := []netlink.Rule{}
-	if len(vpcs) > 0 {
-		rules = append(rules, netlink.Rule{Priority: guard, Mark: Mark, Type: unix.RTN_BLACKHOLE},
-			netlink.Rule{Priority: lost, IifName: out, Mark: Mark, Type: unix.RTN_BLACKHOLE}, netlink.Rule{Priority: lost, IifName: "lo", Mark: Mark, Type: unix.RTN_BLACKHOLE})
+// rulesOf are the rules for these VPCs. out is the way out of those with shared NAT, and their answers come from there.
+func rulesOf(want nat.State, out string) map[string]*netlink.Rule {
+	all, rules := map[string]*netlink.Rule{}, []netlink.Rule{}
+	to := func(priority int, from string, mark uint32, table int) {
+		if from != "" { // without a name it would be for all that comes from anywhere
+			rules = append(rules, netlink.Rule{Priority: priority, IifName: from, Mark: mark, Table: table})
+		}
 	}
-	for _, v := range vpcs {
-		rules = append(rules, netlink.Rule{Priority: toVM, IifName: out, Mark: markOf(v), Table: int(markOf(v))},
-			netlink.Rule{Priority: refusals, IifName: "lo", Mark: markOf(v), Table: int(markOf(v))})
+	shared, dedicated := kinds(want)
+	if len(want.VPCs) > 0 {
+		rules = append(rules, netlink.Rule{Priority: guard, Mark: Mark, Type: unix.RTN_BLACKHOLE})
+		for _, from := range []string{out, want.Public.Device, "lo"} {
+			if from != "" {
+				rules = append(rules, netlink.Rule{Priority: lost, IifName: from, Mark: Mark, Type: unix.RTN_BLACKHOLE})
+			}
+		}
+	}
+	for _, v := range shared {
+		to(toVM, out, markOf(v), int(markOf(v)))
+	}
+	for _, v := range dedicated {
+		to(toVM, want.Public.Device, markOf(v), int(markOf(v)))
+		to(toVM, nat.Port(v), markOf(v), forwarders)
+	}
+	for _, v := range want.VPCs {
+		to(refusals, "lo", markOf(v), int(markOf(v)))
+	}
+	if len(dedicated) > 0 { // an error of the host itself about an answer
+		to(refusals, "lo", forwarders, forwarders)
 	}
 	for _, f := range families {
 		for _, r := range rules {
@@ -75,8 +94,8 @@ func ourRules() ([]netlink.Rule, error) {
 	return ours, nil
 }
 
-func addRules(vpcs []int, out string) error {
-	want := rulesOf(vpcs, out)
+func addRules(of nat.State, out string) error {
+	want := rulesOf(of, out)
 	have, err := ourRules()
 	if err != nil {
 		return err
@@ -94,8 +113,8 @@ func addRules(vpcs []int, out string) error {
 }
 
 // removeRules removes those of other VPCs, and those for an interface that is not the way out any more.
-func removeRules(vpcs []int, out string) error {
-	want := rulesOf(vpcs, out)
+func removeRules(of nat.State, out string) error {
+	want := rulesOf(of, out)
 	have, err := ourRules()
 	if err != nil {
 		return err
@@ -157,11 +176,7 @@ func routes(link netlink.Link, vpc int) error {
 		if slices.ContainsFunc(have, func(r netlink.Route) bool { return r.Gw.Equal(gateway) }) {
 			continue
 		}
-		everything := &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
-		if f == netlink.FAMILY_V6 {
-			everything = &net.IPNet{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)}
-		}
-		if err := netlink.RouteReplace(&netlink.Route{LinkIndex: at, Family: f, Dst: everything, Gw: gateway, Table: table, Flags: int(netlink.FLAG_ONLINK)}); err != nil {
+		if err := netlink.RouteReplace(&netlink.Route{LinkIndex: at, Family: f, Dst: everything(f), Gw: gateway, Table: table, Flags: int(netlink.FLAG_ONLINK)}); err != nil {
 			return fmt.Errorf("the route: %w", err)
 		}
 	}

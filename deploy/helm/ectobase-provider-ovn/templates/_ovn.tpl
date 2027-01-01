@@ -19,15 +19,20 @@ metadata:
 spec:
   secretName: {{ $name }}
   {{- toYaml (index . 3) | nindent 2 }}
-  duration: 2160h
-  privateKey:
-    algorithm: ECDSA
-    size: 256
-    rotationPolicy: Always
-  revisionHistoryLimit: 2
+  {{- include "ovn.keys" $root | nindent 2 }}
   issuerRef:
     kind: Issuer
     name: ectobase-provider-ca
+{{- end -}}
+
+{{/* How long a certificate is valid, and its key. */}}
+{{- define "ovn.keys" -}}
+duration: 2160h
+privateKey:
+  algorithm: ECDSA
+  size: 256
+  rotationPolicy: Always
+revisionHistoryLimit: 2
 {{- end -}}
 
 {{/* Pod fields that keep a program from everything it does not need. */}}
@@ -72,5 +77,47 @@ tolerations:
 - --etcd-cafile=/etc/ectobase/etcd/ca.crt
 - --etcd-certfile=/etc/ectobase/etcd/tls.crt
 - --etcd-keyfile=/etc/ectobase/etcd/tls.key
+{{- end }}
+{{- end -}}
+
+{{/* The init container that loads kernel modules which are not in /sys/module yet: (list $ <modules> <whether the pod needs them>). */}}
+{{- define "ovn.loadModules" -}}
+{{- $root := index . 0 -}}
+{{- $v := $root.Values.node -}}
+- name: modules
+  image: {{ include "ectobase.image" (list $root $v.openvswitchImage) }}
+  imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+  command:
+    - /opt/ectobase/bin/sh
+    - {{ ternary "-euc" "-uc" (index . 2) }}
+    - for m; do [ -d "/sys/module/$m" ] || /opt/ectobase/bin/modprobe "$m"; done{{ if not (index . 2) }}; true{{ end }}
+    - modules
+    {{- toYaml (index . 1) | nindent 4 }}
+  resources:
+    {{- toYaml $v.databaseResources | nindent 4 }}
+  securityContext:
+    privileged: true
+  volumeMounts:
+    - name: modules
+      mountPath: /lib/modules
+      readOnly: true
+    {{- if $v.hostNixStore }}
+    - name: nix-store
+      mountPath: /nix/store
+      readOnly: true
+    {{- end }}
+{{- end -}}
+
+{{/* Its volumes. */}}
+{{- define "ovn.moduleVolumes" -}}
+- name: modules
+  hostPath:
+    path: {{ .Values.node.modulesPath }}
+    type: Directory
+{{- if .Values.node.hostNixStore }}
+- name: nix-store
+  hostPath:
+    path: /nix/store
+    type: Directory
 {{- end }}
 {{- end -}}

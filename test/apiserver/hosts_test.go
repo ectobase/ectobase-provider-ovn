@@ -89,6 +89,7 @@ func TestManyHosts(t *testing.T) {
 	for i := range n {
 		name := "a." + hostNumber(i)
 		all = append(all, &dataplanev1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: dataplanev1alpha1.HostStateSpec{VPCs: vpcsOf(i)}},
+			&dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: name}},
 			&dataplanev1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: dataplanev1alpha1.TunnelHostSpec{Address: fmt.Sprintf("10.1.%d.%d", i/250, i%250+1)}})
 	}
 	var wg sync.WaitGroup

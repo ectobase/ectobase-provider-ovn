@@ -6,9 +6,11 @@ package node
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
@@ -32,11 +34,13 @@ type look struct {
 	// since is when it began to need less than it has, and most is how many ports it needed at most since then.
 	since time.Time
 	most  int
+	// asks is how many ports it had when it needed more pieces of the provider, or 0.
+	asks int32
 }
 
 // growAlways gives VMs more ports as they need them. It looks at those that are busy, and every now and then at all.
 func (n *Node) growAlways(ctx context.Context) {
-	if n.cfg.Translator == nil || !n.cfg.NAT.On() {
+	if n.cfg.Translator == nil {
 		return
 	}
 	var last time.Time
@@ -61,10 +65,8 @@ func (n *Node) growWays(ctx context.Context, all bool, now time.Time) {
 	if w == nil || n.unsure {
 		return // a pass of apply comes first
 	}
-	n.mu.Lock()
-	r := n.rec.NAT.Clone()
-	n.mu.Unlock()
-	switch again, err := n.grow(ctx, r, w, all, now); {
+	r, p := n.held()
+	switch again, err := n.grow(ctx, r, p, w, all, now); {
 	case err != nil:
 		n.blind, n.unsure = err, true
 		n.compare() // it may be that a step was not done
@@ -76,14 +78,13 @@ func (n *Node) growWays(ctx context.Context, all bool, now time.Time) {
 	default:
 		n.blind = nil
 	}
-	n.mu.Lock()
-	r = n.rec.NAT.Clone()
-	n.mu.Unlock()
-	n.tellWays(n.sayWays(r, w))
+	r, p = n.held()
+	says, counts := n.sayWays(r, p, w)
+	n.tellWays(says, counts, n.needs(w), n.leavesBy(w))
 }
 
 // grow says whether somebody got a first block.
-func (n *Node) grow(ctx context.Context, r *nat.Record, w *ways, all bool, now time.Time) (first bool, err error) {
+func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all bool, now time.Time) (first bool, err error) {
 	t, c := n.cfg.Translator, n.cfg.NAT
 	var of []nat.From
 	if !all {
@@ -99,14 +100,19 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, w *ways, all bool, now t
 	if err != nil {
 		return false, err
 	}
-	was := n.translation(r, w)
+	was := n.translation(r, p.open(), w)
 	r.Expire(up, c.Wait)
 	// Who has nothing comes first: else those that have some could take each one that gets free.
 	first = n.firstBlocks(r, w)
 
 	empty := map[nat.Block]bool{} // these go back
 	looked, sides, shares := map[side]look{}, bySide(r), map[nat.Block]int{}
+	maps.Copy(sides, p.bySide())
 	for _, l := range w.leavers {
+		c := c
+		if l.dedicated { // the provider knows the most, and here only what is too much matters
+			c.StartPorts, c.MaxPorts = int(dataplane.SmallestPiece), int(dataplane.LargestPiece)
+		}
 		for _, v4 := range []bool{true, false} {
 			a, _ := l.address(v4)
 			s := side{l.attachment, v4}
@@ -133,11 +139,15 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, w *ways, all bool, now t
 				}
 			}
 			if rests && c.More(open, most) > 0 {
-				n.rest(r, s, nil)
+				n.rest(r, p, s, nil)
 				rests, open = false, sizes(has)
 			}
 			is := look{since: before.since, most: max(before.most, most)}
-			if size := c.More(open, most); size > 0 {
+			if size := c.More(open, most); size > 0 && l.dedicated {
+				if is.asks = int32(open); is.asks == before.asks { //nolint:gosec // few
+					is.lacks = v1alpha1.WayOutNoMoreBlocks // it asked before, and got none
+				}
+			} else if size > 0 {
 				given := false
 				if w.why == "" {
 					_, given = r.Give(c.Room(w.host.Out, v4), size, l.owner())
@@ -161,12 +171,15 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, w *ways, all bool, now t
 			case is.since.IsZero(), len(c.Spare(has, is.most)) == 0:
 				is.since, is.most = now, most
 			case now.Sub(is.since) >= c.Idle:
-				n.rest(r, s, c.Spare(has, is.most))
+				n.rest(r, p, s, c.Spare(has, is.most))
 				is.since, is.most = now, most
 			}
 			looked[s] = is
 			// This look counted them, so it does not matter that the kernel forgets who is busy when their rules change.
-			if has = r.Of(l.attachment, v4); len(has) > 1 {
+			if !l.dedicated {
+				has = r.Of(l.attachment, v4)
+			}
+			if len(has) > 1 {
 				for _, b := range has {
 					shares[b.Block] = b.Share(use.Full[b.Block])
 				}
@@ -175,13 +188,18 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, w *ways, all bool, now t
 	}
 	n.looked, n.shares = looked, shares
 
-	if err := n.keepWays(r); err != nil {
+	if err := n.keepWays(r, p); err != nil {
 		return false, err
 	}
 	less := r.Clone()
 	stays := func(l nat.Lease) bool { return !empty[l.Block] }
 	less.Release(up, stays)
-	is := n.translation(less, w)
+	goes := func(x piece) bool { l, ok := x.lease(); return ok && empty[l.Block] }
+	fewer := p.clone()
+	if fewer != nil {
+		fewer.close(goes)
+	}
+	is := n.translation(less, fewer.open(), w)
 	if slices.Equal(was.Mappings, is.Mappings) {
 		return first, nil
 	}
@@ -195,17 +213,22 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, w *ways, all bool, now t
 		return false, err
 	}
 	r.Release(up, stays)
-	return first, n.keepWays(r)
+	return first, n.keepWays(r, fewer)
 }
 
 // rest has these blocks of a side rest, and no others of it.
-func (n *Node) rest(r *nat.Record, s side, these map[nat.Block]bool) {
+func (n *Node) rest(r *nat.Record, p *ports, s side, these map[nat.Block]bool) {
 	r.Rest(func(l nat.Lease) bool {
 		if l.Attachment != s.attachment || l.Address.Is4() != s.v4 {
 			return l.Rests
 		}
 		return these[l.Block]
 	})
+	for i, x := range p.open() {
+		if l, ok := x.lease(); ok && l.Attachment == s.attachment && l.Address.Is4() == s.v4 {
+			p.Open[i].Idle = these[l.Block]
+		}
+	}
 }
 
 // bySide are the blocks of each.

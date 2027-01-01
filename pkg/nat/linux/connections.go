@@ -16,6 +16,7 @@ import (
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
+	"github.com/ectobase/ectobase-provider-ovn/internal/nft"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
@@ -55,18 +56,6 @@ type connection struct {
 // translated: answers do not go to the VM's own address.
 func (c *connection) translated() bool { return c.public != c.inner }
 
-// attributes calls f for each. The type comes without its flags.
-func attributes(b []byte, f func(kind uint16, value, whole []byte)) {
-	for len(b) >= 4 {
-		size := int(binary.NativeEndian.Uint16(b))
-		if size < 4 || size > len(b) {
-			return
-		}
-		f(binary.NativeEndian.Uint16(b[2:])&0x3fff, b[4:size], b[:size])
-		b = b[min(len(b), (size+3)&^3):]
-	}
-}
-
 type tuple struct {
 	source, to         netip.Addr
 	protocol           uint8
@@ -82,12 +71,12 @@ func tupleOf(b []byte) (t tuple) {
 		}
 		return binary.BigEndian.Uint16(v)
 	}
-	attributes(b, func(kind uint16, v, _ []byte) {
+	nft.Attributes(b, func(kind uint16, v, _ []byte) {
 		switch kind {
 		case ctaZone:
 			t.zone = port(v)
 		case ctaIP:
-			attributes(v, func(kind uint16, v, _ []byte) {
+			nft.Attributes(v, func(kind uint16, v, _ []byte) {
 				switch a, _ := netip.AddrFromSlice(v); kind {
 				case ctaSource4, ctaSource6:
 					t.source = a
@@ -96,7 +85,7 @@ func tupleOf(b []byte) (t tuple) {
 				}
 			})
 		case ctaProto:
-			attributes(v, func(kind uint16, v, _ []byte) {
+			nft.Attributes(v, func(kind uint16, v, _ []byte) {
 				switch kind {
 				case ctaNumber:
 					t.protocol = v[0]
@@ -120,16 +109,16 @@ func read(m []byte) *connection {
 	}
 	c := &connection{family: m[0]}
 	var reply []byte
-	attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, whole []byte) {
+	nft.Attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, whole []byte) {
 		switch kind {
 		case ctaOriginal:
 			c.original = whole
 		case ctaReply:
 			reply = v
 		case ctaState:
-			attributes(v, func(kind uint16, v, _ []byte) {
+			nft.Attributes(v, func(kind uint16, v, _ []byte) {
 				if kind == ctaTCP {
-					attributes(v, func(kind uint16, v, _ []byte) {
+					nft.Attributes(v, func(kind uint16, v, _ []byte) {
 						if kind == ctaTCPState && len(v) > 0 {
 							c.over = v[0] == stateTimeWait || v[0] == stateClose
 						}

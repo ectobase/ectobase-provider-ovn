@@ -27,17 +27,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // follower keeps copies of what the provider tells this host: its HostState, the History, all
-// TunnelHosts, and for each VPC of the HostState its VPCState, its Endpoints, its GroupStates and its BalancerStates.
+// TunnelHosts, its HostPorts, and for each VPC of the HostState its VPCState, its Endpoints, its GroupStates and its BalancerStates.
 type follower struct {
 	host string
 	api  client.WithWatch
 	// changed is called after each change, orders after each one of the own HostState.
 	changed, orders func()
+	// quick: it asks a server that does not answer again within 2 seconds, and not only after up to a minute.
+	quick bool
 	// changes counts what changed in the copies.
 	changes atomic.Uint64
 
@@ -45,14 +48,21 @@ type follower struct {
 	history    string // that the feeds below were started in
 	histories  *feed
 	own, hosts *feed
+	ports      *feed                  // the own HostPorts
 	vpcs       map[types.UID][4]*feed // VPCState, Endpoints, GroupStates and BalancerStates
 }
 
-// Mapper knows the kinds that a host reads, so that the agent starts without asking the API server.
+// Mapper knows the kinds that a host or a forwarder reads, so that the agent starts without asking the API server.
 func Mapper() meta.RESTMapper {
 	m := meta.NewDefaultRESTMapper(nil)
 	for _, k := range []string{"HostState", "TunnelHost", "VPCState", "Endpoint", "GroupState", "BalancerState"} {
 		m.Add(v1alpha1.SchemeGroupVersion.WithKind(k), meta.RESTScopeRoot)
+	}
+	// Its plural is the same, which the mapper does not guess.
+	ports := v1alpha1.SchemeGroupVersion.WithResource("hostports")
+	m.AddSpecific(v1alpha1.SchemeGroupVersion.WithKind("HostPorts"), ports, ports, meta.RESTScopeRoot)
+	for _, k := range []string{"Forwarder", "AddressPool"} {
+		m.Add(ovnv1alpha1.SchemeGroupVersion.WithKind(k), meta.RESTScopeRoot)
 	}
 	m.Add(recordv1alpha1.SchemeGroupVersion.WithKind("History"), meta.RESTScopeRoot)
 	return m
@@ -107,6 +117,12 @@ func (c counted) put(o any, put func(any) error) error {
 	if now, is := o.(*v1alpha1.HostState); had && ok && is && before.UID == now.UID && equality.Semantic.DeepEqual(before.Spec, now.Spec) {
 		return err
 	}
+	// It also writes that of its HostPorts.
+	if before, ok := old.(*v1alpha1.HostPorts); had && ok {
+		if now, is := o.(*v1alpha1.HostPorts); is && before.UID == now.UID && equality.Semantic.DeepEqual(before.Spec, now.Spec) {
+			return err
+		}
+	}
 	c.changed()
 	return err
 }
@@ -150,6 +166,9 @@ func (f *follower) feed(ctx context.Context, what string, one client.Object, lis
 	opts := cache.ReflectorOptions{Name: what}
 	if anew {
 		opts.Backoff = HistoryBackoff()
+	}
+	if f.quick {
+		opts.Backoff = &backoff.Backoff{Duration: 500 * time.Millisecond, Cap: 2 * time.Second, Steps: 10, Factor: 2, Jitter: 0.2}
 	}
 	read := func() copied {
 		ctx, end := context.WithCancel(ctx)
@@ -196,7 +215,7 @@ func (f *follower) hostState() *v1alpha1.HostState {
 func (f *follower) feedsLocked() []*feed {
 	var all []*feed
 	if f.own != nil {
-		all = append(all, f.own, f.hosts)
+		all = append(all, f.own, f.hosts, f.ports)
 	}
 	for _, v := range f.vpcs {
 		all = append(all, v[:]...)
@@ -214,6 +233,23 @@ func (f *follower) hostStateLocked() *v1alpha1.HostState {
 	return nil
 }
 
+// hostPorts returns the own HostPorts, or nil.
+func (f *follower) hostPorts() *v1alpha1.HostPorts {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hostPortsLocked()
+}
+
+func (f *follower) hostPortsLocked() *v1alpha1.HostPorts {
+	if f.ports == nil {
+		return nil
+	}
+	for _, o := range f.ports.items.List() {
+		return o.(*v1alpha1.HostPorts)
+	}
+	return nil
+}
+
 // tend starts and stops feeds, so that they fit the History and the VPCs of the HostState.
 func (f *follower) tend(ctx context.Context) {
 	f.mu.Lock()
@@ -227,6 +263,7 @@ func (f *follower) tend(ctx context.Context) {
 		f.history, f.vpcs = id, map[types.UID][4]*feed{}
 		f.own = f.feed(ctx, "the HostState", &v1alpha1.HostState{}, &v1alpha1.HostStateList{}, named(f.host), f.orders)
 		f.hosts = f.feed(ctx, "the TunnelHosts", &v1alpha1.TunnelHost{}, &v1alpha1.TunnelHostList{}, fields.Everything(), none)
+		f.ports = f.feed(ctx, "the HostPorts", &v1alpha1.HostPorts{}, &v1alpha1.HostPortsList{}, named(f.host), none)
 	}
 	var want []types.UID
 	if hs := f.hostStateLocked(); hs != nil {
@@ -299,6 +336,8 @@ type seen struct {
 	uid     types.UID
 	vpcs    map[types.UID]ovnlocal.VPC
 	hosts   map[string]v1alpha1.TunnelHostSpec
+	// ports are the pieces of this host. Nil: the provider has no HostPorts for it.
+	ports *v1alpha1.HostPortsSpec
 	// missing are the VPCs that are not read yet.
 	missing []types.UID
 }
@@ -321,7 +360,7 @@ func (f *follower) see() (*seen, error) {
 	for _, d := range f.feedsLocked() {
 		v := d.version()
 		if v == "" {
-			if d == f.own || d == f.hosts {
+			if d == f.own || d == f.hosts || d == f.ports {
 				return nil, fmt.Errorf("the provider's API did not say %s yet", d.what)
 			}
 			continue
@@ -350,6 +389,9 @@ func (f *follower) see() (*seen, error) {
 	for _, o := range f.hosts.items.List() {
 		h := o.(*v1alpha1.TunnelHost)
 		s.hosts[h.Name] = h.Spec
+	}
+	if p := f.hostPortsLocked(); p != nil {
+		s.ports = &p.Spec
 	}
 	for uid, d := range f.vpcs {
 		if slices.Contains(s.missing, uid) {

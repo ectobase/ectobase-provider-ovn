@@ -172,6 +172,9 @@ func (l *Local) closeOthers(ctx context.Context, open []port) error {
 	}))...)
 }
 
+// ErrNoBridge: Open vSwitch never had the bridge of OVN, so nothing of it is in effect, and it takes no ports yet.
+var ErrNoBridge = errors.New("open vSwitch has no br-int yet: ovn-controller makes it")
+
 func (l *Local) bridge(ctx context.Context) (*ovsBridge, error) {
 	bridges, err := list[ovsBridge](ctx, l.ovs)
 	if err != nil {
@@ -182,7 +185,7 @@ func (l *Local) bridge(ctx context.Context) (*ovsBridge, error) {
 			return &b, nil
 		}
 	}
-	return nil, errors.New("open vSwitch has no br-int yet: ovn-controller makes it")
+	return nil, ErrNoBridge
 }
 
 func (l *Local) removePorts(ctx context.Context, which func(ovsPort) bool) error {

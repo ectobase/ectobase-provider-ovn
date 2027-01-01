@@ -54,7 +54,7 @@ apiserver:
   # ca.crt. It may have several certificates, also of a PKI that is not yours, and a change counts without a restart. Nothing else
   # counts from these CAs, so none of them may be the CA for providers, that of a cell, or that of central's front proxy. With that of
   # a cell, all hosts of the cell are shut out, and the log of the API server says so, with the name of the cell. Empty: there are
-  # no forwarders. Nothing uses them yet.
+  # no forwarders, and no NATGateway with public addresses of its own gets ready.
   forwarderCASecret: ""
   # The flags of ectobase-ovn-apiserver, by name.
   flags:
@@ -102,6 +102,12 @@ controller:
     metrics-bind-address: "0"
     # The MTU of the VMs: that of the network between the hosts, less 58 for Geneve over IPv4 and 78 over IPv6.
     mtu: 1422
+    # The ports of the public addresses of a NATGateway (type Dedicated), as nat.startPorts and nat.maxPorts of a cell are for shared NAT:
+    # how many an interface has at first, and at most. nat-wait: how long nobody else gets ports that were closed, as answers may
+    # still come from outside. One that is later than that can reach the next VM that has them.
+    nat-max-ports: 4096
+    nat-start-ports: 64
+    nat-wait: 10m
     # That of core's controller manager.
     provider-lease-namespace: ectobase-system
     resync-interval: 10s
@@ -125,6 +131,24 @@ node:
   # - name: host-1
   #   node: worker-1
   #   tunnelAddress: 10.0.0.11
+  # The machines that pass on packets between the hosts and the outside, for VPCs with public addresses of their own
+  # (docs/install.md says what they need, and how a router runs the same). Each name is that of a Forwarder. On the node
+  # of a host its agent does both, so give no tunnelAddress there. vrf: the VRF with the way to the outside, if it is not
+  # in the main table. flags: those of node.flags that differ on this machine, also for the host on it.
+  forwarders: []
+  # - name: edge-1
+  #   node: worker-9
+  #   tunnelAddress: 10.0.0.19
+  #   vrf: ""
+  #   flags: {}
+  # With certManager.enabled: the Issuer in this namespace with the CA for forwarders, which makes their certificates.
+  # Without it somebody else fills a Secret for each, <release>-forwarder-<name>-tls with tls.crt and tls.key: the name
+  # forwarder:<name>, from one of the CAs of apiserver.forwarderCASecret.
+  forwarderIssuer: ""
+  # An init container sets net.ipv4.fib_multipath_hash_policy and that of IPv6 to 1, if they are 0. Only then the connections of a
+  # VM to one address spread over several forwarders. It counts for all that the machine sends. false: the operating system does
+  # it, and the agent says if it is missing.
+  multipathHashPolicy: true
   tolerations: []
   # So that a full host does not evict them. The VMs have no network without Open vSwitch.
   priorityClassName: system-node-critical
@@ -143,6 +167,13 @@ node:
     # Of the agent: how much of the way out is in use (docs/operate.md). It binds on the host.
     metrics-bind-address: "0"
     ovn-timeout: 30s
+    # How a host looks at the forwarders, and a forwarder at its next routers and the hosts (docs/operate.md). One that is lost is left after
+    # probe-failure-threshold times probe-period and probe-timeout. The same everywhere, also on routers.
+    probe-failure-threshold: 3
+    probe-period: 500ms
+    probe-retry-interval: 100ms
+    probe-success-threshold: 10
+    probe-timeout: 400ms
     # Well below controller.flags.contact-timeout.
     renew-interval: 4s
     state-dir: /var/lib/ectobase-ovn
@@ -203,5 +234,6 @@ nat:
   # How many interfaces have to get out at once. If the values above are not enough for that, no VM of the host gets
   # out, and its HostState says which would be.
   vmsPerHost: 24
-  # Private ranges that VMs may reach by it, as prefixes. Never the hosts themselves.
+  # Private ranges that VMs may reach by it, as prefixes. Never the hosts themselves. This one also counts with enabled: false, for
+  # VPCs with public addresses of their own (type Dedicated).
   allowPrivate: []

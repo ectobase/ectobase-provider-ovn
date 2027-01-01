@@ -1,7 +1,7 @@
 # Copyright ectobase contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# The machines of make test-install and make test-hosts: a Kubernetes (k3s) with core and this provider from
+# The machines of make test-install, test-hosts and test-forwarders: a Kubernetes (k3s) with core and this provider from
 # their charts. All images are in them before they start, so nothing is pulled.
 #
 #   kube    central, a cell and its host in one
@@ -58,8 +58,47 @@ let
       images = [ config.services.k3s.package.airgap-images ];
     };
   };
+  # To the router, for the forwarders and for it.
+  transit = n: {
+    ipv4.addresses = [ { address = "10.3.0.${toString n}"; prefixLength = 24; } ];
+    ipv6.addresses = [ { address = "fd03::${toString n}"; prefixLength = 64; } ];
+  };
+  # The numbers that the test driver gives edge1, edge2 and edge3, as their names come first.
+  edges = [ "1" "2" "3" ];
+  # What every forwarder needs of its machine: docs/install.md.
+  edge = { config, ... }: {
+    virtualisation.vlans = lib.mkForce [ 1 3 ];
+    networking = {
+      interfaces.eth2 = lib.mkForce (transit config.virtualisation.test.nodeNumber);
+      # Its own way out, and not that of QEMU.
+      dhcpcd.enable = lib.mkForce false;
+      defaultGateway = { address = "10.3.0.254"; interface = "eth2"; };
+      defaultGateway6 = { address = "fd03::254"; interface = "eth2"; };
+      firewall.enable = false;
+    };
+    boot.kernel.sysctl = { "net.ipv4.ip_forward" = lib.mkDefault 1; "net.ipv6.conf.all.forwarding" = lib.mkDefault 1; };
+    services.frr = {
+      bgpd.enable = true;
+      config = builtins.readFile ../../deploy/router/frr.conf.example;
+    };
+    environment.systemPackages = with pkgs; [ nftables tcpdump curl ];
+  };
+  # A router that runs the forwarder with this program for compose files.
+  container = compose: { ... }: {
+    virtualisation = {
+      memorySize = 768;
+      diskSize = 4096;
+    };
+    boot.kernelModules = [ "openvswitch" "geneve" "nft_tproxy" ];
+    environment.systemPackages = [ compose ];
+    environment.etc."forwarder/compose.yaml".source = ../../deploy/router/compose.yaml;
+    environment.variables = {
+      TAG = packages.image-ectobase-ovn-node.imageTag;
+      IMAGES = lib.concatStringsSep " " [ packages.image-ectobase-ovn-node packages.image-ectobase-ovn-openvswitch packages.image-ectobase-ovn-ovn ];
+    };
+  };
 in
-{
+rec {
   kube = { ... }: {
     imports = [ k3s ];
     virtualisation = {
@@ -124,6 +163,67 @@ in
     };
   };
 
+
+  # The machines of make test-forwarders. Each has one network to the hosts, where the tunnels are, and one to the router (10.3.0.0/24
+  # and fd03::/64). The router is the outside too: its address 203.0.113.200 and 2001:db8:5::200 answers, on port 7000 with who asks, on
+  # 7001 also late, and on 80 with a large file.
+  #
+  #   edge1   a node of the Kubernetes, with the chart
+  #   edge2   a router with Podman, edge3 one with Docker: deploy/router
+  #   router  FRR, with a path by each of them
+  edge1 = { ... }: {
+    imports = [ node edge ];
+    virtualisation.memorySize = lib.mkForce 1024;
+  };
+  edge2 = { ... }: {
+    imports = [ edge (container pkgs.podman-compose) ];
+    virtualisation.podman.enable = true;
+    # It starts the containers again after a start of the machine, as Docker does by itself.
+    systemd.services.podman-restart.wantedBy = [ "multi-user.target" ];
+  };
+  edge3 = { ... }: {
+    imports = [ edge (container pkgs.docker-compose) ];
+    virtualisation.docker.enable = true;
+    environment.systemPackages = [ pkgs.iptables ];
+  };
+  router = { ... }: {
+    virtualisation = {
+      memorySize = 384;
+      vlans = [ 3 ];
+    };
+    networking = {
+      interfaces.eth1 = transit 254;
+      interfaces.lo = {
+        ipv4.addresses = [ { address = "203.0.113.200"; prefixLength = 32; } ];
+        ipv6.addresses = [ { address = "2001:db8:5::200"; prefixLength = 128; } ];
+      };
+      firewall.enable = false;
+    };
+    boot.kernel.sysctl = {
+      "net.ipv4.ip_forward" = 1;
+      "net.ipv6.conf.all.forwarding" = 1;
+      "net.ipv4.fib_multipath_hash_policy" = 1;
+      "net.ipv6.fib_multipath_hash_policy" = 1;
+    };
+    services.frr = {
+      bgpd.enable = true;
+      config = lib.concatLines ([
+        "router bgp 65000"
+        "no bgp ebgp-requires-policy"
+        "bgp bestpath as-path multipath-relax"
+        "timers bgp 1 3"
+      ] ++ lib.concatMap (n: [ "neighbor 10.3.0.${n} remote-as 65001" "neighbor fd03::${n} remote-as 65001" ]) edges
+      ++ [ "address-family ipv4 unicast" "maximum-paths 3" ] ++ map (n: "no neighbor fd03::${n} activate") edges
+      ++ [ "exit-address-family" "address-family ipv6 unicast" "maximum-paths 3" ] ++ map (n: "neighbor fd03::${n} activate") edges);
+    };
+    environment.systemPackages = [ pkgs.nftables pkgs.tcpdump (pkgs.writeShellScriptBin "carry" ''exec ${carry} "$@"'') ];
+    systemd.services = lib.mapAttrs (_: command: { wantedBy = [ "multi-user.target" ]; serviceConfig.ExecStart = command; }) {
+      answers = "${carry} serve 7000 -";
+      late = "${carry} late 7001 20";
+      files = "${pkgs.busybox}/bin/httpd -f -p 80 -h ${pkgs.runCommand "files" { } "mkdir $out; seq 1000000 > $out/large; md5sum < $out/large > $out/sum"}";
+    };
+  };
+
   # On the machine kube only: the registry with the disk of the guests, which pods too find by the name of the
   # node, and the test.
   hosts = { nodes, ... }: {
@@ -139,7 +239,7 @@ in
     systemd.tmpfiles.rules = [ "d /var/lib/registry 0755" ];
     # The addresses of each host on the network outside.
     environment.etc.ways.text = lib.concatStrings (lib.mapAttrsToList (host: node: let n = toString nodes.${node}.virtualisation.test.nodeNumber; in "${host} 203.0.113.${n} 2001:db8:5::${n}\n") { host-1 = "kube"; host-2 = "hostb"; });
-    environment.systemPackages = [ core.ectoctl pkgs.oras (script "test-hosts") ];
+    environment.systemPackages = [ core.ectoctl pkgs.oras (script "test-hosts") (script "test-forwarders") ];
     environment.variables = {
       CH = "${chSource}/deploy/helm/ectobase-provider-cloud-hypervisor";
       CH_TAG = ch.image-ectobase-ch-machineruntime.imageTag;

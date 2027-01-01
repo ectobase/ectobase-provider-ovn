@@ -584,7 +584,7 @@ func TestNATGateway(t *testing.T) {
 		"another VPC":             {func(s *NATGatewaySpec) { s.VPCRef.Name = "other" }, "", "spec.vpcRef"},
 		"no VPC":                  {func(s *NATGatewaySpec) { s.VPCRef.Name = "" }, "spec.vpcRef.name: Required", "spec.vpcRef"},
 		"no type":                 {func(s *NATGatewaySpec) { s.Type = "" }, "spec.type: Required", "spec.type"},
-		"a type that we have not": {func(s *NATGatewaySpec) { s.Type = "Dedicated" }, "spec.type: Unsupported", "spec.type"},
+		"a type that we have not": {func(s *NATGatewaySpec) { s.Type = "Static" }, "spec.type: Unsupported", "spec.type"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := gateway()

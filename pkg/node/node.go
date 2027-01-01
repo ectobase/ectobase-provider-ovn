@@ -44,6 +44,7 @@ type Local interface {
 	Unlimited(ctx context.Context) (string, error)
 	Close(ctx context.Context, attachment, tap string) error
 	Health(ctx context.Context) ([]v1alpha1.Checked, error)
+	Answers(ctx context.Context) error
 }
 
 // Taps are the agent's taps. Their names begin with TapPrefix.
@@ -91,6 +92,13 @@ type Config struct {
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
 	// it is not ready, and tries again.
 	Patience time.Duration
+	// Look asks the forwarders with these numbers whether they answer through the tunnel, and returns those that do. After
+	// retry it asks those again that did not. It is called again and again. nil: all of them count as well.
+	Look func(ctx context.Context, forwarders []int32, retry time.Duration) ([]int32, error)
+	// Probes are these looks. Default DefaultProbes.
+	Probes Probes
+	// Forwarder says which port edge0 has, if this machine is a forwarder too. nil: it is none.
+	Forwarder func() ovnlocal.PublicPort
 	// BootID names this boot of the host. Default: the kernel's.
 	BootID func() (string, error)
 	Log    logr.Logger
@@ -152,6 +160,8 @@ type effect struct {
 	changes, taps uint64
 	vpcs          map[types.UID]ovnlocal.VPC
 	broken        map[types.UID]error // those of vpcs that could not be written
+	// ports: the host has all that its HostPorts says, and nothing else of that kind.
+	ports bool
 }
 
 // Node is the agent.
@@ -187,6 +197,7 @@ type Node struct {
 	// wayOut is what there is to say of the way out. waysKnown: what was translated before the agent started is in the record.
 	wayOut    *v1alpha1.WayOutStatus
 	counts    []wayCounts // the same in numbers, for each family
+	by        *wayForwarders
 	waysKnown bool
 	// blocks is for what follows, and is held while blocks of ports are given out, taken back and translated. It is not held while
 	// OVN is waited for: then VMs may need more too. Take it before mu.
@@ -198,10 +209,16 @@ type Node struct {
 	looked map[side]look
 	shares map[nat.Block]int // of new connections, for those that have several blocks
 	blind  error
+	// answers is how the forwarders answer, by their numbers. Nil: nobody looked yet.
+	answers map[int32]*steady
+	// asked are the interfaces that need more pieces. Also for mu.
+	asked []v1alpha1.PortsNeed
 	// turned is closed, and replaced, when effect or trouble changes.
 	turned chan struct{}
 	// closing are the orders to close that are being carried out.
 	closing map[string]bool
+	// unclosed is why pieces that have to be closed may still be open, or nil.
+	unclosed error
 	// over are attachments that were closed, and that the record keeps from every later State.
 	over []string
 	// begun is the UID of the HostState, once a state is in effect in which this host is dropped for it: so
@@ -215,6 +232,9 @@ func New(cfg Config) (*Node, error) {
 		if *d <= 0 {
 			*d = def
 		}
+	}
+	if cfg.Probes == (Probes{}) {
+		cfg.Probes = DefaultProbes
 	}
 	if cfg.BootID == nil {
 		cfg.BootID = bootID
@@ -259,7 +279,7 @@ func New(cfg Config) (*Node, error) {
 func (n *Node) Run(ctx context.Context) {
 	n.follow.run(ctx)
 	var wg sync.WaitGroup
-	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.growAlways, n.checkAlways, n.reportAlways} {
+	for _, loop := range []func(context.Context){n.connect, n.obeyAlways, n.applyAlways, n.growAlways, n.lookAlways, n.checkAlways, n.reportAlways} {
 		wg.Go(func() { loop(ctx) })
 	}
 	wg.Wait()
@@ -458,10 +478,13 @@ func (n *Node) applyAlways(ctx context.Context) {
 		}
 		if err != nil {
 			n.say(err.Error())
-		} else {
-			n.say("")
+			return err
 		}
-		return err
+		n.say("")
+		// Until what the provider took from this host is closed, it waits for that. The VMs of the host do not.
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.unclosed
 	})
 }
 
@@ -470,6 +493,12 @@ func (n *Node) compare() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.taps++
+}
+
+// Again has everything looked at now. The forwarder of this machine calls it when its port changed.
+func (n *Node) Again() {
+	n.compare()
+	n.work.ring()
 }
 
 // repeat calls f after each ring, and when it is due: every so often, and a second after an error. Rings do not put that
@@ -497,6 +526,18 @@ func repeat(ctx context.Context, b bell, every time.Duration, f func(due bool) e
 	}
 }
 
+// filled lets ovn-controller start once OVN's databases have everything. err is that of Apply. Without a bridge there is no flow that
+// could get lost, and ovn-controller is who makes it: so it does not wait for the ports.
+func filled(ctx context.Context, file string, local Local, err error) error {
+	if file == "" || err != nil && !errors.Is(err, ovnlocal.ErrNoBridge) {
+		return err
+	}
+	if not := local.Filled(ctx); not != nil {
+		return errors.Join(err, not)
+	}
+	return errors.Join(err, os.WriteFile(file, nil, 0o600))
+}
+
 // apply brings OVN to what the provider says, unless it is there already, and waits until it is in effect.
 func (n *Node) apply(ctx context.Context) error {
 	local, err := n.ovn()
@@ -513,7 +554,7 @@ func (n *Node) apply(ctx context.Context) error {
 	if err != nil || done {
 		return err
 	}
-	w := n.beginWays(ctx, &want)
+	w := n.beginWays(ctx, &want, s.ports)
 	all := ctx
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.Patience)
 	defer cancel()
@@ -524,23 +565,13 @@ func (n *Node) apply(ctx context.Context) error {
 		err = n.helpedLocked(want, wrong)
 	}
 	n.mu.Unlock()
-	if err != nil {
+	if err := filled(ctx, n.cfg.Filled, local, err); err != nil {
 		return err
-	}
-	if n.cfg.Filled != "" {
-		if err := local.Filled(ctx); err != nil {
-			return err
-		}
-		if err := os.WriteFile(n.cfg.Filled, nil, 0o600); err != nil {
-			return err
-		}
 	}
 	if err := local.Settled(ctx); err != nil {
 		return err
 	}
-	if w != nil {
-		n.finishWays(all, w)
-	}
+	n.finishWays(all, w)
 	unlimited, err := local.Unlimited(ctx)
 	if err != nil {
 		return err
@@ -555,7 +586,10 @@ func (n *Node) apply(ctx context.Context) error {
 	// What the provider got wrong with a VPC is that VPC's. It has nothing left that the provider took back
 	// (ovnlocal.Mistakes), so the version counts as applied: else one VPC would keep all others from
 	// getting an address or a number again, and this host from being taken back in.
-	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs, broken: wrong.VPCs}
+	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs, broken: wrong.VPCs, ports: w.ports}
+	if n.unclosed = nil; !w.ports && s.ports != nil {
+		n.unclosed = cmp.Or(w.err, errors.New("the public ports of this host are not as the provider says"))
+	}
 	if flaw := flawOf(wrong, unlimited); flaw != n.flaw {
 		n.flaw = flaw
 		n.cfg.Log.Info("what is wrong with single VPCs or VMs", "now", flaw)
@@ -612,6 +646,10 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 		if v, there := n.effect.vpcs[uid]; there {
 			want.VPCs[uid] = v
 		}
+	}
+	want.Public.Host = publicPort(n.cfg.Host, want)
+	if n.cfg.Forwarder != nil {
+		want.Public.Forwarder = n.cfg.Forwarder()
 	}
 	for id, a := range n.rec.Attachments {
 		// The order may be here before the agent began with it, and an Endpoint that still names the
@@ -721,7 +759,7 @@ func (n *Node) sweep() error {
 func (n *Node) advance(s *seen) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if e := n.effect; e == nil || e.changes != s.changes || len(s.missing) > 0 || n.lost != nil {
+	if e := n.effect; e == nil || e.changes != s.changes || !e.ports || len(s.missing) > 0 || n.lost != nil {
 		return
 	}
 	if a := n.applied; a != nil && a.History == s.version.History && !older(a.ResourceVersion, s.version.ResourceVersion) {
@@ -765,7 +803,7 @@ func (n *Node) reportAlways(ctx context.Context) {
 	defer tick.Stop()
 	said := ""
 	for {
-		if err := n.report(ctx); err != nil && ctx.Err() == nil && err.Error() != said {
+		if err := errors.Join(n.report(ctx), n.reportPorts(ctx)); err != nil && ctx.Err() == nil && err.Error() != said {
 			said = err.Error()
 			n.cfg.Log.Error(err, "telling the provider how this host is")
 		} else if err == nil {

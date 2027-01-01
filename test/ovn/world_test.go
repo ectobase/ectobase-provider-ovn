@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,7 @@ type world struct {
 	locals     map[string]*ovnlocal.Local
 	links      map[string]*netlink.Handle
 	ways       map[string]map[types.UID]int // of each host, the numbers of the VPCs that have a way out
+	shared     map[string]ovnlocal.Public   // of each host, its ports at the switch public
 }
 
 var patience = 20 * time.Second
@@ -167,7 +169,7 @@ func (w *world) connect(h string) {
 
 // state is what the provider says to a host now: a copy.
 func (w *world) state(h string) ovnlocal.State {
-	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved)}
+	s := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{}, Hosts: maps.Clone(w.hosts), Taps: maps.Clone(w.taps[h]), Limits: maps.Clone(w.limits), Moved: maps.Clone(w.moved), Public: w.shared[h]}
 	for uid, v := range w.vpcs {
 		v.Endpoints = maps.Clone(v.Endpoints)
 		v.WayOut = w.ways[h][uid]
@@ -183,17 +185,20 @@ func (w *world) apply(hosts ...string) {
 		hosts = slices.Sorted(maps.Keys(w.locals))
 	}
 	var wg sync.WaitGroup
+	var failed atomic.Bool
 	for _, h := range hosts {
 		wg.Go(func() {
 			if wrong, err := w.locals[h].Apply(w.ctx(), w.state(h)); err != nil || len(wrong.VPCs) > 0 || wrong.Ports != nil {
 				w.t.Errorf("%s: apply: %v, %+v", h, err, wrong)
+				failed.Store(true)
 			} else if err := w.locals[h].Settled(w.ctx()); err != nil {
 				w.t.Errorf("%s: settled: %v", h, err)
+				failed.Store(true)
 			}
 		})
 	}
 	wg.Wait()
-	if w.t.Failed() {
+	if failed.Load() { // not if the test failed before: it cleans up with this, and has to go on
 		w.t.FailNow()
 	}
 }
