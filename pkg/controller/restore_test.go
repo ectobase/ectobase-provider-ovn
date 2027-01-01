@@ -494,7 +494,7 @@ func TestRestored(t *testing.T) {
 			went[strings.Join(strings.Split(k, "/")[2:4], "/")] = true
 		}
 	}
-	if got, want := slices.Sorted(maps.Keys(went)), []string{"dataplane.ovn.ectobase.dev/endpoints", "dataplane.ovn.ectobase.dev/hoststates", "dataplane.ovn.ectobase.dev/tunnelhosts", "record.ovn.ectobase.dev/interfacerecords"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(went)), []string{"dataplane.ovn.ectobase.dev/endpoints", "dataplane.ovn.ectobase.dev/hostports", "dataplane.ovn.ectobase.dev/hoststates", "dataplane.ovn.ectobase.dev/tunnelhosts", "record.ovn.ectobase.dev/interfacerecords"}; !slices.Equal(got, want) {
 		t.Fatalf("%v went, and not %v", got, want)
 	}
 }

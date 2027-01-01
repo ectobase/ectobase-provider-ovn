@@ -6,6 +6,7 @@
 package apiserver_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -45,8 +46,11 @@ const (
 
 // site is a central and the provider, shared by the tests. Each test has objects of its own.
 type site struct {
-	dir, binary string
-	scheme      *runtime.Scheme
+	api string // another package for the API server
+	// controllerPID is that of the last one that leader started.
+	controllerPID int
+	dir, binary   string
+	scheme        *runtime.Scheme
 	// CAs of central's front proxy, of the provider, of the hosts of the cells a and b, and of the forwarders.
 	front, own, a, b, edge *pkitest.CA
 	frontProxy             pkitest.Pair
@@ -100,7 +104,7 @@ func (s *site) start() {
 	s.dir, err = os.MkdirTemp("", "ovn-apiserver")
 	check(err)
 	s.binary = filepath.Join(s.dir, "ectobase-ovn-apiserver")
-	out, err := exec.Command("go", "build", "-o", s.binary, "../../cmd/ectobase-ovn-apiserver").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", s.binary, cmp.Or(s.api, "../../cmd/ectobase-ovn-apiserver")).CombinedOutput()
 	if err != nil {
 		panic(string(out))
 	}

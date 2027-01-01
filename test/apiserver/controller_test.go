@@ -181,6 +181,7 @@ func (s *site) leader(t *testing.T) (stop func()) {
 		"--cell-certificate-dir="+s.dir, "--known-cells="+filepath.Join(s.dir, "cells"), "--known-cells-configmap="+runtimev1alpha1.DefaultProviderLeaseNamespace+"/known-cells", "--health-probe-bind-address=0")
 	cmd.Stdout, cmd.Stderr = log, log
 	ok(t, cmd.Start())
+	s.controllerPID = cmd.Process.Pid
 	ended := false
 	stop = func() {
 		if !ended {

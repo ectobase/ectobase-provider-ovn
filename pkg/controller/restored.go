@@ -19,12 +19,13 @@ import (
 const historyKey = "/registry/record.ovn.ectobase.dev/histories/" + recordv1alpha1.HistoryName
 
 // ran is where it has what was so at the time of the backup and says nothing about now: which hosts take
-// part, and where which VM runs.
+// part, and where which VM runs. HostPorts is made anew from AddressPorts.
 var ran = []string{
 	"/registry/record.ovn.ectobase.dev/interfacerecords/",
 	"/registry/dataplane.ovn.ectobase.dev/endpoints/",
 	"/registry/dataplane.ovn.ectobase.dev/hoststates/",
 	"/registry/dataplane.ovn.ectobase.dev/tunnelhosts/",
+	"/registry/dataplane.ovn.ectobase.dev/hostports/",
 }
 
 // Restored begins a new life of the state in an etcd whose data comes from a backup. Nobody runs, and

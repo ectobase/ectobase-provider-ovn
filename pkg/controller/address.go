@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -64,6 +65,13 @@ func (n *network) addressUser(ctx context.Context, a *ovnv1alpha1.IPAddress) (bo
 			return there, err
 		}
 		o = &ovnv1alpha1.LoadBalancer{}
+	case kindGateway:
+		// Nobody else gets it before the last of its ports has waited, whatever became of the NATGateway.
+		if is, there, err := get(ctx, n.live, "", record.AddressPortsName(a.Status.Address), &recordv1alpha1.AddressPorts{}); err != nil || there && is.Spec.Owner == string(u.UID) {
+			return there, err
+		}
+		g, there, err := get(ctx, n.live, a.Namespace, u.Name, &ovnv1alpha1.NATGateway{})
+		return there && g.UID == u.UID && slices.Contains(g.Spec.Addresses, a.Name), err
 	}
 	o, there, err := get(ctx, n.live, a.Namespace, u.Name, o)
 	return there && o.GetUID() == u.UID, err
@@ -176,6 +184,8 @@ func (n *network) claimUsed(ctx context.Context, c *recordv1alpha1.Claim) (bool,
 		if o, there, err = get(ctx, n.live, ns, name, &ovnv1alpha1.Subnet{}); there && is(o, o.Status.ID) {
 			return true, nil
 		}
+	case kindHost, kindForwarder:
+		return n.numberUsed(ctx, c, kind, name)
 	case kindInterface:
 		var o *ovnv1alpha1.NetworkInterface
 		if o, there, err = get(ctx, n.live, ns, name, &ovnv1alpha1.NetworkInterface{}); there && is(o, o.Status.ID) {
@@ -190,6 +200,10 @@ func (n *network) claimUsed(ctx context.Context, c *recordv1alpha1.Claim) (bool,
 	}
 	if err != nil {
 		return true, err
+	}
+	if c.Spec.Scope == record.ScopePublic { // somebody has ports of it, or had some a moment ago
+		_, there, err = get(ctx, n.live, "", record.AddressPortsName(c.Spec.Value), &recordv1alpha1.AddressPorts{})
+		return there || err != nil, err
 	}
 	switch kind {
 	case kindAddress:

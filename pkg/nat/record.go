@@ -5,6 +5,7 @@ package nat
 
 import (
 	"maps"
+	"net/netip"
 	"slices"
 	"time"
 
@@ -16,7 +17,9 @@ const nobodyKnows = types.UID("?")
 
 // Owner is who a block is for.
 type Owner struct {
-	VPC types.UID `json:"vpc,omitempty"`
+	// Host is where the interface is, if one record has those of several hosts: the one of public addresses. Else it is empty.
+	Host string    `json:"host,omitempty"`
+	VPC  types.UID `json:"vpc,omitempty"`
 	// Interface is that of the VM, by the UID of its Endpoint. It stays the same when the VM starts again.
 	Interface types.UID `json:"interface,omitempty"`
 	// Attachment is one run of the interface.
@@ -151,29 +154,41 @@ const (
 )
 
 // cells are those of a room, for an interface or for nobody.
-func (r *Record) cells(room Block, who Owner) []cell {
-	all := make([]cell, room.Size()/smallest)
-	if r.Unknown != 0 {
-		for i := range all {
-			all[i] = waits
+func (r *Record) cells(room Block, who Owner) []cell { return r.cellsOf([]Block{room}, who)[0] }
+
+// cellsOf are those of each room. It looks at each lease once: a NATGateway may have 50,000.
+func (r *Record) cellsOf(rooms []Block, who Owner) [][]cell {
+	cells, at := make([][]cell, len(rooms)), map[netip.Addr][]int{}
+	for i, room := range rooms {
+		cells[i], at[room.Address] = make([]cell, room.Size()/smallest), append(at[room.Address], i)
+		if r.Unknown != 0 {
+			for j := range cells[i] {
+				cells[i][j] = waits
+			}
 		}
 	}
 	for _, l := range r.Leases {
-		if !l.overlaps(room) {
-			continue
-		}
-		is := waits
-		switch {
-		case l.taken():
-			is = taken
-		case who.Interface != "" && l.Interface == who.Interface && l.VPC == who.VPC:
-			is = own
-		}
-		for i := int(max(l.First, room.First)-room.First) / smallest; i < len(all) && i <= int(min(l.Last, room.Last)-room.First)/smallest; i++ {
-			all[i] = max(all[i], is)
+		for _, i := range at[l.Address] {
+			if l.overlaps(rooms[i]) {
+				r.mark(cells[i], rooms[i], l, who)
+			}
 		}
 	}
-	return all
+	return cells
+}
+
+// mark puts a lease into the cells of a room that it overlaps.
+func (r *Record) mark(cells []cell, room Block, l Lease, who Owner) {
+	is := waits
+	switch {
+	case l.taken():
+		is = taken
+	case who.Interface != "" && l.Interface == who.Interface && l.VPC == who.VPC && l.Host == who.Host:
+		is = own
+	}
+	for i := int(max(l.First, room.First)-room.First) / smallest; i < len(cells) && i <= int(min(l.Last, room.Last)-room.First)/smallest; i++ {
+		cells[i] = max(cells[i], is)
+	}
 }
 
 // Ports are how many of a room are in use, wait and are free. Fits is how many blocks of a size are free.
@@ -204,14 +219,11 @@ func (r *Record) Count(room []Block, size int) (n Ports) {
 
 // Give takes a block of this size for an interface, or the largest one that there is. It lies at a multiple of its size. It is one
 // that waits for the same interface, or else the lowest one, so that large ones stay whole. It is never one that waits for another
-// interface, also not of the same VPC: a late answer would reach the wrong VM.
+// interface, also not of the same VPC, and not for the same one on another host: a late answer would reach the wrong VM, or none.
 //
 // First call Release for what is gone. Else a VM that starts again takes one more, as its old one does not wait yet.
 func (r *Record) Give(room []Block, size int, who Owner) (b Block, ok bool) {
-	cells := make([][]cell, len(room))
-	for i := range room {
-		cells[i] = r.cells(room[i], who)
-	}
+	cells := r.cellsOf(room, who)
 	for ; size >= smallest && !ok; size /= 2 {
 		mine := false
 		for i := range room {
@@ -229,6 +241,10 @@ func (r *Record) Give(room []Block, size int, who Owner) (b Block, ok bool) {
 	}
 	if !ok {
 		return b, false
+	}
+	if !slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.overlaps(b) }) {
+		r.Leases = append(r.Leases, Lease{Block: b, Owner: who})
+		return b, true
 	}
 	// Of one that waited, the rest goes on waiting.
 	var all []Lease

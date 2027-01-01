@@ -42,9 +42,12 @@ import (
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/api/record"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/pkitest"
+	"github.com/ectobase/ectobase-provider-ovn/internal/porttest"
 	"github.com/ectobase/ectobase-provider-ovn/internal/storetest"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
 // The tests run all of the controller, with core's networkprovider in it, against the provider's
@@ -161,6 +164,11 @@ type world struct {
 	stop  func()
 	elect bool
 
+	// net is for tests of dedicated NAT, and nat how long the ports wait there.
+	net *porttest.Net
+	nat nat.Config
+	mtu int32
+
 	// down is held while the etcd is replaced: no API server runs then.
 	down sync.RWMutex
 }
@@ -181,8 +189,10 @@ func must(t testing.TB, err error) {
 }
 
 // newWorld has two cells with two hosts each: a/h1, a/h2, b/h1 and b/h2.
-func newWorld(t *testing.T) *world {
-	w := &world{T: t, own: storetest.Empty(t), central: admin("central"), cells: map[string]*cell{}, stop: func() {}}
+func newWorld(t *testing.T) *world { return newWorldWith(t, nil) }
+
+func newWorldWith(t *testing.T, net *porttest.Net) *world {
+	w := &world{T: t, net: net, own: storetest.Empty(t), central: admin("central"), cells: map[string]*cell{}, stop: func() {}}
 	for name := range servers {
 		empty(t, admin(name), name)
 	}
@@ -255,6 +265,9 @@ func (c *cell) host(name, address string) *agent {
 	w := c.w
 	h := &agent{w: w, c: c, name: dataplane.HostName(c.cc.Name, name), address: address, open: map[string]bool{}, ill: map[types.UID][]dataplanev1alpha1.Check{}, done: make(chan struct{})}
 	c.hosts[name] = h
+	if w.net != nil {
+		h.ports = w.net.Host(h.name, address)
+	}
 	c.cc.Status.Hosts = append(c.cc.Status.Hosts, computev1alpha1.CellHost{Name: name, UID: types.UID(name + "-uid")})
 	must(w, w.central.Status().Update(w.Context(), c.cc))
 	must(w, c.Create(w.Context(), &runtimev1alpha1.HostProviderStatus{ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -303,7 +316,7 @@ func (w *world) lead() {
 	if testing.Verbose() {
 		level = slog.LevelInfo
 	}
-	o := Options{Config: own, Central: rest.CopyConfig(servers["central"].Config), DisableLeaderElection: !w.elect, ResyncInterval: time.Second, CloseTimeout: 2 * time.Second, ContactTimeout: 2 * time.Second,
+	o := Options{Config: own, Central: rest.CopyConfig(servers["central"].Config), DisableLeaderElection: !w.elect, ResyncInterval: time.Second, CloseTimeout: 2 * time.Second, ContactTimeout: 2 * time.Second, NAT: w.nat, MTU: w.mtu,
 		Log: slog.New(slog.NewTextHandler(output{w.T}, &slog.HandlerOptions{Level: level})),
 	}
 	o.Cells.BindFlags(flag.NewFlagSet("", flag.PanicOnError)) // its limits have no other name
@@ -365,6 +378,8 @@ type agent struct {
 	stop          func()
 	done          chan struct{}
 
+	ports *porttest.Host // set before it runs
+
 	mu   sync.Mutex
 	open map[string]bool
 	ill  map[types.UID][]dataplanev1alpha1.Check // what the Endpoint of a target does not pass
@@ -424,7 +439,7 @@ func (a *agent) step(ctx context.Context) error {
 	}
 	a.mu.Unlock()
 	if h.Spec.Served {
-		all, open := &dataplanev1alpha1.VPCStateList{}, map[string]bool{}
+		all, open, here := &dataplanev1alpha1.VPCStateList{}, map[string]bool{}, map[types.UID]bool{}
 		var checked []dataplanev1alpha1.Checked
 		if err := c.List(ctx, all); err != nil {
 			return err
@@ -437,7 +452,7 @@ func (a *agent) step(ctx context.Context) error {
 			for _, e := range es.Items {
 				in := find(all.Items, func(v dataplanev1alpha1.VPCState) bool { return v.Name == string(e.Spec.VPC) })
 				if p := e.Spec.Place; p != nil && p.Host == a.name && in != nil && find(in.Spec.Subnets, func(s dataplanev1alpha1.SubnetState) bool { return s.UID == e.Spec.Subnet }) != nil {
-					open[p.Attachment] = true
+					open[p.Attachment], here[types.UID(e.Name)] = true, true
 					c, err := a.check(ctx, &e)
 					if err != nil {
 						return err
@@ -452,6 +467,11 @@ func (a *agent) step(ctx context.Context) error {
 			hs.Status.Checked = checked
 		}
 		a.mu.Unlock()
+		if a.ports != nil {
+			if err := a.ports.Step(ctx, c, here); err != nil {
+				return err
+			}
+		}
 		hs.Status.Applied = &dataplanev1alpha1.Version{History: h.Spec.ID, ResourceVersion: all.ResourceVersion}
 	}
 	return client.IgnoreNotFound(c.Status().Update(ctx, hs))
@@ -674,11 +694,14 @@ func (w *world) nothing() {
 	eventually(w, "nothing is left", func() error {
 		var left []string
 		for _, l := range []client.ObjectList{&ovnv1alpha1.VPCList{}, &ovnv1alpha1.SubnetList{}, &ovnv1alpha1.IPAddressList{}, &ovnv1alpha1.NetworkInterfaceList{}, &ovnv1alpha1.SecurityGroupList{}, &ovnv1alpha1.LoadBalancerList{}, &ovnv1alpha1.NATGatewayList{}, &ovnv1alpha1.AddressPoolList{},
-			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.BalancerStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.ClaimList{}} {
+			&dataplanev1alpha1.VPCStateList{}, &dataplanev1alpha1.GroupStateList{}, &dataplanev1alpha1.BalancerStateList{}, &dataplanev1alpha1.EndpointList{}, &recordv1alpha1.AddressPortsList{}, &ovnv1alpha1.ForwarderList{}, &recordv1alpha1.ClaimList{}} {
 			if err := w.own.List(w.Context(), l); err != nil {
 				return err
 			}
 			_ = meta.EachListItem(l, func(o runtime.Object) error {
+				if c, ok := o.(*recordv1alpha1.Claim); ok && c.Spec.Scope == record.ScopePorts {
+					return nil // the hosts are still there
+				}
 				left = append(left, fmt.Sprintf("%T %s", o, o.(client.Object).GetName()))
 				return nil
 			})

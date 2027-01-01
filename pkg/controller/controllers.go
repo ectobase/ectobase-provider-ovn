@@ -184,6 +184,22 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 	gatewaysOf := func(ctx context.Context, ns, vpc string) []reconcile.Request {
 		return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.InNamespace(ns), client.MatchingFields{byVPC: vpc})
 	}
+	// gatewaysIn are the NATGateways that some keys are about (objectKey).
+	gatewaysIn := func(keys ...string) (rs []reconcile.Request) {
+		for _, key := range keys {
+			if p := strings.Split(key, "/"); len(p) == 3 && p[0] == kindGateway {
+				rs = append(rs, named(p[1], p[2])...)
+			}
+		}
+		return rs
+	}
+	// gatewaysWith are those of the VPC with an ID.
+	gatewaysWith := func(ctx context.Context, id types.UID) (rs []reconcile.Request) {
+		for _, v := range list(ctx, &ovnv1alpha1.VPCList{}, client.MatchingFields{byID: string(id)}) {
+			rs = append(rs, gatewaysOf(ctx, v.Namespace, v.Name)...)
+		}
+		return rs
+	}
 	// balancerWith is the LoadBalancer of a BalancerState, and balancersOf those that have an Endpoint as a target.
 	balancerWith := func(ctx context.Context, state string) []reconcile.Request {
 		return list(ctx, &ovnv1alpha1.LoadBalancerList{}, client.MatchingFields{byID: state})
@@ -278,6 +294,16 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return append(list(ctx, &ovnv1alpha1.IPAddressList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byUser: string(o.GetUID())}),
 					named(o.GetNamespace(), o.GetName()+ofBalancer+ipv4, o.GetName()+ofBalancer+ipv6)...)
 			}), builder.WithPredicates(deletions())).
+			// So does a NATGateway, until nobody has ports of them any more.
+			Watches(&ovnv1alpha1.NATGateway{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.IPAddressList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byUser: string(o.GetUID())})
+			}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request {
+				if a, ok := strings.CutPrefix(key, addressKey("")); ok {
+					return n.addressWith(context.Background(), a)
+				}
+				return nil
+			})).
 			// Somebody waits for an address that is free now.
 			Watches(&recordv1alpha1.Claim{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
 				wait := func(in ...client.ListOption) {
@@ -397,7 +423,88 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return rs
 			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 				return e.ObjectOld.(*dataplanev1alpha1.VPCState).Spec.NAT != e.ObjectNew.(*dataplanev1alpha1.VPCState).Spec.NAT
-			}})), 1, plain(n.reconcileGateway)),
+			}})).
+			// A second later: many ports that are given out at once are one write.
+			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request { return gatewaysIn(key) }, time.Second)).
+			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byName: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, _ client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.MatchingFields{byType: string(ovnv1alpha1.NATGatewayDedicated)})
+			}), builder.WithPredicates(forwarders())), 2, n.reconcileGateway),
+
+		// The ports of public addresses.
+		run(add("ports").For(&ovnv1alpha1.NATGateway{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// The oldest one of a VPC counts.
+			Watches(&ovnv1alpha1.NATGateway{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return gatewaysOf(ctx, o.GetNamespace(), o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name)
+			}), builder.WithPredicates(comesOrGoes())).
+			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return gatewaysOf(ctx, o.GetNamespace(), o.GetName())
+			}), builder.WithPredicates(shows())).
+			Watches(&ovnv1alpha1.IPAddress{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return list(ctx, &ovnv1alpha1.NATGatewayList{}, client.InNamespace(o.GetNamespace()), client.MatchingFields{byName: o.GetName()})
+			}), builder.WithPredicates(shows())).
+			Watches(&dataplanev1alpha1.Endpoint{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				return gatewaysWith(ctx, o.(*dataplanev1alpha1.Endpoint).Spec.VPC)
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+				a, b := e.ObjectOld.(*dataplanev1alpha1.Endpoint).Spec.Place, e.ObjectNew.(*dataplanev1alpha1.Endpoint).Spec.Place
+				return (a == nil) != (b == nil) || a != nil && a.Host != b.Host
+			}})).
+			Watches(&dataplanev1alpha1.HostState{}, of(func(_ context.Context, o client.Object) (rs []reconcile.Request) {
+				for _, object := range n.book.on(o.GetName()) {
+					rs = append(rs, gatewaysIn(object)...)
+				}
+				return rs
+			}), builder.WithPredicates(comesOrGoes())).
+			Watches(&dataplanev1alpha1.HostPorts{}, of(func(ctx context.Context, o client.Object) (rs []reconcile.Request) {
+				s := o.(*dataplanev1alpha1.HostPorts)
+				for _, object := range n.book.closed(s.Status.Closed) {
+					rs = append(rs, gatewaysIn(object)...)
+				}
+				for _, need := range s.Status.Needs {
+					e := &dataplanev1alpha1.Endpoint{}
+					if err := c.Get(ctx, client.ObjectKey{Name: string(need.Endpoint)}, e, client.UnsafeDisableDeepCopy); err == nil {
+						rs = append(rs, gatewaysWith(ctx, e.Spec.VPC)...)
+					}
+				}
+				return rs
+			}), builder.WithPredicates(predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+				return !equality.Semantic.DeepEqual(e.ObjectOld.(*dataplanev1alpha1.HostPorts).Status, e.ObjectNew.(*dataplanev1alpha1.HostPorts).Status)
+			}})).
+			WatchesRawSource(n.book.news.events(n.book.objects, func(key string) []reconcile.Request {
+				if key == everything {
+					return append(list(context.Background(), &ovnv1alpha1.NATGatewayList{}), gatewaysIn(n.book.objects()...)...)
+				}
+				if object, ok := strings.CutPrefix(key, lookAt); ok {
+					return gatewaysIn(object)
+				}
+				return nil
+			})), 4, n.reconcilePorts),
+
+		run(add("hostports").For(&dataplanev1alpha1.HostPorts{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			Watches(&dataplanev1alpha1.HostState{}, &handler.EnqueueRequestForObject{}, builder.WithPredicates(comesOrGoes())).
+			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request {
+				if key == everything {
+					return list(context.Background(), &dataplanev1alpha1.HostPortsList{})
+				}
+				if host, ok := strings.CutPrefix(key, hostKey("")); ok {
+					return named("", host)
+				}
+				return nil
+			})), 8, plain(func(ctx context.Context, k client.ObjectKey) error { return n.reconcileHostPorts(ctx, k.Name) })),
+
+		run(add("forwarders").For(&ovnv1alpha1.Forwarder{}).
+			// One that is gone may have left its TunnelHost. That of a host comes and goes with the host.
+			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				rs := list(ctx, &ovnv1alpha1.ForwarderList{}, client.MatchingFields{atHost: o.GetName()})
+				if f := o.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder; f != "" {
+					rs = append(rs, named("", f)...)
+				}
+				return rs
+			}), builder.WithPredicates(forwarders())), 1, func(ctx context.Context, k client.ObjectKey) (time.Duration, error) {
+			return n.reconcileForwarder(ctx, k.Name)
+		}),
 
 		run(add("balancers").For(&ovnv1alpha1.LoadBalancer{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 			Watches(&ovnv1alpha1.VPC{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
@@ -465,6 +572,22 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return shown(e.ObjectOld).addresses != shown(e.ObjectNew).addresses
 			}})).
 			Watches(&ovnv1alpha1.NetworkInterface{}, of(claimsOf(list, kindInterface)), builder.WithPredicates(deletions())).
+			Watches(&ovnv1alpha1.Forwarder{}, of(claimsOf(list, kindForwarder)), builder.WithPredicates(deletions())).
+			Watches(&dataplanev1alpha1.HostState{}, of(claimsOf(list, kindHost)), builder.WithPredicates(deletions())).
+			// A forwarder's number goes back alone too, if its machine stays a host.
+			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
+				rs := claimsOf(list, kindHost)(ctx, o)
+				if f := o.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder; f != "" {
+					rs = append(rs, list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: objectKey(kindForwarder, client.ObjectKey{Name: f})})...)
+				}
+				return rs
+			}), builder.WithPredicates(predicate.And(forwarders(), predicate.Funcs{CreateFunc: func(event.CreateEvent) bool { return false }}))).
+			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request {
+				if a, ok := strings.CutPrefix(key, addressKey("")); ok {
+					return named("", record.ClaimName(record.ScopePublic, a))
+				}
+				return nil
+			})).
 			// Also one that lost a Subnet: the Subnet may be gone before that is seen here. An update asks for the old one too.
 			Watches(&dataplanev1alpha1.VPCState{}, of(func(ctx context.Context, o client.Object) []reconcile.Request {
 				rs := list(ctx, &recordv1alpha1.ClaimList{}, client.MatchingFields{about: idKey(types.UID(o.GetName()))})
@@ -510,6 +633,13 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 				return h.reconcileCell(ctx, k.Name)
 			}),
 	)
+}
+
+// forwarders are the TunnelHosts that come or go, or are a forwarder and were none before, or the other way round.
+func forwarders() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		return e.ObjectOld.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder != e.ObjectNew.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder
+	}}
 }
 
 func deletions() predicate.Predicate {
