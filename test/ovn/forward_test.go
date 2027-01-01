@@ -526,7 +526,7 @@ func TestHostAndForwarder(t *testing.T) {
 				all = append(all, c)
 			}
 			for e, n := range counts {
-				if n := n(); n < 20 { // at least 2 for each connection
+				if n := n(); n < 6 { // at least 2 for each connection. Chance gives one of them less than 3 of 30 once in a million times
 					t.Errorf("%d packets to %s by %s", n, server, e)
 				}
 			}
@@ -682,6 +682,20 @@ func TestForwarderVRF(t *testing.T) {
 	w.exchange(t)
 }
 
+// explains logs what the kernel of both machines has if the test fails. Call it once all is set up, as what is cleaned up is gone then.
+func (w *forwarderWorld) explains(t *testing.T) {
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, h := range []string{"h1", "h2"} {
+			for _, c := range []string{"ip rule", "ip route show table all", "ip neigh", "ip -6 neigh", "ip -s addr", "nstat", "nft list ruleset", "conntrack -L", "ovs-appctl dpctl/dump-flows"} {
+				t.Logf("%s: %s\n%s", h, c, output(append([]string{"lab", "on", h}, strings.Fields(c)...)...))
+			}
+		}
+	})
+}
+
 // What a host sends to a public address of another host comes back to that one, with the address of the sender.
 func TestForwarderBetweenHosts(t *testing.T) {
 	w := newForwarderWorld(t, "h2")
@@ -693,6 +707,7 @@ func TestForwarderBetweenHosts(t *testing.T) {
 		"iifname pub0 ip saddr "+public4.String()+" ip daddr "+to4.String()+" udp sport 1030 udp dport 2050 counter name four; "+
 		"iifname pub0 ip6 saddr "+public6.String()+" ip6 daddr "+to6.String()+" udp sport 1030 udp dport 2050 counter name six; }; }")
 	t.Cleanup(func() { output("ip", "netns", "exec", w.host, "nft", "delete table inet test") })
+	w.explains(t)
 	for _, c := range [][2]netip.Addr{{public4, to4}, {public6, to6}} {
 		u := from(t, w.host, netip.AddrPortFrom(c[0], 1030), netip.AddrPortFrom(c[1], 2050))
 		eventually(t, "a packet from "+c[0].String()+" to "+c[1].String(), func() error {

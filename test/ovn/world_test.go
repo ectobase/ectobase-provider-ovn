@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -184,17 +185,20 @@ func (w *world) apply(hosts ...string) {
 		hosts = slices.Sorted(maps.Keys(w.locals))
 	}
 	var wg sync.WaitGroup
+	var failed atomic.Bool
 	for _, h := range hosts {
 		wg.Go(func() {
 			if wrong, err := w.locals[h].Apply(w.ctx(), w.state(h)); err != nil || len(wrong.VPCs) > 0 || wrong.Ports != nil {
 				w.t.Errorf("%s: apply: %v, %+v", h, err, wrong)
+				failed.Store(true)
 			} else if err := w.locals[h].Settled(w.ctx()); err != nil {
 				w.t.Errorf("%s: settled: %v", h, err)
+				failed.Store(true)
 			}
 		})
 	}
 	wg.Wait()
-	if w.t.Failed() {
+	if failed.Load() { // not if the test failed before: it cleans up with this, and has to go on
 		w.t.FailNow()
 	}
 }

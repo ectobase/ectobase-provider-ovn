@@ -483,7 +483,7 @@ func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 				pseudo = append(append(append(pseudo, from.AsSlice()...), a.AsSlice()...), 0, 0, 0, byte(len(echo)), 0, 0, 0, protocol)
 			}
 			binary.BigEndian.PutUint16(echo[2:], checksum(pseudo, echo))
-			packets := [][]byte{datagram(netip.AddrPortFrom(from, 7), netip.AddrPortFrom(a, 1030), []byte(body))}
+			packets := [][]byte{datagram(netip.AddrPortFrom(from, strangerPort), netip.AddrPortFrom(a, 1030), []byte(body))}
 			if a.Is4() || !a.IsLinkLocalUnicast() { // such a look is what a forwarder may do
 				packets = append(packets, packetOf(from, a, protocol, echo, 0, 0))
 			}
@@ -510,17 +510,21 @@ func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 	if _, from, err := host.ReadFromUDPAddrPort(make([]byte, 100)); err == nil {
 		t.Errorf("%s: a program on the host gets one from %s", who, from)
 	}
-	if got := w.out.seen(func(p packet) bool { return p.from.Port() == 7 || p.to.Port() == 7 || p.from.Port() == 1030 }); len(got) > 0 {
+	if got := w.out.seen(func(p packet) bool { return p.from.Port() == strangerPort || p.to.Port() == strangerPort }); len(got) > 0 {
 		t.Errorf("%s: outside are %v", who, got)
 	}
-	if got := on(t, "h1", "sh", "-c", "conntrack -L 2>/dev/null | grep -c 'port=1030' || true"); strings.TrimSpace(got) != "0" {
+	if got := on(t, "h1", "sh", "-c", fmt.Sprintf("conntrack -L 2>/dev/null | grep -c 'port=%d ' || true", strangerPort)); strings.TrimSpace(got) != "0" {
 		t.Errorf("%s: the host keeps %s connections for them", who, got)
 	}
 }
 
-// tcpTo1030 is one of TCP, from port 7 to port 1030.
+// strangerPort is where the packets of strangers are from. No VM asks there. What comes from port 7 may be the answer to one of its own
+// connections, as port 1030 is in its piece.
+const strangerPort = 4999
+
+// tcpTo1030 is one of TCP, from a stranger to port 1030.
 func tcpTo1030(from, to netip.Addr, flags byte, body string) []byte {
-	s := []byte{0, 7, 1030 >> 8, 1030 & 0xff, 0, 0, 0, 1, 0, 0, 0, 1, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0}
+	s := []byte{strangerPort >> 8, strangerPort & 0xff, 1030 >> 8, 1030 & 0xff, 0, 0, 0, 1, 0, 0, 0, 1, 0x50, flags, 0xff, 0xff, 0, 0, 0, 0}
 	s = append(s, body...)
 	pseudo := append(append([]byte{}, from.AsSlice()...), to.AsSlice()...)
 	pseudo = append(pseudo, 0, unix.IPPROTO_TCP, byte(len(s)>>8), byte(len(s)))
