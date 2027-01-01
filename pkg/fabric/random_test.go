@@ -182,7 +182,12 @@ func TestRandomRun(t *testing.T) {
 		w.hosts[h].port = a.port
 		return nil
 	}
-	for i := range *steps {
+	// little says that the run has no word on something yet. By chance that is so after some of the runs
+	// of the usual length, and those go on.
+	little := func() bool {
+		return *steps >= 1000 && min(commits/10, moves, answers/10, drops, passed, restores) == 0
+	}
+	for i := 0; i < *steps || little() && i < 4**steps; i++ {
 		h := names[rnd.IntN(len(names))]
 		a, what := w.hosts[h], ""
 		v, r := pick()
@@ -330,7 +335,7 @@ func TestRandomRun(t *testing.T) {
 		}
 	}
 	t.Logf("%d commits, %d moves, %d ends, %d drops, %d times an interface passed on, %d restores", commits, moves, answers, drops, passed, restores)
-	if *steps >= 1000 && min(commits/10, moves, answers/10, drops, passed, restores) == 0 {
+	if little() {
 		t.Error("too little happened for this run to say anything")
 	}
 
