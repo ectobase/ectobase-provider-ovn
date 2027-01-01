@@ -433,7 +433,7 @@ table inet %[1]s {
 	}
 	l.filtered = ""
 	if _, err := nft.Run(ctx, want, "-f", "-"); err != nil {
-		return fmt.Errorf("the rules, which need the kernel module nf_tables: %w", err)
+		return fmt.Errorf("the rules, which need the kernel modules nf_tables, nft_ct and nft_fib_inet: %w", err)
 	}
 	if l.generation, err = nft.Generation(); err != nil {
 		return err

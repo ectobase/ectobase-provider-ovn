@@ -288,7 +288,7 @@ Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ect
 
 **A forwarder:**
 
-- **Linux with the modules** `openvswitch`, `geneve` and `nf_tables`. On a node the chart loads the first two, if it may.
+- **Linux with the modules** `openvswitch` and `geneve`, and `nf_tables`, `nft_ct` and `nft_fib_inet`, which the kernel loads by itself if it may. On a node the chart loads the first two, if it may.
 - **These are the agent's:** the bridge `br-edge` in Open vSwitch, the device `edge0`, the routing table `0x5f000000`, the rules of policy routing with the preference 94, routes with the protocol 94, and the table `ectobase-forwarder` of nftables. It sets no marks.
   The table of nftables keeps the kernel from remembering the connections that pass here. So kube-proxy does not masquerade them, and a flood does not fill the kernel's table of connections.
 - **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent says if it is off, and changes nothing.

@@ -542,9 +542,9 @@ Change nothing there, and delete the files when you are done.
 
     ```sh
     rm -r /var/lib/ectobase-ovn /var/lib/openvswitch
-    for t in inet/ectobase-tunnels inet/ectobase-nat inet/ectobase-forwarder netdev/ectobase-forwarder; do
-      nft delete table ${t%/*} ${t#*/} 2>/dev/null
+    for t in ectobase-tunnels ectobase-nat ectobase-forwarder; do
+      nft delete table inet $t 2>/dev/null
     done
     ```
 
-    The devices go with a restart of the host. So do the tables, if it has no `nft`.
+    The devices, the routes and the rules of routing go with a restart. So do the tables, if there is no `nft`.
