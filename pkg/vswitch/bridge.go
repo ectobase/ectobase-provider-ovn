@@ -182,6 +182,12 @@ func (b *Bridge) now(ctx context.Context) (*Conn, error) {
 	}
 }
 
+// Answers waits until Open vSwitch answers for this bridge.
+func (b *Bridge) Answers(ctx context.Context) error {
+	_, err := b.now(ctx)
+	return err
+}
+
 // Write makes the bridge do what all says. Each packet meets the flows of before or the new ones. If the bridge has those of the last Write, it gets only
 // the change, which has to lead to the same. change is nil if the caller does not know what the last Write was: then it gets everything. all is called again, also while nobody writes, and so must not use anything that changes.
 //

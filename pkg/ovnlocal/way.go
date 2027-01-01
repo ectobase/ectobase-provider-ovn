@@ -90,21 +90,6 @@ func (l *Local) applyWays(ctx context.Context, want map[types.UID]VPC) error {
 	return l.applyDevices(ctx, wayID, waysOf(want))
 }
 
-func (l *Local) changePorts(ctx context.Context, f func(*changes, *ovsBridge)) error {
-	l.ports.Lock()
-	defer l.ports.Unlock()
-	br, err := l.bridge(ctx)
-	if err != nil {
-		return err
-	}
-	t := changes{c: l.ovs}
-	if f(&t, br); t.err != nil {
-		return t.err
-	}
-	_, err = transact(ctx, l.ovs, t.ops)
-	return err
-}
-
 // OVN gives each port a zone in the kernel's table of connections, from 1 on. In one zone, a connection of a VPC may be
 // taken for that of another one. So OVN keeps below FirstZone, and a Translator has those from there on.
 const FirstZone = 64512

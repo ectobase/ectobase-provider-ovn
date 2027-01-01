@@ -258,11 +258,13 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 - **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With shared NAT by the host, VMs that run get more meanwhile, as the host gives them out itself.
 - **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
 - **A host that does not reach one forwarder, which all others reach,** loses the answers that your router sends by that one. The host sends nothing by it, but cannot keep your router from it. An alert says so.
-- **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at its rules, but not at a kernel that is broken in another way.
+- **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at whether its flows are there, but not at a kernel that is broken in another way.
 - **A router of yours that goes on announcing and passes nothing on** is up to you. A forwarder sees only whether its next router answers.
 - **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
 - **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With shared NAT, by the host or from a pool, it may always be one of another customer.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
+- **Pings of an address that several VMs share** have [a limit in each forwarder](../operate.md#forwarder-icmp), and one that is larger than a packet gets no answer.
+- **What a forwarder needs:** about 0.2 GB of memory for Open vSwitch with 5,000 pieces of ports, and up to 2 GB with 100,000 that are all in use at once.
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 
 ## A public address of one VM { #own }

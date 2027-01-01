@@ -46,11 +46,6 @@ func NewFlow(table uint8, priority uint16, kind Kind, value uint64, match []Fiel
 	return Flow{table, priority, value<<8 | uint64(kind), m.String(), all}
 }
 
-// key says which rule it is.
-func (f Flow) key() string {
-	return string([]byte{f.table, byte(f.priority >> 8), byte(f.priority)}) + f.match
-}
-
 const (
 	flowAdd          = 0
 	flowDelete       = 3

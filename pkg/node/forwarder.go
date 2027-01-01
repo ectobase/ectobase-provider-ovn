@@ -692,7 +692,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	there, err := f.cfg.Edge.There(ctx)
 	f.edge.Unlock()
 	if err == nil && !there {
-		err = errors.New("Open vSwitch does not have its flows")
+		err = errors.New("its flows are not in Open vSwitch")
 		f.work.ring()
 	}
 	missing, better := f.cfg.Edge.Needs(l.hops, families)

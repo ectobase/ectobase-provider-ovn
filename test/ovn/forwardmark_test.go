@@ -27,7 +27,7 @@ import (
 var kubeProxy embed.FS
 
 // besideOthers runs a test with the rules of others on the same machine. A forwarder can be a node of Kubernetes: kube-proxy masquerades by the bit 0x4000 of the mark, older kubelets drop by
-// 0x8000, Calico sets 0x10000 in all that is passed on, and Cilium 0xc00 in what the machine itself says. So nobody may see one of those in ours, and it does not matter what they change.
+// 0x8000, Calico sets 0x10000 in all that is passed on, and Cilium 0xc00 in what the machine itself says. We set none, so it does not matter what they set.
 func (w *forwarderWorld) besideOthers(t *testing.T, test func(t *testing.T)) {
 	restore := func(program, rules string) {
 		t.Helper()
@@ -63,20 +63,16 @@ func (w *forwarderWorld) besideOthers(t *testing.T, test func(t *testing.T)) {
 	})
 	t.Run("somebody changes the mark", func(t *testing.T) {
 		t.Cleanup(clean)
-		// Each place where others have rules: they count a mark that says more than that it is ours, and then set each bit that is not.
-		rules := "table inet others { counter seen { }; counter ours { };\n"
+		// Each place where others have rules. They set all bits.
+		rules := "table inet others { counter seen { };\n"
 		for _, c := range []string{"prerouting priority -150", "forward priority -150", "output priority 10", "postrouting priority 300"} {
 			name, _, _ := strings.Cut(c, " ")
-			rules += "chain " + name + " { type filter hook " + c + "; meta mark & 0xff000000 != 0x5f000000 accept; counter name ours; meta mark & 0xffffff != { 0, 0xffffff } counter name seen; meta mark set meta mark | 0xffffff; }\n"
+			rules += "chain " + name + " { type filter hook " + c + "; meta mark 0 counter name seen; meta mark set 0xffffffff; }\n"
 		}
 		run(t, "ip", "netns", "exec", w.edge, "nft", rules+"}")
 		test(t)
-		count := func(name string) string { return on(t, w.edge, "nft", "list", "counter", "inet", "others", name) }
-		if got := count("seen"); !strings.Contains(got, "packets 0 ") {
-			t.Errorf("others see more in the mark than that it is ours: %s", got)
-		}
-		if got := count("ours"); strings.Contains(got, "packets 0 ") {
-			t.Error("nobody sees the mark, so this shows nothing")
+		if got := on(t, w.edge, "nft", "list", "counter", "inet", "others", "seen"); strings.Contains(got, "packets 0 ") {
+			t.Error("no packet came by their rules, so this shows nothing")
 		}
 	})
 }
@@ -94,8 +90,12 @@ func TestForwarderBesideOthers(t *testing.T) {
 	w.besideOthers(t, func(t *testing.T) {
 		output("ip", "netns", "exec", w.edge, "conntrack", "-F")
 		w.exchange(t)
-		if all := output("ip", "netns", "exec", w.edge, "conntrack", "-L", "-p", "udp"); strings.Contains(all, "dport=6081 ") {
-			t.Errorf("the tunnels are in the table of connections:\n%.600s", all)
+		// Their rules have the kernel remember connections, but for those that pass here, and for the tunnels.
+		got := on(t, w.edge, "conntrack", "-L") + on(t, w.edge, "conntrack", "-L", "-f", "ipv6")
+		for _, no := range []string{"=" + public4.String() + " ", "=" + public6.String() + " ", "dport=6081 "} {
+			if strings.Contains(got, no) {
+				t.Errorf("the forwarder's kernel remembers %q:\n%.600s", no, got)
+			}
 		}
 	})
 }

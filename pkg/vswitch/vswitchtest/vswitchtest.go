@@ -26,12 +26,11 @@ type Switch struct {
 	t      *testing.T
 	bridge string
 
-	mu      sync.Mutex
-	flows   map[string]string // by table, priority and match: the cookie and the instructions
-	meters  map[uint32]uint32
-	conns   map[net.Conn]bool
-	bundles int
-	sizes   []int
+	mu     sync.Mutex
+	flows  map[string]string // by table, priority and match: the cookie and the instructions
+	meters map[uint32]uint32
+	conns  map[net.Conn]bool
+	sizes  []int
 
 	// Commit is called before a bundle is done, and Round before the end of a round. Both are for a test that wants something to happen there.
 	Commit, Round func()

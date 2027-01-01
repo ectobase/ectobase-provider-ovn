@@ -261,6 +261,14 @@ func (l *Linux) Write(ctx context.Context, want *Table) (changed bool, err error
 }
 
 func (l *Linux) write(ctx context.Context, want *Table) error {
+	// Who calls us has others wait, such as the one who takes our routes back.
+	if err := func() error {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		return l.bridge.Answers(ctx)
+	}(); err != nil {
+		return err
+	}
 	old := l.written
 	now := rulesFor(want, l.Limits, l.answers, old)
 	var change *vswitch.Change // everything, as another version of us may have written other flows
