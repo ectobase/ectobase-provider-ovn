@@ -10,8 +10,10 @@
 (* One piece is enough: no rule for one looks at another. Its size does    *)
 (* not matter, as long as pieces never overlap.                            *)
 (*                                                                         *)
-(* A user is a network interface, or a load balancer. There are no VPCs    *)
-(* here: what must not reach another VPC must not reach another VM either. *)
+(* A user is a network interface, or a load balancer. What is for one must *)
+(* not reach another one, and with a piece of ports also not inside a VPC. *)
+(* An own address goes to another VM of the same VPC without the wait, so  *)
+(* there it is other VPCs that it must not reach. Decided 2027-01-01.      *)
 (*                                                                         *)
 (*   db    what the provider has on record.                                *)
 (*         at: the hosts that have it now. who: its user, if the provider  *)
@@ -34,6 +36,8 @@
 (* Kind: "piece": it goes to one host, which gives it to one interface     *)
 (*       after the other. "whole": the provider names the user, who may be *)
 (*       on several hosts.                                                 *)
+(* VPCs: the sets of users that share a VPC. Whoever is in none has one    *)
+(*       alone.                                                            *)
 (* Check: a forwarder lets out only what its table says.                   *)
 (* Behind: the forwarders that may miss a change. The others hear of it    *)
 (*         before a wait is over.                                          *)
@@ -45,10 +49,10 @@
 (*         what a silent host keeps alive that nobody waits for.           *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
-CONSTANTS Hosts, Users, Forwarders, Behind, Kind, Check, RunsOut, Newer, Restores, Mutation
+CONSTANTS Hosts, Users, Forwarders, Behind, Kind, VPCs, Check, RunsOut, Newer, Restores, Mutation
 Mutations == {"none", "forwardersWord", "saysFirst", "noHold", "byTime", "shared", "goesOnAfterStart", "deletesRunning", "deletedIsClean",
-              "restsNot", "opensAtOnce", "keepsAll", "closesAll", "skipsRestore", "listsAll"}
-ASSUME /\ Kind \in {"piece", "whole"} /\ Check \in BOOLEAN /\ Restores \in BOOLEAN
+              "restsNot", "opensAtOnce", "keepsAll", "closesAll", "skipsRestore", "listsAll", "toOtherVPC"}
+ASSUME /\ Kind \in {"piece", "whole"} /\ VPCs \subseteq SUBSET Users /\ Check \in BOOLEAN /\ Restores \in BOOLEAN
        /\ RunsOut \in BOOLEAN /\ Newer \subseteq Forwarders /\ Behind \subseteq Forwarders /\ Mutation \in Mutations
 VARIABLES db, seen, has, tbl, mem, st, re
 vars == <<db, seen, has, tbl, mem, st, re>>
@@ -59,6 +63,8 @@ Nothing == Is(None, FALSE)
 New == Is("new", FALSE)
 Lost == Is("lost", FALSE)
 Piece == Kind = "piece"
+\* Who may get what is for u. For a piece of ports that is u alone, whatever the VPC.
+Near(u, v) == u = v \/ (~Piece /\ \E c \in VPCs : {u, v} \subseteq c)
 Holds(h) == has[h] \notin {Nothing, Lost}           \* it translates, or could begin to
 \* A host that did what the restored record says has no tunnel to a forwarder that the record does not know.
 Tunnel(h, e) == e \in re.knows \/ ~seen[h]
@@ -79,10 +85,14 @@ Init ==
 (* The provider.                                                            *)
 
 \* An own address goes with its user at once, also away from a host that is lost: whatever comes for it is for that user.
+\* Another user of the same VPC gets it without the wait, once each host that had it has closed it, is cut off or is deleted. It does not
+\* get it on a host that is cut off with it.
 Give(v, hs) ==
     /\ hs # db.at /\ hs # {}
     /\ IF Piece THEN v = None /\ Cardinality(hs) = 1 ELSE v # None
-    /\ (db.at = {} /\ db.wait = "no" /\ ~re.rest) \/ (v # None /\ v = db.who)
+    /\ \/ db.at = {} /\ db.wait = "no" /\ ~re.rest
+       \/ v # None /\ v = db.who
+       \/ ~Piece /\ db.who # None /\ (Near(v, db.who) \/ Mut("toOtherVPC")) /\ ~re.rest /\ \A h \in db.may : st[h] # "ok" /\ h \notin hs
     /\ db' = [db EXCEPT !.who = v, !.at = hs, !.may = @ \cup hs] /\ UNCHANGED <<seen, has, tbl, mem, st>>
 \* A host gives it back, the user or the operator does not want it any more, or the VM is gone.
 Take == db.at # {} /\ db' = [db EXCEPT !.at = {}, !.wait = "others"] /\ UNCHANGED <<seen, has, tbl, mem, st>>
@@ -191,15 +201,20 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 \* The provider knows of each host that has it, but for those that still have to answer after a restore.
 SaysTrue == \A h \in Hosts : Holds(h) /\ seen[h] => h \in db.may
-\* Never two users, and a piece never on two hosts.
-OneUser == \A g, h \in Hosts : g # h /\ Holds(g) /\ Holds(h) /\ seen[g] /\ seen[h] => ~Piece /\ has[g] = has[h]
+\* Never two users of two VPCs, and a piece never on two hosts.
+OneUser == \A g, h \in Hosts : g # h /\ Holds(g) /\ Holds(h) /\ seen[g] /\ seen[h] => ~Piece /\ Near(has[g].v, has[h].v)
 \* An answer, or the next packet of a client, comes in by a forwarder with any table: to nobody, or to whom it is for.
-Reached(u) == \E e \in Forwarders : \E h \in tbl[e] : has[h].on /\ Tunnel(h, e) /\ has[h].v # u
+In(h) == has[h].on /\ \E e \in Forwarders : h \in tbl[e] /\ Tunnel(h, e)
+Reached(u) == \E h \in Hosts : In(h) /\ ~Near(u, has[h].v)
 Late(u) == u \in re.late /\ ~Alive(u, Hosts)
 NoForeignData == \A u \in mem : Reached(u) => Late(u)
 NotEvenLate == \A u \in mem : ~Reached(u)
 \* The 30 s ran out: only while a host that had it did not do what the record says, by a forwarder with the old table.
 OnlyByOldTable == \A u \in mem : Reached(u) => Late(u) \/ \E g \in Hosts, e \in Forwarders \ re.new : ~seen[g] /\ Passes(g, e)
+\* Two things are accepted inside a VPC, so neither of these holds. What is for the VM before reaches the next one, although each host closed
+\* it for the one before. And what is for the next one reaches the one before, on a host that is cut off, by an old table.
+NotTheNext == (\A h \in Hosts : Holds(h) => has[h].v = db.who) => \A u \in mem, h \in Hosts : In(h) => has[h].v = u
+NotTheOneBefore == db.who \in mem => \A h \in Hosts \ db.at : In(h) => has[h].v = db.who
 OneInTable == Piece => \A e \in Forwarders : Cardinality(tbl[e]) <= 1
 \* A host with power closes only what the record does not give it, also after a restore.
 Quiet == [][\A h \in Hosts : has[h].on /\ has'[h] = Nothing => st'[h] = "cut" \/ h \notin db.at \/ (~Piece /\ has[h].v # db.who)]_vars
@@ -213,6 +228,6 @@ Fair ==
     /\ \A u \in Users : WF_vars(Forget(u))
     /\ WF_vars(Over /\ UNCHANGED re) /\ WF_vars(Rested) /\ SF_vars(\E v \in Users \cup {None}, hs \in SUBSET Hosts : Give(v, hs) /\ UNCHANGED re)
 LiveSpec == Spec /\ Fair
-\* No host, user or forwarder is special, if Behind and Newer have all or none.
-Alike == Permutations(Hosts) \cup Permutations(Users) \cup Permutations(Forwarders)
+\* No host, user or forwarder is special, if Behind and Newer have all or none. Users change places only with their VPCs.
+Alike == Permutations(Hosts) \cup {p \in Permutations(Users) : {{p[u] : u \in c} : c \in VPCs} = VPCs} \cup Permutations(Forwarders)
 =============================================================================

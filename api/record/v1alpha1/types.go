@@ -150,7 +150,7 @@ type HistoryList struct {
 
 // AddressPiece is a piece of a public address, for as long as nobody else may have its ports.
 type AddressPiece struct {
-	// First is the first port, and Ports how many there are (dataplane.HostPiece).
+	// First is the first port, and Ports how many there are (dataplane.HostPiece). An own address of a VM is a whole piece.
 	First int32 `json:"first"`
 	Ports int32 `json:"ports"`
 	// Giving is the number of this giving.
@@ -161,7 +161,7 @@ type AddressPiece struct {
 	Endpoint types.UID `json:"endpoint"`
 	// Waits: the host said that it is closed, or was deleted. Outside, somebody may still answer to it, so it goes only some time
 	// later. There is no time here, as clocks need not agree: a controller that starts anew waits the whole time again.
-	// Until then only the same interface gets it on the same host, by another giving.
+	// Until then only the same interface gets it on the same host, by another giving. A whole piece goes to any interface of the VPC.
 	// +optional
 	Waits bool `json:"waits,omitempty"`
 }
@@ -171,14 +171,18 @@ type AddressPortsSpec struct {
 	// Address is the public address.
 	Address string `json:"address"`
 	// Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a
-	// NATGateway. They cannot be changed: for somebody else the last piece has to be gone, and this object with it.
+	// NATGateway, or of the VPC (status.id) if it is an own address of VMs. They cannot be changed: for somebody else the last piece
+	// has to be gone, and this object with it. So as long as an own address waits, this says which VPC had it last.
 	Owner  string `json:"owner"`
 	Object string `json:"object"`
 	// Given is the number of the last giving. It begins anywhere, so that one that somebody still has from an earlier
 	// object of this name does not come again.
 	// +optional
 	Given int64 `json:"given,omitempty"`
-	// Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free.
+	// Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free. Those of a VPC are all
+	// whole, and of several that do not wait, each is on another host. The one with the highest giving is of the VM that has the address now.
+	// A live move needs two for the same interface. For another interface of the VPC there is a new one once each host of the
+	// others closed it, is deleted or is cut off. The controller sees to that: this record does not say who is cut off.
 	// +optional
 	// +listType=atomic
 	Pieces []AddressPiece `json:"pieces,omitempty"`
@@ -186,8 +190,8 @@ type AddressPortsSpec struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// AddressPorts is the provider's own record of a public address that several interfaces share by its ports. It decides, and the
-// HostPorts follow from it. It is one object for each address, as pieces have different sizes: so two that overlap are one
+// AddressPorts is the provider's own record of a public address that several interfaces share by its ports, or that one has alone. It
+// decides, and the HostPorts follow from it. It is one object for each address, as pieces have different sizes: so two that overlap are one
 // write that fails, also if two controllers believe that they lead. Its name is that of the address (AddressPortsName).
 type AddressPorts struct {
 	metav1.TypeMeta   `json:",inline"`

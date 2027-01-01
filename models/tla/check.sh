@@ -35,6 +35,10 @@ quick=(
   "Translate TranslateRunsOut pass"
   "Translate TranslateNewer NoForeignData"
   "Translate TranslateNewerOnly pass"
+  "Translate TranslateVPC pass"
+  "Translate TranslateVPCNoRestore pass"
+  "Translate TranslateVPCNext NotTheNext"
+  "Translate TranslateVPCBefore NotTheOneBefore"
 )
 large=(
   "MCCutOff CutOffMoveLarge pass"
@@ -55,6 +59,9 @@ large=(
   "Translate TranslateWholeLarge pass"
   "Translate TranslateLive pass"
   "Translate TranslateWholeLive pass"
+  "Translate TranslateVPCRunsOut pass"
+  "Translate TranslateVPCLarge pass"
+  "Translate TranslateVPCLive pass"
 )
 mutations=(
   "MCCutOff CutOff_byTime AnswerHolds"
@@ -86,6 +93,7 @@ mutations=(
   "Translate Translate_saysFirst SaysTrue"
   "Translate Translate_noHold NoForeignData"
   "Translate Translate_wholeNoHold NoForeignData"
+  "Translate Translate_toOtherVPC NoForeignData"
   "Translate Translate_shared NoForeignData"
   "Translate Translate_goesOnAfterStart NoForeignData"
   "Translate Translate_restsNot NoForeignData"

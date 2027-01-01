@@ -207,6 +207,9 @@ func (o *History) ValidateUpdate(ctx context.Context, old runtime.Object) field.
 // AddressPortsName is the name of the AddressPorts of a public address.
 func AddressPortsName(address string) string { return inName(address) }
 
+// own says whether the address is one of VMs of their own, each with all of its ports: then a VPC owns it.
+func (s *AddressPortsSpec) own() bool { return strings.HasPrefix(s.Object, "VPC/") }
+
 // Validate checks an AddressPorts.
 func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 	var errs field.ErrorList
@@ -218,6 +221,7 @@ func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 	}
 	errs = append(errs, validateOwner(o.Spec.Owner, o.Spec.Object)...)
 	taken, givings := map[int32]bool{}, map[int64]bool{}
+	open := map[string]bool{} // hosts with the whole address that did not close it
 	for i, x := range o.Spec.Pieces {
 		p := specPath.Child("pieces").Index(i)
 		errs = append(errs, dataplane.ValidateHostName(x.Host, p.Child("host"))...)
@@ -235,6 +239,18 @@ func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 			errs = append(errs, wrong...)
 			continue
 		}
+		whole := x.Ports == dataplane.AllPorts
+		if whole != o.Spec.own() {
+			errs = append(errs, field.Invalid(p.Child("ports"), x.Ports, fmt.Sprintf("must be %d if the address is of a VPC, and less if not", dataplane.AllPorts)))
+			continue
+		}
+		if whole {
+			if open[x.Host] && !x.Waits {
+				errs = append(errs, field.Invalid(p, x.First, "the host has the address already, and did not close it"))
+			}
+			open[x.Host] = open[x.Host] || !x.Waits
+			continue
+		}
 		twice := false
 		for at := x.First; at < x.First+x.Ports; at += dataplane.SmallestPiece {
 			twice, taken[at] = twice || taken[at], true
@@ -247,7 +263,8 @@ func (o *AddressPorts) Validate(context.Context) field.ErrorList {
 }
 
 // ValidateUpdate keeps the ports of a piece from everybody else until it has waited: it goes only once it waits, and that is a write of
-// its own. In the same write only the interface that had it gets some of these ports, on the same host.
+// its own. In the same write only the interface that had it gets some of these ports, on the same host. An own address
+// waits only for other VPCs, and the owner keeps it from those.
 func (o *AddressPorts) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	errs, was, pieces := o.Validate(ctx), old.(*AddressPorts).Spec, specPath.Child("pieces")
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Owner, was.Owner, specPath.Child("owner"))...)
@@ -287,7 +304,7 @@ func (o *AddressPorts) ValidateUpdate(ctx context.Context, old runtime.Object) f
 		if x.Giving <= was.Given {
 			errs = append(errs, field.Invalid(pieces.Index(i).Child("giving"), x.Giving, fmt.Sprintf("a new one is above %d", was.Given)))
 		}
-		for at := x.First; at < x.First+x.Ports && at < 65536; at += dataplane.SmallestPiece {
+		for at := x.First; !o.Spec.own() && at < x.First+x.Ports && at < dataplane.AllPorts; at += dataplane.SmallestPiece {
 			if w, ok := had[at]; ok && (w.Endpoint != x.Endpoint || w.Host != x.Host) {
 				errs = append(errs, field.Forbidden(pieces.Index(i), fmt.Sprintf("the ports of giving %d are not free yet", w.Giving)))
 				break

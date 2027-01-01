@@ -287,13 +287,24 @@ func (o *NetworkInterface) SelectableFields() fields.Set {
 func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
 	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
 	errs = append(errs, validateGroups(o.Spec.SecurityGroups)...)
-	return append(errs, validateAddressNames(o.Spec.Addresses, 2)...)
+	errs = append(errs, validatePublicAddresses(o.Spec.PublicAddresses)...)
+	return append(errs, validateAddressNames(o.Spec.Addresses, 2, specPath.Child("addresses"))...)
 }
 
-// validateAddressNames checks the names of IPAddresses: one of each family at most.
-func validateAddressNames(names []string, most int) field.ErrorList {
+// OffersPublicAddresses says whether a NetworkInterface may have publicAddresses. Nothing passes packets on for them yet. Tests of what is there set it.
+var OffersPublicAddresses = false
+
+func validatePublicAddresses(names []string) field.ErrorList {
+	p := specPath.Child("publicAddresses")
+	if len(names) > 0 && !OffersPublicAddresses {
+		return field.ErrorList{field.Forbidden(p, "this version does not offer public addresses of a VM's own yet")}
+	}
+	return validateAddressNames(names, 2, p)
+}
+
+// validateAddressNames checks the names of IPAddresses.
+func validateAddressNames(names []string, most int, p *field.Path) field.ErrorList {
 	var errs field.ErrorList
-	p := specPath.Child("addresses")
 	if n := len(names); n > most {
 		return append(errs, field.TooMany(p, n, most))
 	}
@@ -325,7 +336,7 @@ func validateGroups(groups []string) field.ErrorList {
 	return errs
 }
 
-// ValidateUpdate lets an interface be kept and get other groups, and nothing else of the spec
+// ValidateUpdate lets an interface be kept and get other groups and public addresses, and nothing else of the spec
 // change. It never goes from one user straight to another: the provider takes it from the first once that one
 // is off the network, and only then gives it to the next.
 func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
@@ -333,7 +344,9 @@ func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object)
 	spec, before := o.Spec, was.Spec
 	spec.Ephemeral, before.Ephemeral = false, false
 	spec.SecurityGroups, before.SecurityGroups = nil, nil
+	spec.PublicAddresses, before.PublicAddresses = nil, nil
 	errs := append(apivalidation.ValidateImmutableField(spec, before, specPath), validateGroups(o.Spec.SecurityGroups)...)
+	errs = append(errs, validatePublicAddresses(o.Spec.PublicAddresses)...)
 	if o.Spec.Ephemeral && !was.Spec.Ephemeral {
 		errs = append(errs, field.Invalid(specPath.Child("ephemeral"), true, "an interface that is kept does not become ephemeral again. Delete it instead"))
 	}
@@ -494,7 +507,7 @@ func (o *LoadBalancer) Validate(context.Context) field.ErrorList {
 	for _, msg := range validation.IsDNS1123Label(o.Name) { // its IPAddresses have it in their names
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
 	}
-	errs = append(errs, validateAddressNames(o.Spec.Addresses, 2)...)
+	errs = append(errs, validateAddressNames(o.Spec.Addresses, 2, specPath.Child("addresses"))...)
 	errs = append(errs, ValidateBalancerPorts(o.Spec.Ports, specPath.Child("ports"))...)
 	targets := specPath.Child("targets")
 	if s := o.Spec.Targets; len(s.MatchLabels) == 0 && len(s.MatchExpressions) == 0 {
@@ -587,7 +600,7 @@ func (o *NATGateway) Validate(context.Context) field.ErrorList {
 	if s := o.Spec.DrainSeconds; s != nil && (*s < 0 || *s > 86400) {
 		errs = append(errs, field.Invalid(drain, *s, "must be from 0 to 86400"))
 	}
-	return append(errs, validateAddressNames(o.Spec.Addresses, MaxNATAddresses)...)
+	return append(errs, validateAddressNames(o.Spec.Addresses, MaxNATAddresses, addresses)...)
 }
 
 // ValidateUpdate lets the addresses and drainSeconds change.

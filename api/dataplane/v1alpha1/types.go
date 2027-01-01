@@ -533,7 +533,8 @@ type PieceState string
 const (
 	// PieceOpen: the interface opens connections by it.
 	PieceOpen PieceState = "Open"
-	// PieceResting: no new connection uses it, and the open ones go on. Its address was taken from the NATGateway.
+	// PieceResting: no new connection uses it, and the open ones go on. Its address was taken from the NATGateway. Or it is a whole
+	// one, and its VM is about to come to this host by a live move.
 	PieceResting PieceState = "Resting"
 	// PieceClosing: the host closes it now, with every connection that uses it, and says so in status.closed. That is
 	// never taken back.
@@ -541,14 +542,16 @@ const (
 )
 
 // HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these
-// ports until the host said that it closed them, and some time after that.
+// ports until the host said that it closed them, and some time after that. Or it is a whole address, which is an interface's own: then
+// another host may have it too, for the same interface or for another one of the VPC (AddressPorts).
 type HostPiece struct {
 	// Address is the public address.
 	Address string `json:"address"`
 	// First is the first port, a multiple of ports. For ping it is the ID.
 	First int32 `json:"first"`
 	// Ports is how many there are: a power of two, from 64 to 32768. So a forwarder finds a piece by a port without its last
-	// 6 bits: it has one entry for each 64 ports, whatever the sizes are.
+	// 6 bits: it has one entry for each 64 ports, whatever the sizes are. Or 65536, with 0 as first: the whole address. That is one
+	// entry, without ports.
 	Ports int32 `json:"ports"`
 	// Giving is the number of this giving. The same ports may come again with another one: that is another piece, and what
 	// was said of the one before does not count for it. The numbers of two addresses say nothing about each other.
@@ -556,7 +559,8 @@ type HostPiece struct {
 	// Endpoint is the name of the Endpoint of the interface. A forwarder does not need it.
 	Endpoint types.UID `json:"endpoint"`
 	// State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as
-	// the piece is here.
+	// the piece is here. But what comes from outside for a whole one it sends only to a host where that is Open, and of several to
+	// the one with the highest giving.
 	State PieceState `json:"state"`
 }
 
@@ -610,7 +614,8 @@ type HostPortsStatus struct {
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// HostPorts has the pieces of public addresses that the VMs of a host get out by (NATDedicated). There is one for each host, also
+// HostPorts has the pieces of public addresses that the VMs of a host get out by: ports of a NATGateway (NATDedicated), or a whole address
+// of their own, which VMs are also reached at from outside, if their groups let that in. There is one for each host, also
 // for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a
 // HostState is written every few seconds.
 //
@@ -627,8 +632,8 @@ type HostPortsStatus struct {
 //   - From a host, it lets out only what has an address and a port of a piece of that host as its source.
 //   - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that
 //     has not yet closed what it had before.
-//   - What it has may be old: then a host drops what is for no connection that it knows. So nobody waits for a forwarder, but for one
-//     time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).
+//   - What it has may be old: then a host drops what is neither for a connection that it knows nor for a whole address that it has. So
+//     nobody waits for a forwarder, but for one time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).
 //   - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner
 //     when its range is taken from the pool.
 type HostPorts struct {
