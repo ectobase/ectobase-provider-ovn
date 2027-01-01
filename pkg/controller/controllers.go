@@ -383,7 +383,7 @@ func (n *network) controllers(m manager.Manager, h *hosts, cells *centralCells) 
 			}), builder.WithPredicates(shows())).
 			Watches(&dataplanev1alpha1.TunnelHost{}, of(func(ctx context.Context, _ client.Object) []reconcile.Request {
 				return list(ctx, &ovnv1alpha1.NetworkInterfaceList{}, client.MatchingFields{publicly: ""})
-			}), builder.WithPredicates(forwarders())).
+			}), builder.WithPredicates(onlyForwarders())).
 			WatchesRawSource(n.book.news.events(func() []string { return nil }, func(key string) []reconcile.Request {
 				if a, ok := strings.CutPrefix(key, publicKey("")); ok {
 					return userOf(context.Background(), a)
@@ -761,6 +761,15 @@ func forwarders() predicate.Predicate {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		return e.ObjectOld.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder != e.ObjectNew.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder
 	}}
+}
+
+// onlyForwarders are those without the hosts that are none. At the start each host comes, and there are many.
+func onlyForwarders() predicate.Predicate {
+	is := func(o client.Object) bool { return o.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder != "" }
+	return predicate.And(forwarders(), predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool { return is(e.Object) },
+		DeleteFunc: func(e event.DeleteEvent) bool { return is(e.Object) },
+	})
 }
 
 func deletions() predicate.Predicate {
