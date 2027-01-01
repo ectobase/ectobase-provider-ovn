@@ -159,7 +159,14 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		} else if r == nil {
 			r = &nat.Record{}
 		}
-		r.Found(found, now)
+		// Its pieces are on record elsewhere. Each connection of them would be one more block here.
+		mine := func(b nat.Block) bool {
+			return slices.ContainsFunc(p.open(), func(x piece) bool {
+				l, ok := x.lease()
+				return ok && l.Address == b.Address && l.First <= b.First && b.Last <= l.Last
+			})
+		}
+		r.Found(slices.DeleteFunc(found, mine), now)
 		if err := n.keepWays(r, p); err != nil {
 			return err
 		}

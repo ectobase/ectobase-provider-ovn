@@ -236,6 +236,9 @@ func TestPiecesAfterARestart(t *testing.T) {
 	h.kernel.connect(h.from("1"), 1)
 	h.restart()
 	h.translated("the agent starts again", x)
+	if all := h.rec.NAT.Leases; len(all) > 0 {
+		t.Errorf("its pieces are on record as blocks of the host too: %v", all)
+	}
 	h.says = nil
 	h.restart()
 	h.translated("the agent starts again, and the provider has no HostPorts", x)
