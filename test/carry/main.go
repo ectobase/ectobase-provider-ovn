@@ -217,6 +217,8 @@ func who(address string, port, first, n int) error {
 			return err // somebody else on this machine has that port, which says nothing of who answers
 		} else if errors.Is(err, syscall.ECONNREFUSED) {
 			name = "refused"
+		} else {
+			explain(err)
 		}
 		tcp = append(tcp, name)
 		udp = append(udp, ask(address, port, first+i))
@@ -226,10 +228,18 @@ func who(address string, port, first, n int) error {
 	return nil
 }
 
+// explain says why there is nobody, unless it is only that no answer came in time.
+func explain(err error) {
+	if !os.IsTimeout(err) {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+	}
+}
+
 func ask(address string, port, from int) string {
 	d := net.Dialer{LocalAddr: &net.UDPAddr{Port: from}}
 	c, err := d.Dial("udp", net.JoinHostPort(address, strconv.Itoa(port)))
 	if err != nil {
+		explain(err)
 		return "nobody"
 	}
 	defer func() { _ = c.Close() }()
@@ -237,6 +247,8 @@ func ask(address string, port, from int) string {
 	for range 3 {
 		if _, err := c.Write([]byte("who\n")); errors.Is(err, syscall.ECONNREFUSED) {
 			return "refused"
+		} else if err != nil {
+			explain(err)
 		}
 		_ = c.SetReadDeadline(time.Now().Add(patience / 3))
 		n, err := c.Read(b)
@@ -245,6 +257,7 @@ func ask(address string, port, from int) string {
 		} else if errors.Is(err, syscall.ECONNREFUSED) {
 			return "refused"
 		}
+		explain(err)
 	}
 	return "nobody"
 }

@@ -161,7 +161,7 @@ Y
 isolated() {
   local at
   for at in 203.0.113.100 2001:db8:5::100; do
-    [ "$(guest "$1" "/carry who $at 7000 21000 1" | xargs)" = "TCP nobody UDP nobody" ] || return 1
+    [ "$(guest "$1" "/carry who $at 7000 21000 1 2> /dev/null" | xargs)" = "TCP nobody UDP nobody" ] || return 1
   done
 }
 # no_way_out VM: the condition NoWayOut of its interface, or nothing.

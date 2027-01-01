@@ -103,7 +103,7 @@ public() { kubectl -n "$1" get "ipaddresses.ovn.ectobase.dev/out-$2" -o jsonpath
 # seen VM: by which addresses and ports the outside sees 4 connections and 4 packets of the VM, for each family.
 seen() {
   local at
-  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 20000 4"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
+  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 20000 4 2> /dev/null"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
 }
 # gets_out VM: all of them are answered, and come from the addresses of its VPC.
 gets_out() {
