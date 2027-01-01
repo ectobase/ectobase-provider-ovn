@@ -3795,6 +3795,25 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NetworkInterfaceSpec(ref comm
 							},
 						},
 					},
+					"publicAddresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "set",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "PublicAddresses, which cannot be used yet, are the names of IPAddresses of an AddressPool, at most one of each family, that only this interface has. Its VM gets out by them, also without a NATGateway, and is reached at them from outside, as far as its SecurityGroups allow. They can be changed while a VM runs: the connections of one that is taken away end at once.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
 					"ephemeral": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Ephemeral: the interface goes with the VM that uses it. The provider sets it on those that it makes for a Machine that names a Subnet. Set it to false to keep such an interface, with its addresses. It cannot be set to true later.",

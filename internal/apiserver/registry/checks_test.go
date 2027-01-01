@@ -54,8 +54,16 @@ func TestChecks(t *testing.T) {
 	goingVPC := &ovn.VPC{ObjectMeta: named("old")}
 	goingVPC.DeletionTimestamp = going.DeletionTimestamp
 	stored = append(stored, going, goingVPC)
+	for name, family := range map[string]ovn.IPFamily{"v4": ovn.IPv4, "v4-too": ovn.IPv4, "v6": ovn.IPv6} {
+		a := public(name)
+		a.Spec.Family = family
+		stored = append(stored, a)
+	}
+	nic := func(names ...string) *ovn.NetworkInterface {
+		return &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "web"}, PublicAddresses: names}}
+	}
 	list := func(ctx context.Context, res string, sel fields.Selector) (runtime.Object, error) {
-		lists := map[string]runtime.Object{"vpcs": &ovn.VPCList{}, "subnets": &ovn.SubnetList{}, "tunnelhosts": &dataplane.TunnelHostList{}}
+		lists := map[string]runtime.Object{"vpcs": &ovn.VPCList{}, "subnets": &ovn.SubnetList{}, "ipaddresses": &ovn.IPAddressList{}, "tunnelhosts": &dataplane.TunnelHostList{}}
 		for _, o := range stored {
 			_, fs, err := rest.GetAttrs(o)
 			if err != nil {
@@ -70,6 +78,9 @@ func TestChecks(t *testing.T) {
 				l.Items = append(l.Items, *o)
 			case *ovn.Subnet:
 				l := lists[res].(*ovn.SubnetList)
+				l.Items = append(l.Items, *o)
+			case *ovn.IPAddress:
+				l := lists[res].(*ovn.IPAddressList)
 				l.Items = append(l.Items, *o)
 			case *dataplane.TunnelHost:
 				l := lists[res].(*dataplane.TunnelHostList)
@@ -105,6 +116,12 @@ func TestChecks(t *testing.T) {
 		"an interface in a subnet that goes": {create, &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "going"}}}, nil, "the Subnet going is being deleted"},
 		"an interface before its subnet":     {create, &ovn.NetworkInterface{ObjectMeta: named("x"), Spec: ovn.NetworkInterfaceSpec{SubnetRef: ovn.LocalReference{Name: "none"}}}, nil, ""},
 		"an address, the same":               {create, address("x", "web"), nil, ""},
+		"a public address of each family":    {create, nic("v4", "v6"), nil, ""},
+		"two of one family":                  {create, nic("v4", "v4-too"), nil, "v4 and v4-too are both IPv4"},
+		"one that is not there yet":          {create, nic("v4", "later"), nil, ""},
+		"another one":                        {update, nic("v4-too", "v6"), nic("v4", "v6"), ""},
+		"one more of the same family":        {update, nic("v4", "v4-too"), nic("v4"), "v4 and v4-too are both IPv4"},
+		"two of one family, as before":       {update, nic("v4", "v4-too"), nic("v4", "v4-too"), ""},
 		"an address of a pool":               {create, public("x"), nil, ""},
 		"a pool, while central is away":      {create, &ovn.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "x"}}, nil, ""},
 		"a new host":                         {create, tunnelHost("a.h3", "192.0.2.3"), nil, ""},

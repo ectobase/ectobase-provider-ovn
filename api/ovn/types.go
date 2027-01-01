@@ -190,6 +190,10 @@ type NetworkInterfaceSpec struct {
 	// allowed. Without one, everything from the VPC comes in, and nothing from outside. They can
 	// be changed while a VM runs.
 	SecurityGroups []string
+	// PublicAddresses, which cannot be used yet, are the names of IPAddresses of an AddressPool, at most one of each family, that only this
+	// interface has. Its VM gets out by them, also without a NATGateway, and is reached at them from outside, as far as its
+	// SecurityGroups allow. They can be changed while a VM runs: the connections of one that is taken away end at once.
+	PublicAddresses []string
 	// Ephemeral: the interface goes with the VM that uses it. The provider sets it on those
 	// that it makes for a Machine that names a Subnet. Set it to false to keep such an
 	// interface, with its addresses. It cannot be set to true later.

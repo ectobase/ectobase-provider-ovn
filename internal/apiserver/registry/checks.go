@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -61,7 +62,10 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			}
 			return c.overlap(ctx, a, o)
 		case *ovn.NetworkInterface:
-			return c.stays(ctx, a, "subnets", ovn.KindSubnet, o.Spec.SubnetRef.Name)
+			if err := c.stays(ctx, a, "subnets", ovn.KindSubnet, o.Spec.SubnetRef.Name); err != nil {
+				return err
+			}
+			return c.oneOfEachFamily(ctx, a, o.Spec.PublicAddresses)
 		case *ovn.IPAddress:
 			if o.Spec.SubnetRef.Name == "" {
 				return nil // whatever is wrong with the pool, a refusal would tell everybody that it is there
@@ -71,8 +75,36 @@ func (c *Checks) Validate(ctx context.Context, a admission.Attributes, _ admissi
 			return c.dropped(ctx, a, o)
 		}
 	case admission.Update:
-		if o, ok := a.GetObject().(*dataplane.TunnelHost); ok && o.Spec.Address != a.GetOldObject().(*dataplane.TunnelHost).Spec.Address {
-			return c.dropped(ctx, a, o)
+		switch o := a.GetObject().(type) {
+		case *ovn.NetworkInterface:
+			if !slices.Equal(o.Spec.PublicAddresses, a.GetOldObject().(*ovn.NetworkInterface).Spec.PublicAddresses) {
+				return c.oneOfEachFamily(ctx, a, o.Spec.PublicAddresses)
+			}
+		case *dataplane.TunnelHost:
+			if o.Spec.Address != a.GetOldObject().(*dataplane.TunnelHost).Spec.Address {
+				return c.dropped(ctx, a, o)
+			}
+		}
+	}
+	return nil
+}
+
+// oneOfEachFamily refuses two IPAddresses of one family. One that is not there yet may come later.
+func (c *Checks) oneOfEachFamily(ctx context.Context, a admission.Attributes, names []string) error {
+	if len(names) < 2 {
+		return nil
+	}
+	of := map[ovn.IPFamily]string{}
+	for _, name := range names {
+		all, err := c.List(ctx, "ipaddresses", fields.OneTermEqualSelector("metadata.name", name))
+		if err != nil {
+			return err
+		}
+		for _, o := range all.(*ovn.IPAddressList).Items {
+			if other, has := of[o.Spec.Family]; has {
+				return admission.NewForbidden(a, fmt.Errorf("spec.publicAddresses: the IPAddresses %s and %s are both %s, and an interface has at most one of each family", other, name, o.Spec.Family))
+			}
+			of[o.Spec.Family] = name
 		}
 	}
 	return nil
