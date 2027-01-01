@@ -72,6 +72,10 @@ func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRow
 		if err := r.addSubnet(uid, v.MTU, v.DNSServers, s); err != nil {
 			return nil, fmt.Errorf("subnet %s: %w", s.UID, err)
 		}
+		if v.arrives != 0 {
+			// The sender outside hears that its packet is too large. By itself the router would drop it.
+			r.routerPorts[routerPortName(s.UID)].Options = map[string]string{"gateway_mtu": strconv.Itoa(int(v.MTU))}
+		}
 	}
 	for _, s := range v.Subnets {
 		if own := proxied(v, s.UID); own != "" {
@@ -214,10 +218,12 @@ func endpointPort(host, name string, e v1alpha1.EndpointSpec, s subnet) *logical
 // The columns of a row are those that we set, but for the references to its parts. Its key is what is in
 // them.
 
-func (r *logicalRouter) columns() []any     { return []any{&r.Copp, &r.Options, &r.ExternalIDs} }
-func (r *logicalRouterPort) columns() []any { return []any{&r.MAC, &r.Networks, &r.Ipv6RaConfigs} }
-func (r *logicalSwitch) columns() []any     { return []any{&r.Copp, &r.OtherConfig, &r.ExternalIDs} }
-func (r *dhcpOptions) columns() []any       { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
+func (r *logicalRouter) columns() []any { return []any{&r.Copp, &r.Options, &r.ExternalIDs} }
+func (r *logicalRouterPort) columns() []any {
+	return []any{&r.MAC, &r.Networks, &r.Ipv6RaConfigs, &r.Options}
+}
+func (r *logicalSwitch) columns() []any { return []any{&r.Copp, &r.OtherConfig, &r.ExternalIDs} }
+func (r *dhcpOptions) columns() []any   { return []any{&r.CIDR, &r.Options, &r.ExternalIDs} }
 func (r *acl) columns() []any {
 	return []any{&r.Direction, &r.Priority, &r.Match, &r.Action, &r.Label, &r.Options}
 }
@@ -230,7 +236,7 @@ func (r *logicalRouter) key() string {
 	return fmt.Sprintf("%q %q %q", text(r.Copp), r.Options, r.ExternalIDs)
 }
 func (r *logicalRouterPort) key() string {
-	return fmt.Sprintf("%q %q %q", r.MAC, slices.Sorted(slices.Values(r.Networks)), r.Ipv6RaConfigs)
+	return fmt.Sprintf("%q %q %q %q", r.MAC, slices.Sorted(slices.Values(r.Networks)), r.Ipv6RaConfigs, r.Options)
 }
 func (r *logicalSwitch) key() string {
 	return fmt.Sprintf("%q %q %q", text(r.Copp), r.OtherConfig, r.ExternalIDs)

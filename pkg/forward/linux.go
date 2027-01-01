@@ -39,7 +39,7 @@ import (
 // Protocol is that of our routes (ip route show proto 94). So they are found again, whatever happened to the agent.
 const Protocol = 94
 
-// toHosts is the preference of our rules of policy routing, beside those of the translator (nat/linux), and hostTable the routing table that they lead to. What goes to a public range goes
+// toHosts is the preference of our rules of policy routing, and hostTable the routing table that they lead to. What goes to a public range goes
 // to edge0 by them, whether this forwarder is ready or not: somebody may still send. The routes that we announce are apart from that, and so are only there while it is.
 const toHosts, hostTable = 94, 0x5f000000
 
@@ -397,7 +397,7 @@ table inet %[1]s {
 		udp dport 6081 fib daddr type local notrack
 		iifname %[3]q notrack
 		# What a VM of this machine sends to a public address is for the NAT of the host.
-		iifname { %[4]q, %[5]q } accept
+		iifname %[4]q accept
 		ip daddr @public4 notrack
 		ip6 daddr @public6 notrack
 	}
@@ -407,8 +407,8 @@ table inet %[1]s {
 		ip daddr @public4 notrack
 		ip6 daddr @public6 notrack
 	}
-%[6]s}
-`, tableName, sets, ovnlocal.PublicForwarder, ovnlocal.PublicHost, nat.PortPrefix+"*", looks)
+%[5]s}
+`, tableName, sets, ovnlocal.PublicForwarder, ovnlocal.NATDevice, looks)
 	generation, err := nft.Generation()
 	if err != nil {
 		return err

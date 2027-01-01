@@ -17,11 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/testr"
 	"golang.org/x/sys/unix"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
-	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/ovs"
 )
 
 // The outside is a network namespace that all hosts reach by their wan0. It takes every address for its own, so it also
@@ -56,9 +57,10 @@ type natWorld struct {
 	*world
 	*outside
 	t           *testing.T
-	translators map[string]*linux.Translator
+	translators map[string]*ovs.Translator
 	mappings    map[string][]nat.Mapping // of each host
 	never       []netip.Addr
+	numbers     map[string]int // the last number that a VM of each host got (nat.Locals)
 }
 
 // packet is one that came to the outside.
@@ -108,16 +110,25 @@ func newOutside(t *testing.T) *outside {
 	return w
 }
 
+func translatorOn(t *testing.T, h string, c nat.Config) *ovs.Translator {
+	tr := &ovs.Translator{Config: c, SysctlDir: "/proc/sys/net", RunDir: "/run/lab/hosts/" + h, Log: testr.NewWithOptions(t, testr.Options{Verbosity: 0})}
+	t.Cleanup(tr.Close)
+	return tr
+}
+
+// wire is the device of a host that Open vSwitch sends its tunnels by. What passes between a host and the forwarders is seen there.
+const wire = "genev_sys_6081"
+
 func newNATWorld(t *testing.T) *natWorld {
-	w := &natWorld{t: t, world: newWorld(t), outside: newOutside(t), translators: map[string]*linux.Translator{}, mappings: map[string][]nat.Mapping{}}
+	w := &natWorld{t: t, world: newWorld(t), outside: newOutside(t), translators: map[string]*ovs.Translator{}, mappings: map[string][]nat.Mapping{}, numbers: map[string]int{}}
 	for h := range w.world.hosts {
 		c := nat.DefaultConfig
 		c.Interface = "wan0"
 		c.StartPorts = 1024 // what give gives
-		w.translators[h], w.ways[h] = &linux.Translator{Config: c, SysctlDir: "/proc/sys/net"}, map[types.UID]int{}
+		w.translators[h], w.ways[h] = translatorOn(t, h, c), map[types.UID]int{}
 		t.Cleanup(func() {
 			must(t, in(h, func() error { return w.translators[h].Remove(w.ctx()) }))
-			if left := strings.TrimSpace(output("lab", "on", h, "nft", "list", "tables")) + strings.TrimSpace(output("sh", "-c", "(ip -n "+h+" rule; ip -n "+h+" -6 rule) | grep -E '^9[0-3]:'")); left != "" {
+			if left := strings.TrimSpace(output("lab", "on", h, "nft", "list", "tables")); left != "" {
 				t.Errorf("left on %s: %s", h, left)
 			}
 		})
@@ -149,8 +160,20 @@ func (w *natWorld) give(g *vm, n int) nat.Block {
 	b6 := b
 	b6.Address = w.public(g.host, false)
 	number := w.ways[g.host][g.vpc]
-	w.mappings[g.host] = append(w.mappings[g.host], nat.Mapping{VPC: number, Inner: g.v4, Block: b}, nat.Mapping{VPC: number, Inner: g.v6, Block: b6})
+	local := w.localOf(g.host, nat.From{VPC: number, Inner: g.v4})
+	w.mappings[g.host] = append(w.mappings[g.host], nat.Mapping{VPC: number, Inner: g.v4, Block: b, Local: local}, nat.Mapping{VPC: number, Inner: g.v6, Block: b6, Local: local})
 	return b
+}
+
+// localOf is the number that a VM has on a host, or the next one.
+func (w *natWorld) localOf(h string, of nat.From) int {
+	for _, m := range w.mappings[h] {
+		if m.From() == of {
+			return m.Local
+		}
+	}
+	w.numbers[h]++
+	return w.numbers[h]
 }
 
 // take takes the block of a VM.
@@ -274,7 +297,7 @@ func (w *outside) noLeak() {
 		if slices.ContainsFunc(inside, func(n netip.Prefix) bool { return n.Contains(p.to.Addr()) }) {
 			bad[fmt.Sprintf("%s to %s, protocol %d", p.from, p.to, p.protocol)]++
 		}
-		if !ours && !p.from.Addr().IsLinkLocalUnicast() && !p.from.Addr().IsUnspecified() {
+		if nat.DefaultLocals.Number(p.from.Addr()) != 0 || !ours && !p.from.Addr().IsLinkLocalUnicast() && !p.from.Addr().IsUnspecified() {
 			bad[fmt.Sprintf("%s to %s, protocol %d", p.from, p.to, p.protocol)]++
 		}
 	}

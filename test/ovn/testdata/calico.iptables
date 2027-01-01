@@ -1,0 +1,219 @@
+*mangle
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:cali-POSTROUTING - [0:0]
+:cali-PREROUTING - [0:0]
+:cali-egress-dscp - [0:0]
+:cali-from-host-endpoint - [0:0]
+:cali-to-host-endpoint - [0:0]
+-A PREROUTING -m comment --comment "cali:6gwbT8clXdHdC1b1" -j cali-PREROUTING
+-A POSTROUTING -m comment --comment "cali:O3lYWMrLQYEMJtB5" -j cali-POSTROUTING
+-A cali-POSTROUTING -m comment --comment "cali:rjggb5FqJG-Y25Bt" -m comment --comment "set dscp for traffic leaving cluster." -m set --match-set cali40dscp-src-net src -m set ! --match-set cali40network-ip-pools dst -m set ! --match-set cali40this-host dst -j cali-egress-dscp
+-A cali-POSTROUTING -m comment --comment "cali:jjeDINEyBNIZOyCC" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-POSTROUTING -m comment --comment "cali:zNC99P5aQEt6jv4X" -j MARK --set-xmark 0x0/0x1b0000
+-A cali-POSTROUTING -m comment --comment "cali:Zq8WVZgLnBNyn-Ed" -m conntrack --ctstate DNAT -j cali-to-host-endpoint
+-A cali-POSTROUTING -m comment --comment "cali:x8FyevjrLjl7aiMw" -m comment --comment "Host endpoint policy accepted packet." -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-PREROUTING -m comment --comment "cali:6BJqBjBC7crtA-7-" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-PREROUTING -m comment --comment "cali:KX7AGNd6rMcDUai6" -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A cali-PREROUTING -m comment --comment "cali:wNH7KsA3ILKJBsY9" -j cali-from-host-endpoint
+-A cali-PREROUTING -m comment --comment "cali:Cg96MgVuoPm7UMRo" -m comment --comment "Host endpoint policy accepted packet." -m mark --mark 0x10000/0x10000 -j ACCEPT
+COMMIT
+*raw
+:PREROUTING ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:cali-OUTPUT - [0:0]
+:cali-PREROUTING - [0:0]
+:cali-from-host-endpoint - [0:0]
+:cali-rpf-skip - [0:0]
+:cali-to-host-endpoint - [0:0]
+-A PREROUTING -m comment --comment "cali:6gwbT8clXdHdC1b1" -j cali-PREROUTING
+-A OUTPUT -m comment --comment "cali:tVnHkvAo15HuiPy0" -j cali-OUTPUT
+-A cali-OUTPUT -m comment --comment "cali:clI8WObfCl4yhr60" -j MARK --set-xmark 0x0/0x1b0000
+-A cali-OUTPUT -m comment --comment "cali:ZbkN6P8OdRcBRPpU" -j cali-to-host-endpoint
+-A cali-OUTPUT -p udp -m comment --comment "cali:ngg_Xa2tiClKIEhP" -m udp --dport 4790 -j NOTRACK
+-A cali-OUTPUT -m comment --comment "cali:KpZAKpi0Q_N477vR" -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A cali-PREROUTING -m comment --comment "cali:DQ6LK2guiBRMyrLK" -j MARK --set-xmark 0x0/0x1b0000
+-A cali-PREROUTING -p udp -m comment --comment "cali:CbNiZK4yZE9hZskH" -m udp --dport 4790 -j NOTRACK
+-A cali-PREROUTING -i cali+ -m comment --comment "cali:VoWxixGYIgO9LL9-" -j MARK --set-xmark 0x80000/0x80000
+-A cali-PREROUTING -m comment --comment "cali:gINqsHNjlCWCQjTH" -m mark --mark 0x80000/0x80000 -j cali-rpf-skip
+-A cali-PREROUTING -m comment --comment "cali:x4qqo9ew7czqqPLK" -m mark --mark 0x80000/0x80000 -m rpfilter --validmark --invert -j DROP
+-A cali-PREROUTING -m comment --comment "cali:nBhsED_3m8EETizH" -m mark --mark 0x0/0x80000 -j cali-from-host-endpoint
+-A cali-PREROUTING -m comment --comment "cali:0GsyVqR59_DKnPp9" -m mark --mark 0x10000/0x10000 -j ACCEPT
+COMMIT
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:cali-FORWARD - [0:0]
+:cali-INPUT - [0:0]
+:cali-OUTPUT - [0:0]
+:cali-cidr-block - [0:0]
+:cali-from-hep-forward - [0:0]
+:cali-from-host-endpoint - [0:0]
+:cali-from-wl-dispatch - [0:0]
+:cali-fw-cali3e4923496b0 - [0:0]
+:cali-fw-calib5caa3e4914 - [0:0]
+:cali-fw-calidc571a9514c - [0:0]
+:cali-fw-califb99e51090f - [0:0]
+:cali-pri-_Fbc9Uzqla4kSgumjTb - [0:0]
+:cali-pri-_NB9zZ6CLqAwN85RObG - [0:0]
+:cali-pri-_PTRGc0U-L5Kz7V6ERW - [0:0]
+:cali-pri-_u2Tn2rSoAPffvE7JO6 - [0:0]
+:cali-pri-kns.kube-system - [0:0]
+:cali-pro-_Fbc9Uzqla4kSgumjTb - [0:0]
+:cali-pro-_NB9zZ6CLqAwN85RObG - [0:0]
+:cali-pro-_PTRGc0U-L5Kz7V6ERW - [0:0]
+:cali-pro-_u2Tn2rSoAPffvE7JO6 - [0:0]
+:cali-pro-kns.kube-system - [0:0]
+:cali-to-hep-forward - [0:0]
+:cali-to-host-endpoint - [0:0]
+:cali-to-wl-dispatch - [0:0]
+:cali-tw-cali3e4923496b0 - [0:0]
+:cali-tw-calib5caa3e4914 - [0:0]
+:cali-tw-calidc571a9514c - [0:0]
+:cali-tw-califb99e51090f - [0:0]
+:cali-wl-to-host - [0:0]
+-A INPUT -m comment --comment "cali:Cz_u1IQiXIMmKD4c" -j cali-INPUT
+-A FORWARD -m comment --comment "cali:wUHhoiAYhphO9Mso" -j cali-FORWARD
+-A FORWARD -m comment --comment "cali:S93hcgKJrXEqnTfs" -m comment --comment "Policy explicitly accepted packet." -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A FORWARD -m comment --comment "cali:mp77cMpurHhyjLrM" -j MARK --set-xmark 0x10000/0x10000
+-A OUTPUT -m comment --comment "cali:tVnHkvAo15HuiPy0" -j cali-OUTPUT
+-A cali-FORWARD -m comment --comment "cali:W_vvds1Nw3n9QE2f" -j MARK --set-xmark 0x0/0x1a0000
+-A cali-FORWARD -m comment --comment "cali:ZfgmjuiLaA8Pg0kp" -m mark --mark 0x0/0x10000 -j cali-from-hep-forward
+-A cali-FORWARD -i cali+ -m comment --comment "cali:tAzwBLPaV-j53OOZ" -j cali-from-wl-dispatch
+-A cali-FORWARD -o cali+ -m comment --comment "cali:4Z0Pf0byo05NFe-P" -j cali-to-wl-dispatch
+-A cali-FORWARD -m comment --comment "cali:hQ7Oc16wmUtLuneJ" -j cali-to-hep-forward
+-A cali-FORWARD -m comment --comment "cali:rnKNH2WxGcRQcIlD" -j cali-cidr-block
+-A cali-INPUT -p udp -m comment --comment "cali:JTe3uQ3967INiBcI" -m comment --comment "Allow IPv4 VXLAN packets from allowed hosts" -m multiport --dports 4790 -m set --match-set cali40all-vxlan-net src -m addrtype --dst-type LOCAL -j ACCEPT
+-A cali-INPUT -p udp -m comment --comment "cali:OKPkbFecXmjHT4vQ" -m comment --comment "Drop IPv4 VXLAN packets from non-allowed hosts" -m multiport --dports 4790 -m addrtype --dst-type LOCAL -j DROP
+-A cali-INPUT -i cali+ -m comment --comment "cali:JVntva-vj-Uc0HIr" -g cali-wl-to-host
+-A cali-INPUT -m comment --comment "cali:Eg9BtiB2GDSyKQQg" -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A cali-INPUT -m comment --comment "cali:_Sq2j3zPLUvyVRHQ" -j MARK --set-xmark 0x0/0x1b0000
+-A cali-INPUT -m comment --comment "cali:sBsgdrwuXAh-SPZ_" -j cali-from-host-endpoint
+-A cali-INPUT -m comment --comment "cali:5COVmlrawNehSEiK" -m comment --comment "Host endpoint policy accepted packet." -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A cali-OUTPUT -m comment --comment "cali:Mq1_rAdXXH3YkrzW" -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A cali-OUTPUT -o cali+ -m comment --comment "cali:69FkRTJDvD5Vu6Vl" -j RETURN
+-A cali-OUTPUT -p udp -m comment --comment "cali:D2xuC1z1HlqqyBi8" -m comment --comment "Allow IPv4 VXLAN packets to other allowed hosts" -m multiport --dports 4790 -m addrtype --src-type LOCAL -m set --match-set cali40all-vxlan-net dst -j ACCEPT
+-A cali-OUTPUT -m comment --comment "cali:VXgy9dkCbEWfzP4l" -j MARK --set-xmark 0x0/0x1b0000
+-A cali-OUTPUT -m comment --comment "cali:qUnWU6d4CVznq3WH" -m conntrack ! --ctstate DNAT -j cali-to-host-endpoint
+-A cali-OUTPUT -m comment --comment "cali:j0K4MNIzvoneZqcG" -m comment --comment "Host endpoint policy accepted packet." -m mark --mark 0x10000/0x10000 -j ACCEPT
+-A cali-from-wl-dispatch -i cali3e4923496b0 -m comment --comment "cali:gWSDQSfa7FubJdMo" -g cali-fw-cali3e4923496b0
+-A cali-from-wl-dispatch -i calib5caa3e4914 -m comment --comment "cali:jnvWbHWA69jxhkow" -g cali-fw-calib5caa3e4914
+-A cali-from-wl-dispatch -i calidc571a9514c -m comment --comment "cali:mL21oN4Nkk8miWk9" -g cali-fw-calidc571a9514c
+-A cali-from-wl-dispatch -i califb99e51090f -m comment --comment "cali:6LEltOL3iEtskXpY" -g cali-fw-califb99e51090f
+-A cali-from-wl-dispatch -m comment --comment "cali:NjZvNy9JlA2n7G_y" -m comment --comment "Unknown interface" -j DROP
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:dtPGcCWQBFb_uV8O" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:7OFR3PDVTI_EK6Qw" -m conntrack --ctstate INVALID -j DROP
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:0S8WhBoXBWeuD7_9" -j MARK --set-xmark 0x0/0x30000
+-A cali-fw-cali3e4923496b0 -p udp -m comment --comment "cali:Il3BiGQUNI1kfAZA" -m comment --comment "Drop VXLAN encapped packets originating in workloads" -m multiport --dports 4790 -j DROP
+-A cali-fw-cali3e4923496b0 -p 4 -m comment --comment "cali:vnyqtaLJ_02n7_9N" -m comment --comment "Drop IPinIP encapped packets originating in workloads" -j DROP
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:z-lWK4ay3P9yP7q0" -j cali-pro-kns.kube-system
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:TtUhBQZlGWPP5whQ" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:yqvt8DDnzS2OUdDl" -j cali-pro-_u2Tn2rSoAPffvE7JO6
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:mU6Hw5Rp_JniJElS" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-cali3e4923496b0 -m comment --comment "cali:LGJMth3SVDX97hjX" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:_njbkGru2zAtbPIK" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:sDpbyBPci2AlTrLe" -m conntrack --ctstate INVALID -j DROP
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:XQtT0dyvf2tUuSxz" -j MARK --set-xmark 0x0/0x30000
+-A cali-fw-calib5caa3e4914 -p udp -m comment --comment "cali:T9veP45_6NemaZDE" -m comment --comment "Drop VXLAN encapped packets originating in workloads" -m multiport --dports 4790 -j DROP
+-A cali-fw-calib5caa3e4914 -p 4 -m comment --comment "cali:OXI37iO4rladxWGA" -m comment --comment "Drop IPinIP encapped packets originating in workloads" -j DROP
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:GwBQBKR71dtJbwsQ" -j cali-pro-_Fbc9Uzqla4kSgumjTb
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:mDqSn8vW-k-YBOxJ" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:DI-v9PpKxEFTqhMs" -j cali-pro-_NB9zZ6CLqAwN85RObG
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:VP40vo2MuS0uTu75" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-calib5caa3e4914 -m comment --comment "cali:mDXsntWOkMHOZyjK" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-fw-calidc571a9514c -m comment --comment "cali:jR8G_flhOlEiVuoM" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-fw-calidc571a9514c -m comment --comment "cali:xWTG-5dGZMagMf8J" -m conntrack --ctstate INVALID -j DROP
+-A cali-fw-calidc571a9514c -m comment --comment "cali:XkijS5Q3m8anXf3N" -j MARK --set-xmark 0x0/0x30000
+-A cali-fw-calidc571a9514c -p udp -m comment --comment "cali:2kCXcAJ8AvMIuAmt" -m comment --comment "Drop VXLAN encapped packets originating in workloads" -m multiport --dports 4790 -j DROP
+-A cali-fw-calidc571a9514c -p 4 -m comment --comment "cali:-qzeyuHNkvZRNyzp" -m comment --comment "Drop IPinIP encapped packets originating in workloads" -j DROP
+-A cali-fw-calidc571a9514c -m comment --comment "cali:HQuW3Ej0g55_rqCl" -j cali-pro-kns.kube-system
+-A cali-fw-calidc571a9514c -m comment --comment "cali:Zy8OcLOoF6I76G27" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-calidc571a9514c -m comment --comment "cali:1CnMxvgqsmevIr97" -j cali-pro-_PTRGc0U-L5Kz7V6ERW
+-A cali-fw-calidc571a9514c -m comment --comment "cali:hfe9j4WN1bhtHp4U" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-calidc571a9514c -m comment --comment "cali:4e5fKKKpX42jCnBa" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-fw-califb99e51090f -m comment --comment "cali:YfeLXX350zu7lxyZ" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-fw-califb99e51090f -m comment --comment "cali:nTUTPyw_nmR22TIC" -m conntrack --ctstate INVALID -j DROP
+-A cali-fw-califb99e51090f -m comment --comment "cali:5ZbB94OiKJ6kk4br" -j MARK --set-xmark 0x0/0x30000
+-A cali-fw-califb99e51090f -p udp -m comment --comment "cali:KnZOInuBvCOjY-oh" -m comment --comment "Drop VXLAN encapped packets originating in workloads" -m multiport --dports 4790 -j DROP
+-A cali-fw-califb99e51090f -p 4 -m comment --comment "cali:BEghHQigyvC9BFY0" -m comment --comment "Drop IPinIP encapped packets originating in workloads" -j DROP
+-A cali-fw-califb99e51090f -m comment --comment "cali:jJ6294WLaDjL1BqW" -j cali-pro-kns.kube-system
+-A cali-fw-califb99e51090f -m comment --comment "cali:I17ShQrzy1WQzOVA" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-califb99e51090f -m comment --comment "cali:25rzFTM9Q9e6LhRn" -j cali-pro-_u2Tn2rSoAPffvE7JO6
+-A cali-fw-califb99e51090f -m comment --comment "cali:d4J3CLifhh5WIAP3" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-fw-califb99e51090f -m comment --comment "cali:AQYt_6x7Pc194EoG" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-pri-_Fbc9Uzqla4kSgumjTb -m comment --comment "cali:mhJJBkogVZsmcFYT" -m comment --comment "Profile kns.local-path-storage ingress" -j MARK --set-xmark 0x10000/0x10000
+-A cali-pri-_NB9zZ6CLqAwN85RObG -m comment --comment "cali:ql_I1PveGKMGBb3y" -m comment --comment "Profile ksa.local-path-storage.local-path-provisioner-service-account ingress"
+-A cali-pri-_PTRGc0U-L5Kz7V6ERW -m comment --comment "cali:g4z4yZxg6IEqYbOs" -m comment --comment "Profile ksa.kube-system.calico-kube-controllers ingress"
+-A cali-pri-_u2Tn2rSoAPffvE7JO6 -m comment --comment "cali:WqgznqAQ-uYV0oBx" -m comment --comment "Profile ksa.kube-system.coredns ingress"
+-A cali-pri-kns.kube-system -m comment --comment "cali:J1TyxtHWd0qaBGK-" -m comment --comment "Profile kns.kube-system ingress" -j MARK --set-xmark 0x10000/0x10000
+-A cali-pro-_Fbc9Uzqla4kSgumjTb -m comment --comment "cali:_jJcYdM5caQ3bH9X" -m comment --comment "Profile kns.local-path-storage egress" -j MARK --set-xmark 0x10000/0x10000
+-A cali-pro-_NB9zZ6CLqAwN85RObG -m comment --comment "cali:7x9KFvwtPTTLg4p3" -m comment --comment "Profile ksa.local-path-storage.local-path-provisioner-service-account egress"
+-A cali-pro-_PTRGc0U-L5Kz7V6ERW -m comment --comment "cali:DR9-t6YJRvFY-IdZ" -m comment --comment "Profile ksa.kube-system.calico-kube-controllers egress"
+-A cali-pro-_u2Tn2rSoAPffvE7JO6 -m comment --comment "cali:0-_UPh39dt5XfhmJ" -m comment --comment "Profile ksa.kube-system.coredns egress"
+-A cali-pro-kns.kube-system -m comment --comment "cali:tgOR2S8DVHZW3F1M" -m comment --comment "Profile kns.kube-system egress" -j MARK --set-xmark 0x10000/0x10000
+-A cali-to-wl-dispatch -o cali3e4923496b0 -m comment --comment "cali:69FQkgpHs-nFHVwv" -g cali-tw-cali3e4923496b0
+-A cali-to-wl-dispatch -o calib5caa3e4914 -m comment --comment "cali:7j8fbISyBlmHB2H4" -g cali-tw-calib5caa3e4914
+-A cali-to-wl-dispatch -o calidc571a9514c -m comment --comment "cali:nVFL0fqE5MWGyVfy" -g cali-tw-calidc571a9514c
+-A cali-to-wl-dispatch -o califb99e51090f -m comment --comment "cali:EgQHCDgDEdj4y3GZ" -g cali-tw-califb99e51090f
+-A cali-to-wl-dispatch -m comment --comment "cali:-e1hJRSrl_qPjQqg" -m comment --comment "Unknown interface" -j DROP
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:U5Ewk24piQ-nOWD1" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:gblhYQs88kjpqYjJ" -m conntrack --ctstate INVALID -j DROP
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:I4WVYvrszqZzJkJC" -j MARK --set-xmark 0x0/0x30000
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:9F4uv2g9Op523nUN" -j cali-pri-kns.kube-system
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:Sq2uiNyQSAya8CD7" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:q-DLJLTxxZhSG9nH" -j cali-pri-_u2Tn2rSoAPffvE7JO6
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:OWQnatBlPGYdRNjC" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-cali3e4923496b0 -m comment --comment "cali:4FCpEoCn_ImNshPR" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:B5aLrhGDHSLVUW3Z" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:hwB0BEH43-rsb3qO" -m conntrack --ctstate INVALID -j DROP
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:YDnTRrTNpQdbQ9GL" -j MARK --set-xmark 0x0/0x30000
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:xzyN26O47k6U9fj_" -j cali-pri-_Fbc9Uzqla4kSgumjTb
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:cmmhwoO3o0mFh3ax" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:u-uBuFok8iTlPLLz" -j cali-pri-_NB9zZ6CLqAwN85RObG
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:ZofgZUfwJvEe9qqZ" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-calib5caa3e4914 -m comment --comment "cali:HjapcySr8F7LEtrE" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-tw-calidc571a9514c -m comment --comment "cali:waiC9Eapz2ANmgtQ" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-tw-calidc571a9514c -m comment --comment "cali:cqPMsibqLeCH4G2O" -m conntrack --ctstate INVALID -j DROP
+-A cali-tw-calidc571a9514c -m comment --comment "cali:Tc-81qDfF76wWhGZ" -j MARK --set-xmark 0x0/0x30000
+-A cali-tw-calidc571a9514c -m comment --comment "cali:9Q8ZP5mpEUvIJnPQ" -j cali-pri-kns.kube-system
+-A cali-tw-calidc571a9514c -m comment --comment "cali:RleSQbauIS4b2p2E" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-calidc571a9514c -m comment --comment "cali:q-8pkID_0fH_B603" -j cali-pri-_PTRGc0U-L5Kz7V6ERW
+-A cali-tw-calidc571a9514c -m comment --comment "cali:Y2wCeLbDo0uTwg6U" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-calidc571a9514c -m comment --comment "cali:GoxLQp-_sU12L68n" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-tw-califb99e51090f -m comment --comment "cali:0nfNmlLGnCVXeBvK" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A cali-tw-califb99e51090f -m comment --comment "cali:eI_HqROISOoJL7KV" -m conntrack --ctstate INVALID -j DROP
+-A cali-tw-califb99e51090f -m comment --comment "cali:PLgxGZp5WKg6_TDH" -j MARK --set-xmark 0x0/0x30000
+-A cali-tw-califb99e51090f -m comment --comment "cali:GPi0rnvSAWGJ3Axu" -j cali-pri-kns.kube-system
+-A cali-tw-califb99e51090f -m comment --comment "cali:gqfEfEKkOjV8FRgp" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-califb99e51090f -m comment --comment "cali:uaLufXL0HKzi1zpJ" -j cali-pri-_u2Tn2rSoAPffvE7JO6
+-A cali-tw-califb99e51090f -m comment --comment "cali:r13gp0CvQS6bWyYP" -m comment --comment "Return if profile accepted" -m mark --mark 0x10000/0x10000 -j RETURN
+-A cali-tw-califb99e51090f -m comment --comment "cali:CXrNkp4HjBpCVCH0" -m comment --comment "Drop if no profiles matched" -j DROP
+-A cali-wl-to-host -m comment --comment "cali:Ee9Sbo10IpVujdIY" -j cali-from-wl-dispatch
+-A cali-wl-to-host -m comment --comment "cali:nSZbcOoG1xPONxb8" -m comment --comment "Configured DefaultEndpointToHostAction" -j ACCEPT
+COMMIT
+*nat
+:PREROUTING ACCEPT [0:0]
+:INPUT ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+:POSTROUTING ACCEPT [0:0]
+:cali-OUTPUT - [0:0]
+:cali-POSTROUTING - [0:0]
+:cali-PREROUTING - [0:0]
+:cali-fip-dnat - [0:0]
+:cali-fip-snat - [0:0]
+:cali-nat-outgoing - [0:0]
+-A PREROUTING -m comment --comment "cali:6gwbT8clXdHdC1b1" -j cali-PREROUTING
+-A OUTPUT -m comment --comment "cali:tVnHkvAo15HuiPy0" -j cali-OUTPUT
+-A POSTROUTING -m comment --comment "cali:0i8pjzKKPyA34aQD" -j cali-POSTROUTING
+-A cali-OUTPUT -m comment --comment "cali:GBTAv2p5CwevEyJm" -j cali-fip-dnat
+-A cali-POSTROUTING -m comment --comment "cali:Z-c7XtVd2Bq7s_hA" -j cali-fip-snat
+-A cali-POSTROUTING -m comment --comment "cali:nYKhEzDlr11Jccal" -j cali-nat-outgoing
+-A cali-POSTROUTING -o vxlan.calico -p udp -m comment --comment "cali:4Nc8kvuUdOEDbGjo" -m addrtype ! --src-type LOCAL --limit-iface-out -m addrtype --src-type LOCAL -j MASQUERADE --to-ports 4791-65535 --random-fully
+-A cali-POSTROUTING -o vxlan.calico -m comment --comment "cali:NaVskq7RwZkXcLAH" -m addrtype ! --src-type LOCAL --limit-iface-out -m addrtype --src-type LOCAL -j MASQUERADE --random-fully
+-A cali-PREROUTING -m comment --comment "cali:r6XmIziWUJsdOK6Z" -j cali-fip-dnat
+-A cali-nat-outgoing -m comment --comment "cali:W_qq_N2KSTWyCvrX" -m set --match-set cali40masq-ipam-pools src -m set ! --match-set cali40network-ip-pools dst -j MASQUERADE --random-fully
+COMMIT

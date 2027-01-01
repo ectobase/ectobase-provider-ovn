@@ -5,6 +5,7 @@ package ovn
 
 import (
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"net/netip"
@@ -20,7 +21,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
-// enter puts an open TCP connection into the kernel's table, as if somebody had made it: the n-th of the block of a mapping.
+// enter puts an open TCP connection into the kernel's table, as if somebody had made it: the n-th of the block of a mapping. It is there twice, as Open vSwitch and Linux have it.
 func enter(m nat.Mapping, n int, to netip.AddrPort) error {
 	port := func(kind int, p uint16) *nl.RtAttr { return nl.NewRtAttr(kind, binary.BigEndian.AppendUint16(nil, p)) }
 	four := func(kind int, n uint32) *nl.RtAttr { return nl.NewRtAttr(kind, binary.BigEndian.AppendUint32(nil, n)) }
@@ -35,20 +36,26 @@ func enter(m nat.Mapping, n int, to netip.AddrPort) error {
 	if m.Inner.Is6() {
 		family, source = unix.AF_INET6, 3
 	}
-	tuple := func(kind int, from, to netip.AddrPort, more ...*nl.RtAttr) *nl.RtAttr {
-		return nest(kind, append([]*nl.RtAttr{nest(1, nl.NewRtAttr(source, from.Addr().AsSlice()), nl.NewRtAttr(source+1, to.Addr().AsSlice())),
-			nest(2, nl.NewRtAttr(1, []byte{unix.IPPROTO_TCP}), port(2, from.Port()), port(3, to.Port()))}, more...)...)
+	tuple := func(kind int, from, to netip.AddrPort) *nl.RtAttr {
+		return nest(kind, nest(1, nl.NewRtAttr(source, from.Addr().AsSlice()), nl.NewRtAttr(source+1, to.Addr().AsSlice())),
+			nest(2, nl.NewRtAttr(1, []byte{unix.IPPROTO_TCP}), port(2, from.Port()), port(3, to.Port())))
 	}
-	inner, public := netip.AddrPortFrom(m.Inner, m.First+uint16(n)), netip.AddrPortFrom(m.Address, m.First+uint16(n%m.Size()))
-	r := nl.NewNetlinkRequest(unix.NFNL_SUBSYS_CTNETLINK<<8, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK)
-	r.AddData(&nl.Nfgenmsg{NfgenFamily: uint8(family)})
-	r.AddData(tuple(1, inner, to, port(3, uint16(ovnlocal.FirstZone-1+m.VPC))))
-	r.AddData(tuple(2, to, public))
-	r.AddData(four(3, 2|4|8)) // it has an answer
-	r.AddData(four(7, 3600))
-	r.AddData(nest(4, nest(1, nl.NewRtAttr(1, []byte{3})))) // established
-	_, err := r.Execute(unix.NETLINK_NETFILTER, 0)
-	return err
+	enter := func(zone int, from, by netip.AddrPort) error {
+		r := nl.NewNetlinkRequest(unix.NFNL_SUBSYS_CTNETLINK<<8, unix.NLM_F_CREATE|unix.NLM_F_EXCL|unix.NLM_F_ACK)
+		r.AddData(&nl.Nfgenmsg{NfgenFamily: uint8(family)})
+		r.AddData(tuple(1, from, to))
+		r.AddData(tuple(2, to, by))
+		if zone != 0 {
+			r.AddData(port(18, uint16(zone)))
+		}
+		r.AddData(four(3, 2|4|8)) // it has an answer
+		r.AddData(four(7, 3600))
+		r.AddData(nest(4, nest(1, nl.NewRtAttr(1, []byte{3})))) // established
+		_, err := r.Execute(unix.NETLINK_NETFILTER, 0)
+		return err
+	}
+	inner, local := netip.AddrPortFrom(m.Inner, m.First+uint16(n)), netip.AddrPortFrom(nat.DefaultLocals.Address(m.Local, m.Inner.Is4()), m.First+uint16(n))
+	return errors.Join(enter(ovnlocal.FirstZone-1+m.VPC, inner, local), enter(0, local, netip.AddrPortFrom(m.Address, m.First+uint16(n%m.Size()))))
 }
 
 // What does it cost that blocks grow? It is no test: it prints numbers, and runs only if it is named.
@@ -100,7 +107,7 @@ func TestMeasureBlocks(t *testing.T) {
 			for _, size := range []int{64, 64, 128, 256, 512} {
 				public := publicOf("h1", v4).As16()
 				public[14], public[15] = public[14]^byte(at>>16), public[15]+byte(at>>12)
-				all = append(all, nat.Mapping{VPC: vpc, Inner: inner, Block: nat.Block{Address: netip.AddrFrom16(public).Unmap(), First: uint16(1024 + at%61440), Last: uint16(1024 + at%61440 + size - 1)}})
+				all = append(all, nat.Mapping{VPC: vpc, Inner: inner, Block: nat.Block{Address: netip.AddrFrom16(public).Unmap(), First: uint16(1024 + at%61440), Last: uint16(1024 + at%61440 + size - 1)}, Local: i + 2})
 				at += size
 			}
 		}

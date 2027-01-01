@@ -244,24 +244,21 @@ func TestForgedTunnelPacket(t *testing.T) {
 		t.Errorf("%d forged packets came to a VM of another VPC", n)
 	}
 	// The control: without that rule they do.
-	table := run(t, "ip", "netns", "exec", "h1", "nft", "-a", "list", "chain", "inet", "ectobase-nat", "destination")
-	handle := ""
-	for l := range strings.Lines(table) {
-		if strings.Contains(l, "6081") {
-			_, handle, _ = strings.Cut(strings.TrimSpace(l), "# handle ")
-		}
+	for _, udp := range []string{"udp", "udp6"} {
+		on(t, "h1", "ovs-ofctl", "-O", "OpenFlow15", "del-flows", "br-nat", udp+",tp_dst=6081")
 	}
-	run(t, "ip", "netns", "exec", "h1", "nft", "delete", "rule", "inet", "ectobase-nat", "destination", "handle", handle)
 	if n := try(); n == 0 {
 		t.Error("without the rule they do not arrive either, so this tests nothing")
 	}
-	w.translate("h1") // it is there again
+	w.translators["h1"].Close()
+	w.translators["h1"] = translatorOn(t, "h1", w.translators["h1"].Config) // it writes everything
+	w.translate("h1")
 	if n := try(); n > 0 {
-		t.Errorf("%d forged packets came to a VM of another VPC, after a repair", n)
+		t.Errorf("%d forged packets came to a VM of another VPC, after the agent started again", n)
 	}
 }
 
-// Somebody throws away all rules of nftables. Then nothing gets out, and in particular not with an inner address.
+// Somebody throws away all rules of nftables. Until they are there again nobody gets answers, and nothing gets out with an inner address: Open vSwitch translated that.
 func TestFlushedRules(t *testing.T) {
 	w := newNATWorld(t)
 	a := w.boot("a", "one", "a1", 11, "h1")
@@ -279,10 +276,12 @@ func TestFlushedRules(t *testing.T) {
 			t.Errorf("%s answers", to)
 		}
 	}
-	w.noLeak()
-	if n := w.seen(func(p packet) bool { return p.protocol == unix.IPPROTO_UDP }); len(n) > 0 {
+	if n := w.seen(func(p packet) bool {
+		return p.protocol == unix.IPPROTO_UDP && nat.DefaultLocals.Number(p.from.Addr()) == 0
+	}); len(n) > 0 {
 		t.Errorf("came to the outside: %v", n)
 	}
+	w.forget()
 	w.translate("h1")
 	a.goesOut(w, b)
 	if after, err := says(c); err != nil || after != before {

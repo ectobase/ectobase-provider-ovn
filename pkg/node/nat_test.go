@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -31,8 +32,6 @@ type kernel struct {
 	before bool
 	rules  []nat.Mapping
 	wants  nat.State // the last one
-	no6    bool      // it does not forward IPv6
-	byOne  bool      // the hash policies are not set
 	closes bool      // the provider has a piece closed, so connections of a VM that is there may end
 	fails  error
 	stays  error           // the rules are written, and the connections do not end
@@ -43,6 +42,13 @@ type kernel struct {
 	whole  int // how often somebody counted all
 }
 
+// never are the VPCs of which nothing leaves by the host.
+func never(of nat.State) []int {
+	return slices.DeleteFunc(slices.Clone(of.VPCs), func(v int) bool {
+		return slices.ContainsFunc(of.Mappings, func(m nat.Mapping) bool { return m.VPC == v && !m.Public })
+	})
+}
+
 // conn is a connection to a destination, by a block.
 type conn struct {
 	from nat.From
@@ -51,7 +57,7 @@ type conn struct {
 }
 
 func (k *kernel) Host(context.Context) (nat.Host, error) {
-	return nat.Host{Out: k.out, Own: append(slices.Clone(k.out), k.own...), Forwards6: !k.no6, ByPort: !k.byOne}, k.fails
+	return nat.Host{Out: k.out, Own: append(slices.Clone(k.out), k.own...)}, k.fails
 }
 
 func (k *kernel) Found(context.Context) (blocks []nat.Block, before bool, err error) {
@@ -68,11 +74,8 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	for _, m := range want.Mappings {
 		piece := r != nil && slices.ContainsFunc(r.Ports.open(), func(x piece) bool {
 			l, ok := x.lease()
-			return ok && l.Block == m.Block && (l.Rests == m.Rests || m.Rests && !slices.Contains(want.Dedicated, m.VPC)) && m.Public && m.In == (m.Whole() && !x.Coming)
+			return ok && l.Block == m.Block && (l.Rests == m.Rests || m.Rests) && m.Public && m.In == (m.Whole() && !x.Coming)
 		})
-		if !m.Public && slices.Contains(want.Dedicated, m.VPC) {
-			k.t.Errorf("%+v is of the host, and its VPC never leaves by that", m)
-		}
 		if !piece && (r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
 			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests
 		})) {
@@ -386,7 +389,16 @@ func TestWaysSwitchedOff(t *testing.T) {
 	on := h.cfg.NAT
 	h.cfg.NAT = nat.DefaultConfig
 	h.restart()
+	// The disk is full for a moment: the next pass has to give the blocks back.
+	h.Node.cfg.StateDir = filepath.Join(h.dir, "full")
+	if h.pass(); !h.unsure {
+		t.Error("nothing was written, and nobody tries again")
+	}
+	h.Node.cfg.StateDir = h.dir
 	says, want := h.pass()
+	if all := h.rec.NAT.Taken(); len(all) > 0 {
+		t.Errorf("it is off, and these are taken: %v", all)
+	}
 	if h.before || len(h.rules) > 0 || want.VPCs["v"].WayOut != 0 || says.Message != "it is switched off" || len(says.Blocks) > 0 {
 		t.Errorf("it is off, and there is %v, the port %d and %+v", h.rules, want.VPCs["v"].WayOut, says)
 	}
@@ -429,14 +441,6 @@ func TestAddressesOfTheHost(t *testing.T) {
 		t.Error("after an error the VPC has no way out any more")
 	}
 	h.fails = nil
-	// The host gets the address of the VM.
-	h.own = []netip.Addr{netip.MustParseAddr("10.0.0.1")}
-	says, _ := h.pass()
-	if len(h.rules) > 0 || len(says.Without) != 1 || says.Without[0].Reason != v1alpha1.WayOutHostAddress {
-		t.Errorf("%v is translated, and the host says %+v", h.rules, says)
-	}
-	h.own = nil
-	h.has("1")
 	// The host has another address outside. The VM gets a block of that.
 	h.out = []netip.Addr{netip.MustParseAddr("203.0.113.9")}
 	h.has("1")

@@ -126,6 +126,29 @@ func (w *outside) late(at netip.Addr) *late {
 	return l
 }
 
+// hearsOfNobody asks a service, and closes the port. The service has to hear of that for each answer that it sends then, and not only for the first.
+func (w *outside) hearsOfNobody(t *testing.T, g *vm, at netip.Addr) {
+	t.Helper()
+	l, c := w.late(at), g.socket(":0")
+	defer func() { _ = l.c.Close() }()
+	_, err := c.WriteToUDPAddrPort([]byte("?"), l.at)
+	must(t, err)
+	_ = l.c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, from, err := l.c.ReadFromUDPAddrPort(make([]byte, 100))
+	must(t, err)
+	_ = c.Close()
+	w.forget()
+	const answers = 3
+	for range answers {
+		_, _ = l.c.WriteToUDPAddrPort([]byte("late"), from)
+		time.Sleep(200 * time.Millisecond)
+	}
+	icmp := map[bool]byte{true: unix.IPPROTO_ICMP, false: unix.IPPROTO_ICMPV6}[at.Is4()]
+	if got := w.seen(func(p packet) bool { return p.protocol == icmp && p.answer && p.to.Addr() == at }); len(got) != answers {
+		t.Errorf("%s answers %s %d times, where nobody is any more, and hears %d errors", at, from, answers, len(got))
+	}
+}
+
 // A VM asks something outside, and goes. Another VM gets its ports, of another VPC and with its address, or of the same VPC. It asks the
 // same service from the same port. Then the answer to the first one comes. The new VM fills its whole block with questions, so one of
 // them has exactly the port of the old one: the test looks for that on the wire before it judges.
@@ -346,7 +369,7 @@ func TestSwitchedOff(t *testing.T) {
 		return hs.Status.Ready && lacks(hs, "x") == string(v1alpha1.WayOutNotOffered)
 	})
 	eventually(t, "nothing is left", func() error {
-		left := output("lab", "on", "h1", "nft", "list", "tables") + output("sh", "-c", "(ip -n h1 rule; ip -n h1 -6 rule) | grep -E '^9[0-3]:'")
+		left := output("lab", "on", "h1", "nft", "list", "tables")
 		if slices.ContainsFunc(a.ports(), func(p string) bool { return strings.HasPrefix(p, nat.PortPrefix) }) {
 			left += " a port"
 		}

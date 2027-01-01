@@ -76,6 +76,9 @@ type VPC struct {
 	Balancers map[types.UID]v1alpha1.BalancerStateSpec
 	// WayOut is the number of the VPC for its way out on this host (nat.Port). 0: it has none.
 	WayOut int
+
+	// arrives is the largest packet that may come from outside, if that is larger than the MTU.
+	arrives int32
 }
 
 // Config says where the OVN of the host is.
@@ -166,6 +169,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 	l.turn.Lock()
 	defer l.turn.Unlock()
 	l.want, l.broken = nil, map[types.UID]error{}
+	want.VPCs = narrow(want)
 	l.taps.Lock()
 	for _, a := range want.Over {
 		delete(l.closed, a)
@@ -179,6 +183,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &mistakes),
 		l.applyWays(ctx, want.VPCs),
 		l.applyPublic(ctx, want),
+		l.applyDevices(ctx, devicesOf(l.Host, want)),
 		l.open(ctx, open),
 	)
 	if err == nil {
@@ -294,11 +299,11 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ways, err := l.wrongDevices(ctx, wayID, waysOf(l.want.VPCs))
+	devices, err := l.wrongDevices(ctx, devicesOf(l.Host, *l.want))
 	if err != nil {
 		return err
 	}
-	public, err := l.publicWrong(ctx, *l.want)
+	public, err := l.publicChanges(ctx, publicRows(l.Host, *l.want))
 	if err != nil {
 		return err
 	}
@@ -310,7 +315,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || ways.any() || public || limit == nil {
+	if len(hosts)+len(vpcs)+len(have)+len(limits)+len(public) > 0 || devices.any() || limit == nil {
 		return errors.New("the databases were changed since")
 	}
 	return nil

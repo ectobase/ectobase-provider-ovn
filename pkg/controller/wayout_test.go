@@ -60,8 +60,6 @@ func TestNoWayOut(t *testing.T) {
 	w.ready(reasonAvailable, i) // it is usable all the same
 	says(here, dataplanev1alpha1.WithoutWayOut{Family: "IPv4", Reason: dataplanev1alpha1.WayOutNoPort})
 	is("NoPort", "one destination")
-	says(here, dataplanev1alpha1.WithoutWayOut{Family: "IPv4", Reason: dataplanev1alpha1.WayOutHostAddress})
-	is("HostAddress")
 	says(here, dataplanev1alpha1.WithoutWayOut{Family: "IPv4", Reason: dataplanev1alpha1.WayOutNotOffered}, dataplanev1alpha1.WithoutWayOut{Family: "IPv6", Reason: dataplanev1alpha1.WayOutNotOffered})
 	is("NotOffered", "IPv4", "IPv6", "the operator")
 	says("another", dataplanev1alpha1.WithoutWayOut{Family: "IPv4", Reason: dataplanev1alpha1.WayOutNoBlock}) // of a run that is over

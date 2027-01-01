@@ -9,7 +9,11 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +21,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
-	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // far makes a network behind the outside whose packets have to be smaller.
@@ -70,6 +75,10 @@ func TestPathMTU(t *testing.T) {
 		}
 	}
 	run(t, "ip", "-n", "h1", "link", "set", "wan0", "mtu", "1500")
+
+	for _, to := range []netip.Addr{server4, server6} {
+		w.hearsOfNobody(t, a, to)
+	}
 
 	// The link of the VPC is smaller than that of the outside, which sends too much.
 	v := w.vpcs["a"]
@@ -144,7 +153,8 @@ func TestConnectionsStay(t *testing.T) {
 	for _, what := range []string{"agent", "ovn-controller", "ovn-northd", "ovs-vswitchd"} {
 		if what == "agent" {
 			w.connect("h1")
-			w.translators["h1"] = &linux.Translator{Config: w.translators["h1"].Config, SysctlDir: "/proc/sys/net"}
+			w.translators["h1"].Close()
+			w.translators["h1"] = translatorOn(t, "h1", w.translators["h1"].Config)
 		} else {
 			run(t, "lab", "stop", "h1", what)
 			run(t, "lab", "start", "h1", what)
@@ -183,7 +193,7 @@ func TestConnectionsStay(t *testing.T) {
 			t.Errorf("b lost %s: %v", o.who, err)
 		}
 	}
-	if out := output("ip", "netns", "exec", "h1", "conntrack", "-L", "--orig-zone", "64512"); strings.Contains(out, "src=") {
+	if out := output("ip", "netns", "exec", "h1", "conntrack", "-L", "--zone", "64512"); strings.Contains(out, "src=") {
 		t.Errorf("connections of a are left: %s", out)
 	}
 	w.noLeak()
@@ -191,35 +201,42 @@ func TestConnectionsStay(t *testing.T) {
 
 // A VM that comes from another host has connections that this one does not know. If it sends, it hears at once that
 // they are over.
+//
+// A connection is there twice, in Open vSwitch and in Linux: each half may be the one that is missing.
 func TestForeignConnectionEnds(t *testing.T) {
 	w := newNATWorld(t)
 	a := w.boot("a", "one", "a1", 11, "h1")
 	a.place()
 	w.give(a, 0)
 	w.translate("h1")
-	for _, to := range []netip.Addr{server4, server6} {
-		c, err := a.tcp(to)
-		must(t, err)
-		_, err = says(c)
-		must(t, err)
-		output("ip", "netns", "exec", "h1", "conntrack", "-D", "--orig-zone", "64512")
-		output("ip", "netns", "exec", "h1", "conntrack", "-D", "-f", "ipv6", "--orig-zone", "64512")
-		began := time.Now()
-		_ = c.SetDeadline(began.Add(3 * time.Second))
-		_, _ = io.WriteString(c, "?")
-		if _, err := c.Read(make([]byte, 10)); !errors.Is(err, unix.ECONNRESET) {
-			t.Errorf("%s: after %s the VM hears: %v", to, time.Since(began), err)
+	for _, half := range [][]string{{"--zone", "64512"}, {"--reply-dst"}} {
+		for _, to := range []netip.Addr{server4, server6} {
+			c, err := a.tcp(to)
+			must(t, err)
+			_, err = says(c)
+			must(t, err)
+			of, family := half, map[bool]string{true: "ipv4", false: "ipv6"}[to.Is4()]
+			if len(of) == 1 {
+				of = append(slices.Clone(of), w.public("h1", to.Is4()).String())
+			}
+			output(append([]string{"ip", "netns", "exec", "h1", "conntrack", "-D", "-f", family}, of...)...)
+			began := time.Now()
+			_ = c.SetDeadline(began.Add(3 * time.Second))
+			_, _ = io.WriteString(c, "?")
+			if _, err := c.Read(make([]byte, 10)); !errors.Is(err, unix.ECONNRESET) {
+				t.Errorf("%s, without %v: after %s the VM hears: %v", to, of, time.Since(began), err)
+			}
 		}
 	}
 }
 
-// A VM whose own address is also one of its host has no way out there, and what comes for it does not get to the host.
+// A VM whose own address is also one of its host gets out all the same, and what comes for it does not get to the host.
 func TestAddressOfTheHost(t *testing.T) {
 	w := newNATWorld(t)
 	a, b := w.boot("a", "one", "a1", 11, "h1"), w.boot("a", "one", "a2", 12, "h1")
 	a.place()
 	b.place()
-	w.give(a, 0)
+	x := w.give(a, 0)
 	y := w.give(b, 1)
 	run(t, "ip", "-n", "h1", "addr", "add", a.v4.String()+"/32", "dev", "lo")
 	t.Cleanup(func() { output("ip", "-n", "h1", "addr", "del", a.v4.String()+"/32", "dev", "lo") })
@@ -238,8 +255,220 @@ func TestAddressOfTheHost(t *testing.T) {
 	if n, from, err := host.ReadFromUDPAddrPort(make([]byte, 100)); err == nil {
 		t.Errorf("a program of the host got %d bytes from %s, which were for a VM", n, from)
 	}
+	a.goesOut(w, x)
 	b.goesOut(w, y)
 	w.noLeak()
+}
+
+// An operator takes other addresses for the VMs on the host itself, as a link of the host needs one of the old ones. The first agent is gone by then.
+func TestOtherLocalRanges(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	x := w.give(a, 0)
+	w.translate("h1")
+	a.goesOut(w, x)
+
+	c := w.translators["h1"].Config
+	w.translators["h1"].Close()
+	var err error
+	c.Locals, err = nat.ParseLocals("100.64.16.0/20,fd00:1::/64")
+	must(t, err)
+	w.translators["h1"] = translatorOn(t, "h1", c)
+	run(t, "ip", "-n", "h1", "link", "add", "peer0", "type", "dummy")
+	t.Cleanup(func() { output("ip", "-n", "h1", "link", "del", "peer0") })
+	run(t, "ip", "-n", "h1", "link", "set", "peer0", "up")
+	run(t, "ip", "-n", "h1", "addr", "add", "169.254.128.5/31", "dev", "peer0")
+	w.translate("h1")
+	a.goesOut(w, x)
+	for _, family := range []string{"-4", "-6"} {
+		got := output("ip", "-n", "h1", family, "addr", "show", "dev", "nat0") + output("ip", "-n", "h1", family, "route", "show", "dev", "nat0")
+		want := map[string]string{"-4": "100.64.16.0/20", "-6": "fd00:1::/64"}[family]
+		if strings.Contains(got, "169.254.128.") || strings.Contains(got, "fdc8:") || !strings.Contains(got, want) {
+			t.Errorf("nat0 has\n%s", got)
+		}
+	}
+	for _, p := range w.seen(func(p packet) bool { return c.Locals.Has(p.from.Addr()) || c.Locals.Has(p.to.Addr()) }) {
+		t.Errorf("came to the outside: %v", p)
+	}
+	w.noLeak()
+
+	// The new ones are taken too.
+	run(t, "ip", "-n", "h1", "addr", "add", "100.64.17.1/24", "dev", "peer0")
+	must(t, in("h1", func() error {
+		h, err := w.translators["h1"].Host(w.ctx())
+		if len(h.Out) > 0 || len(h.Missing) != 1 || !strings.Contains(h.Missing[0], "100.64.17.1") || !strings.Contains(h.Missing[0], "--nat-local-ranges") {
+			t.Errorf("the host offers %v and says %q", h.Out, h.Missing)
+		}
+		return err
+	}))
+}
+
+// A device of the bridge is missing, as here pub0. Whoever is told that a port is free gives it to another VM, so no flow may be left with it.
+func TestPortGoesWithoutADevice(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	at := w.give(a, 0)
+	w.translate("h1")
+	a.goesOut(w, at)
+	tr, s := w.translators["h1"], w.stateOf("h1")
+	s.Public = nat.Public{Address: netip.MustParseAddr("fe80::a"), MAC: "02:00:00:00:00:0a", Forwarders: []nat.Forwarder{{Address: netip.MustParseAddr("fe80::b"), MAC: "02:00:00:00:00:0b"}}}
+	own, others := s.Mappings, slices.Clone(s.Mappings)
+	shared := nat.Block{Address: netip.MustParseAddr("198.51.100.9"), First: 4096, Last: 5119}
+	others = append(others, nat.Mapping{VPC: w.ways["h1"][a.vpc], Inner: a.v4, Block: shared, Public: true})
+	flows := func(what string, want bool) {
+		t.Helper()
+		if err := in("h1", func() error { return tr.Apply(w.ctx(), s) }); !errors.Is(err, nat.ErrNoPort) {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if all := on(t, "h1", "ovs-ofctl", "-O", "OpenFlow15", "dump-flows", ovnlocal.NATBridge); strings.Contains(all, shared.Address.String()) != want {
+			t.Errorf("%s, and there is a flow for %s: %v\n%s", what, shared, !want, all)
+		}
+	}
+	s.Mappings = others
+	flows("the VM has the port", true)
+	s.Mappings = own
+	flows("the port is free", false)
+	s.Public = nat.Public{}
+	must(t, in("h1", func() error { return tr.Apply(w.ctx(), s) }))
+	a.goesOut(w, at)
+}
+
+// The bridge is away while a VM loses its ports. Once it is back, no flow has them, not even for a moment.
+func TestPortGoesWhileTheBridgeIsAway(t *testing.T) {
+	w := newNATWorld(t)
+	a, b := w.boot("a", "one", "a1", 11, "h1"), w.boot("b", "one", "b1", 11, "h1")
+	a.place()
+	b.place()
+	w.give(a, 0)
+	at := w.give(b, 1)
+	w.translate("h1")
+	b.goesOut(w, at)
+	local := nat.DefaultLocals.Address(w.mappings["h1"][0].Local, true).String()
+	flows := func() string {
+		return output("lab", "on", "h1", "ovs-ofctl", "-O", "OpenFlow15", "dump-flows", ovnlocal.NATBridge)
+	}
+	if !strings.Contains(flows(), local+" ") && !strings.Contains(flows(), local+",") {
+		t.Fatalf("there is no flow for %s:\n%s", local, flows())
+	}
+	tr := w.translators["h1"]
+	on(t, "h1", "ovs-vsctl", "del-br", ovnlocal.NATBridge)
+	w.take(a)
+	if err := in("h1", func() error { return tr.Apply(w.ctx(), w.stateOf("h1")) }); !errors.Is(err, nat.ErrNoPort) {
+		t.Fatalf("without the bridge: %v", err)
+	}
+	w.apply("h1") // OVN's part makes it anew, and the flows come by themselves
+	within(t, 10*time.Second, "the flows are back", func() error {
+		all := flows()
+		if strings.Contains(all, local+" ") || strings.Contains(all, local+",") {
+			t.Fatalf("a has no port any more, and there is a flow for %s:\n%s", local, all)
+		}
+		if !strings.Contains(all, "ct(") {
+			return errors.New(all)
+		}
+		return nil
+	})
+	w.translate("h1")
+	b.goesOut(w, at)
+	w.noLeak()
+}
+
+// Without IPv6 on the host there is no way out, also not by IPv4, and the operator hears why. With it, all is there again.
+func TestHostWithoutIPv6(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	at := w.give(a, 0)
+	w.apply("h1")
+	off := func(v string) {
+		run(t, "ip", "netns", "exec", "h1", "sysctl", "-qw", "net.ipv6.conf."+ovnlocal.NATDevice+".disable_ipv6="+v)
+	}
+	off("1")
+	if err := in("h1", func() error { return w.translators["h1"].Apply(w.ctx(), w.stateOf("h1")) }); err == nil || !strings.Contains(err.Error(), "this host has IPv6 switched off") {
+		t.Errorf("without IPv6: %v", err)
+	}
+	off("0")
+	w.translate("h1")
+	a.goesOut(w, at)
+}
+
+// If it cannot take all away, the next Apply brings all of it back.
+func TestRemovedByHalf(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	at := w.give(a, 0)
+	w.translate("h1")
+	path := os.Getenv("PATH")
+	must(t, os.Setenv("PATH", "/nowhere")) // so there is no nft
+	err := in("h1", func() error { return w.translators["h1"].Remove(w.ctx()) })
+	must(t, os.Setenv("PATH", path))
+	if err == nil {
+		t.Fatal("it removed all without nft")
+	}
+	if who := a.asks(server4); who != "nobody" {
+		t.Errorf("it is removed by half, and a gets out as %s", who)
+	}
+	w.translate("h1")
+	a.goesOut(w, at)
+}
+
+// The kernel chooses between the blocks of a VM, also if one is full. If Open vSwitch had to do it, each connection with TCP would cost a cached flow, and all with UDP to one address would
+// take the same block.
+func TestFullBlockCostsNoCachedFlows(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	w.give(a, 0)
+	w.translate("h1")
+	s := w.stateOf("h1")
+	s.Public = nat.Public{Address: netip.MustParseAddr("fe80::a"), MAC: "02:00:00:00:00:0a", Forwarders: []nat.Forwarder{{Address: netip.MustParseAddr("fe80::b"), MAC: "02:00:00:00:00:0b"}}}
+	s.Mappings = nil
+	for first, share := range map[uint16]int{1024: 1, 2048: 8, 4096: 256, 8192: 512} { // the first one is full
+		s.Mappings = append(s.Mappings, nat.Mapping{VPC: w.ways["h1"][a.vpc], Inner: a.v4, Block: nat.Block{Address: netip.MustParseAddr("198.51.100.9"), First: first, Last: first + 255}, Public: true, Share: share})
+	}
+	// The device of public addresses is not there. What goes to a forwarder ends at that, and costs the same until then.
+	if err := in("h1", func() error { return w.translators["h1"].Apply(w.ctx(), s) }); !errors.Is(err, nat.ErrNoPort) {
+		t.Fatal(err)
+	}
+	cached := func() int { return strings.Count(on(t, "h1", "ovs-appctl", "dpctl/dump-flows"), "recirc_id") }
+	before := cached()
+	a.inside(func() error {
+		for range 300 {
+			fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = unix.Close(fd) }()
+			if err := unix.Connect(fd, &unix.SockaddrInet4{Port: 7, Addr: server4.As4()}); !errors.Is(err, unix.EINPROGRESS) {
+				return err
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return nil
+	})
+	after, open := cached(), len(connectionsOf(t, "h1", netip.MustParseAddr("198.51.100.9")))
+	t.Logf("%d cached flows before, and %d with %d connections", before, after, open)
+	if open < 200 || after-before > 150 {
+		t.Errorf("%d connections cost %d cached flows", open, after-before)
+	}
+
+	for range 300 {
+		_, err := a.socket(":0").WriteToUDPAddrPort([]byte("?"), netip.AddrPortFrom(server4, 7))
+		must(t, err)
+	}
+	by := map[int]int{} // the first port of each block
+	for _, l := range connectionsOf(t, "h1", netip.MustParseAddr("198.51.100.9")) {
+		if m := regexp.MustCompile(`^udp .* dst=198\.51\.100\.9 sport=7 dport=(\d+)`).FindStringSubmatch(l); m != nil {
+			port, _ := strconv.Atoi(m[1])
+			by[port&^255]++
+		}
+	}
+	t.Logf("UDP, by blocks: %v", by)
+	if by[4096] < 50 || by[8192] < 50 || by[2048] > 50 || by[1024] > 0 {
+		t.Errorf("what goes to one address with UDP does not spread over the blocks: %v", by)
+	}
 }
 
 // Questions of DNS free their port soon, and only those.
@@ -259,7 +488,7 @@ func TestDNSFreesItsPort(t *testing.T) {
 			must(t, err)
 		}
 		count := func(port string) bool {
-			return strings.Contains(output("ip", "netns", "exec", "h1", "conntrack", "-L", "-f", f.family, "-p", "udp", "--orig-zone", "64512", "--dport", port), "src=")
+			return strings.Contains(output("ip", "netns", "exec", "h1", "conntrack", "-L", "-f", f.family, "-p", "udp", "--reply-dst", w.public("h1", f.family == "ipv4").String(), "--dport", port), "src=")
 		}
 		if !count("53") || !count("54") {
 			t.Fatalf("%s: they are not there", f.family)
@@ -437,7 +666,7 @@ func TestRulesOfOthers(t *testing.T) {
 	if now := on(t, "h1", "nft", "list", "table", "inet", "theirs"); now != was {
 		t.Errorf("their table was\n%s\nand is\n%s", was, now)
 	}
-	theirs(`iifname "ovnout*" accept; oifname "ovnout*" accept;`) // as docs/install.md says
+	theirs(`iifname "nat0" accept; oifname "nat0" accept;`) // as docs/install.md says
 	a.goesOut(w, b)
 	w.noLeak()
 }

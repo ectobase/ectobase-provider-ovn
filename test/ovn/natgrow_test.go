@@ -114,6 +114,7 @@ func TestBlocksComeAndGo(t *testing.T) {
 	tr := w.translators["h1"]
 	busy := func() (all []nat.From) {
 		t.Helper()
+		time.Sleep(time.Second) // Open vSwitch brings its counters up to date about each half a second
 		must(t, in("h1", func() (err error) { all, err = tr.Busy(w.ctx()); return err }))
 		return all
 	}
@@ -149,7 +150,7 @@ func TestBlocksComeAndGo(t *testing.T) {
 	second, third := nat.Block{Address: first.Address, First: at + 128, Last: at + 255}, nat.Block{Address: first.Address, First: at + 256, Last: at + 511}
 	has := slices.Clone(w.mappings["h1"])
 	for _, b := range []nat.Block{second, third} {
-		has = append(has, nat.Mapping{VPC: number, Inner: a.v4, Block: b})
+		has = append(has, nat.Mapping{VPC: number, Inner: a.v4, Block: b, Local: w.localOf("h1", nat.From{VPC: number, Inner: a.v4})})
 	}
 	w.mappings["h1"] = has
 	w.translate("h1")
@@ -491,9 +492,10 @@ func TestAThousandVMs(t *testing.T) {
 			if !v4 {
 				inner = netip.AddrFrom16([16]byte{0: 0xfd, 13: 7, 14: byte(i / 250), 15: byte(i % 250)})
 			}
-			w.mappings["h1"] = append(w.mappings["h1"], nat.Mapping{VPC: 1, Inner: inner, Block: nat.Block{Address: publicOf("h1", v4), First: at, Last: at + 63}})
+			w.mappings["h1"] = append(w.mappings["h1"], nat.Mapping{VPC: 1, Inner: inner, Block: nat.Block{Address: publicOf("h1", v4), First: at, Last: at + 63}, Local: i + 2})
 		}
 	}
+	w.numbers["h1"] = 999
 	y := w.give(last, 999)
 	began := time.Now()
 	w.translate("h1")
@@ -503,7 +505,7 @@ func TestAThousandVMs(t *testing.T) {
 	open, _ := first.opensMany(server4, 30)
 	theirs, _ := last.opensMany(server4, 30)
 	more := nat.Block{Address: x.Address, First: 1024 + 64*1000, Last: 1024 + 64*1001 - 1}
-	w.mappings["h1"] = append(w.mappings["h1"], nat.Mapping{VPC: w.ways["h1"][first.vpc], Inner: first.v4, Block: more})
+	w.mappings["h1"] = append(w.mappings["h1"], nat.Mapping{VPC: w.ways["h1"][first.vpc], Inner: first.v4, Block: more, Local: 1})
 	began = time.Now()
 	must(t, in("h1", func() error { return tr.Apply(w.ctx(), w.stateOf("h1")) }))
 	t.Logf("one more block takes %s", time.Since(began).Round(time.Millisecond))

@@ -244,7 +244,7 @@ func (x *wire) traffic(ctx context.Context) {
 }
 
 func (k *ways) Host(context.Context) (nat.Host, error) {
-	return nat.Host{Out: k.outside, Own: append([]netip.Addr{netip.MustParseAddr(k.h.cfg.TunnelAddress)}, k.outside...), Forwards6: true, ByPort: true}, nil
+	return nat.Host{Out: k.outside, Own: append([]netip.Addr{netip.MustParseAddr(k.h.cfg.TunnelAddress)}, k.outside...)}, nil
 }
 
 func (k *ways) Found(context.Context) (blocks []nat.Block, before bool, err error) {

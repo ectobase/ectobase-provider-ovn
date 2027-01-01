@@ -182,8 +182,9 @@ func TestDedicated(t *testing.T) {
 				}
 				return nil
 			})
-			// The forwarder answers that it was on the way for too long.
-			if out := output("ip", "netns", "exec", w.e.ns, "ping", "-n", "-c2", "-i0.2", "-W1", "-t", "3", to.String()); !strings.Contains(out, "exceeded") {
+			w.out.hearsOfNobody(t, w.e, to)
+			// The forwarder answers that it was on the way for too long. It is the second hop: the host is none.
+			if out := output("ip", "netns", "exec", w.e.ns, "ping", "-n", "-c2", "-i0.2", "-W1", "-t", "2", to.String()); !strings.Contains(out, "exceeded") {
 				t.Errorf("with few hops to %s: %s", to, out)
 			}
 		}
@@ -317,7 +318,7 @@ func TestDedicated(t *testing.T) {
 		p := &v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: w.host.name}}
 		must(t, w.client.Delete(t.Context(), p))
 		time.Sleep(2 * time.Second) // the forwarder has dropped them by then, and the host may not
-		if got := on(t, "h1", "nft", "list", "table", "inet", "ectobase-nat"); strings.Count(got, ":1024-1087") != 2 {
+		if got := on(t, "h1", "ovs-ofctl", "-O", "OpenFlow15", "dump-flows", "br-nat"); strings.Count(got, "1024-1087)") != 2 {
 			t.Errorf("the host has not kept what it has: %s", got)
 		}
 		w.create(&v1alpha1.HostPorts{ObjectMeta: p.ObjectMeta, Spec: v1alpha1.HostPortsSpec{Restored: true, Pieces: pieces(1024, 2048)}})
@@ -374,10 +375,8 @@ func TestDedicated(t *testing.T) {
 		w.settled(w.host)
 		eventually(t, "nothing is left on the host", func() error {
 			left := output("ip", "netns", "exec", "h1", "nft", "list", "tables") + strings.Join(w.host.wayPorts(), " ")
-			for _, f := range []string{"-4", "-6"} {
-				left += output("sh", "-c", "ip -n h1 "+f+" rule | grep -E '^9[0-3]:'") + output("sh", "-c", "ip -n h1 "+f+" route show table all | grep pub0 | grep -v ' local\\|^local\\|fe80\\|^ff00\\|multicast'")
-			}
-			if strings.Contains(left, "ectobase-nat") || strings.Contains(left, "pub0") || strings.Contains(left, nat.PortPrefix) {
+			left += output("ip", "-n", "h1", "link") + output("lab", "on", "h1", "ovs-vsctl", "show")
+			if strings.Contains(left, "ectobase-nat") || strings.Contains(left, "pub0") || strings.Contains(left, "br-nat") || strings.Contains(left, nat.PortPrefix) {
 				return errors.New(left)
 			}
 			return nil
@@ -474,7 +473,7 @@ func sniff(t *testing.T, ns, device, body string) (count func() (come, go_ int))
 	}
 }
 
-// strangers sends to pub0 of the host, from a device of another machine, what belongs to no connection of a VM: nobody gets it, and nobody
+// strangers sends to the bridge of the host, from a device of another machine, what belongs to no connection of a VM: nobody gets it, and nobody
 // answers.
 func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 	t.Helper()
@@ -486,7 +485,7 @@ func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 		return err
 	}))
 	defer func() { _ = host.Close() }()
-	wire, vm := sniff(t, "h1", "pub0", body), sniff(t, w.e.ns, "eth0", body)
+	count, vm := sniff(t, "h1", wire, body), sniff(t, w.e.ns, "eth0", body)
 	w.out.forget()
 
 	to := []netip.Addr{public4, public6, w.e.v4, w.e.v6, publicOf("h1", true), publicOf("h1", false), netip.MustParseAddr("10.9.0.1"), netip.MustParseAddr("fd09::1"),
@@ -525,7 +524,7 @@ func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 			}
 		}
 	}
-	came, went := wire()
+	came, went := count()
 	if came < n {
 		t.Errorf("%s: of %d packets %d came to the host, so this tests less than it should", who, n, came)
 	}
@@ -588,7 +587,7 @@ func (w *edgeWorld) dump() {
 	w.t.Cleanup(func() {
 		if w.t.Failed() {
 			b, _ := json.Marshal(w.hostPorts())
-			w.t.Logf("%s\n%s", b, output("sh", "-c", "ip netns exec h1 nft list ruleset; for f in -4 -6; do ip -n h1 $f rule; ip -n h1 $f route show table all | grep -E 'pub0|ovnout'; done; ip -n h1 addr show pub0; ip -n h1 neigh show dev pub0"))
+			w.t.Logf("%s\n%s", b, output("sh", "-c", "ip netns exec h1 nft list ruleset; ip -n h1 addr show pub0; ip -n h1 neigh show dev pub0; lab on h1 ovs-ofctl -O OpenFlow15 dump-flows br-nat; lab on h1 ovs-ofctl -O OpenFlow15 dump-groups br-nat; conntrack -L 2>/dev/null"))
 		}
 	})
 }

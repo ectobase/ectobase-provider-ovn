@@ -35,6 +35,9 @@ type Lease struct {
 	Rests bool `json:"rests,omitempty"`
 	// Freed is since when it waits, in seconds since the host started.
 	Freed int64 `json:"freed,omitempty"`
+	// Local is the number of the address that the interface has on the host itself (Local). All its blocks have the same. It stays while they wait, so that a late
+	// answer finds nobody else. 0: the block is not one of a host.
+	Local int `json:"local,omitempty"`
 }
 
 func (l Lease) taken() bool { return l.Attachment != "" }
@@ -51,6 +54,8 @@ type Record struct {
 	Numbers map[types.UID]int `json:"numbers,omitempty"`
 	// Unknown is the time before which nobody knows who had which block. So all of them wait from then on.
 	Unknown int64 `json:"unknown,omitempty"`
+	// LastLocal is the Local that was given out last.
+	LastLocal int `json:"lastLocal,omitempty"`
 }
 
 // seconds rounds up, so that no wait is shorter. It is never 0.
@@ -64,7 +69,7 @@ func (r *Record) Clone() *Record {
 	if r == nil {
 		return nil
 	}
-	return &Record{Leases: slices.Clone(r.Leases), Numbers: maps.Clone(r.Numbers), Unknown: r.Unknown}
+	return &Record{Leases: slices.Clone(r.Leases), Numbers: maps.Clone(r.Numbers), Unknown: r.Unknown, LastLocal: r.LastLocal}
 }
 
 // Empty: it says nothing that a new one does not say.
@@ -239,11 +244,15 @@ func (r *Record) Give(room []Block, size int, who Owner) (b Block, ok bool) {
 			}
 		}
 	}
+	local := 0
+	if ok && who.Host == "" {
+		local, ok = r.localOf(who)
+	}
 	if !ok {
-		return b, false
+		return Block{}, false
 	}
 	if !slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.overlaps(b) }) {
-		r.Leases = append(r.Leases, Lease{Block: b, Owner: who})
+		r.Leases = append(r.Leases, Lease{Block: b, Owner: who, Local: local})
 		return b, true
 	}
 	// Of one that waited, the rest goes on waiting.
@@ -264,8 +273,26 @@ func (r *Record) Give(room []Block, size int, who Owner) (b Block, ok bool) {
 			all = append(all, high)
 		}
 	}
-	r.Leases = append(all, Lease{Block: b, Owner: who})
+	r.Leases = append(all, Lease{Block: b, Owner: who, Local: local})
 	return b, true
+}
+
+// localOf is the number that the interface has or had, or the next one that nobody has. A number that somebody had comes last, as one that is free may still be in a packet.
+func (r *Record) localOf(who Owner) (int, bool) {
+	used := map[int]bool{}
+	for _, l := range r.Leases {
+		if l.Local != 0 && l.Host == who.Host && l.VPC == who.VPC && l.Interface == who.Interface && (l.waits() || l.Attachment == who.Attachment) {
+			return l.Local, true
+		}
+		used[l.Local] = true
+	}
+	for i := range lastLocal {
+		if n := (r.LastLocal+i)%lastLocal + 1; !used[n] {
+			r.LastLocal = n
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 // Number gives a VPC a number, if it has none. False: there is none left.

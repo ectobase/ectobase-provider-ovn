@@ -59,6 +59,7 @@ func TestPublicSwitch(t *testing.T) {
 	}
 	for _, h := range names {
 		up(h)
+		joined(t, h)
 	}
 	reach := func(from, to string, size int) error {
 		n := w.hosts[to].ForwarderNumber

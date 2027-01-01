@@ -17,8 +17,7 @@ const ConditionOffNetwork = "OffNetwork"
 
 // ConditionNoWayOut is on a NetworkInterface while its VPC has a NATGateway, and its VM has no way out all the same, or not
 // to everywhere. Its reason says why: NotOffered (its host has no way out for VMs), NoBlock (its host has no ports left for
-// it; it gets some without a restart), NoPort (nearly all of its own are in use for one destination) or HostAddress (its
-// host has the same address). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
+// it; it gets some without a restart) or NoPort (nearly all of its own are in use for one destination). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
 const ConditionNoWayOut = "NoWayOut"
 
 // ConditionPublicAddresses is on a NetworkInterface that names publicAddresses. True: the host of its VM has opened them all. Else the message says it

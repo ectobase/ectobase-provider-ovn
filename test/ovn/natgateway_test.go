@@ -196,7 +196,7 @@ func TestIsolatedVPC(t *testing.T) {
 		}
 		left := 0
 		for _, zone := range []string{"64512", "64513"} {
-			if out := output("ip", "netns", "exec", "h1", "conntrack", "-L", "--orig-zone", zone); strings.Contains(out, "src=") {
+			if out := output("ip", "netns", "exec", "h1", "conntrack", "-L", "--zone", zone); strings.Contains(out, "src=") {
 				left++
 			}
 		}

@@ -192,7 +192,7 @@ func (w *ownWorld) comesToNobody(what string, all ...netip.Addr) {
 	t := w.t
 	t.Helper()
 	const body = "for nobody"
-	wire, sniffers := sniff(t, "h1", "pub0", body), map[string]func() (int, int){}
+	wired, sniffers := sniff(t, "h1", wire, body), map[string]func() (int, int){}
 	for _, g := range []*vm{w.e, w.f, w.x} {
 		sniffers[g.ns] = sniff(t, g.ns, "eth0", body)
 	}
@@ -215,7 +215,7 @@ func (w *ownWorld) comesToNobody(what string, all ...netip.Addr) {
 			n++
 		}
 	}
-	if came, went := wire(); came < n || went > 0 {
+	if came, went := wired(); came < n || went > 0 {
 		t.Errorf("%s: of %d packets %d came to the host, and it answers %d", what, n, came, went)
 	}
 	for name, got := range sniffers {
@@ -444,11 +444,12 @@ func TestOwnAddress(t *testing.T) {
 
 	t.Run("errors", func(t *testing.T) {
 		for _, a := range []netip.Addr{server4, server6} {
+			w.out.hearsOfNobody(t, w.x, a)
 			for _, c := range []struct {
 				ns   string
 				to   netip.Addr
-				hops string // to the forwarder. The host is no hop that answers.
-			}{{w.x.ns, a, "3"}, {outNS, ownOfX.of(a.Is4()), "1"}} {
+				hops string // to the forwarder, behind the router of the VPC. The host counts none.
+			}{{w.x.ns, a, "2"}, {outNS, ownOfX.of(a.Is4()), "1"}} {
 				u := from(t, c.ns, netip.AddrPort{}, netip.AddrPortFrom(c.to, 9)) // nobody is there
 				_, _ = u.Write([]byte("?"))
 				_ = u.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -935,7 +936,7 @@ func TestOwnAddressOfOneFamily(t *testing.T) {
 	w.settled(w.host)
 
 	const body = "from whom?"
-	count := sniff(t, "h1", "pub0", body)
+	count := sniff(t, "h1", wire, body)
 	piece := func(a netip.Addr, port uint16) string { return fmt.Sprintf("%s from %d on", a, port/64*64) }
 	// asks sends something from a VM to both families, and returns as whom the outside sees it, with the piece if it is an address of the NATGateway.
 	asks := func(g *vm) (as [2]string) {
