@@ -180,7 +180,7 @@ An address has 32,768 ports with the default of `nat.ports`. So this many interf
 | 128 | 256 | 512 | 1,024 |
 | 256 | 128 | 256 | 512 |
 
-**Size it like this.** Ports of an interface that is gone, or that gave them back, wait for ten minutes, as answers to them may still come. Only the same interface gets them back before that, for example when its VM starts again.
+**Size it like this.** Ports of an interface that is gone, or that gave them back, [wait for ten minutes](how-it-works/limits.md#wait). Only the same interface gets them back before that.
 So for each family:
 
 > ports = those of all interfaces of VPCs with a `NATGateway` on the host at the same time + those of different ones that went from it within ten minutes
@@ -305,7 +305,7 @@ Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ect
 - **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if there is more than one forwarder. Otherwise all connections of a VM to one address take the same one. The chart sets both if they are 0.
   `node.multipathHashPolicy: false` leaves that to you.
 - **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` in a cell are for shared NAT by the host. It also says which clients with a private address get an answer from a VM with a public one.
-- **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own) go on after a live move. Nobody checks it.
+- **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own-move) go on after a live move. With 0 they end. Nobody checks it.
 
 **MTU:** a packet of a VM has to fit through the tunnel, as between hosts. Nothing else is to be set. If a packet from outside is too large for a VPC, the sender hears it from the forwarder.
 

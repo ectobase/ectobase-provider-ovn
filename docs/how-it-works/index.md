@@ -154,8 +154,7 @@ flowchart LR
 - **Who does not need a block gives it back while it runs:** it takes no new connections, it gets empty, its rule goes, and then it waits for ten minutes as one of a VM that went.
 - **The host gives them out**, without asking anybody. So a wait for one ends also while the provider is away. Who has which blocks is on the disk of the host before the first packet goes, and outlives restarts of the
   agent and of the host.
-- **When a VM goes, the order counts:** first its rule goes, then its connections are ended, and only then the block counts as free. After that, everybody but the same interface waits for ten minutes, as an answer may
-  still be on its way. If the agent finds a rule or a connection that its record does not know, it ends it, and the block waits too.
+- **When a VM goes, the order counts:** first its rule goes, then its connections are ended, and only then the block counts as free. After that, [nobody but the same interface gets it for ten minutes](limits.md#wait). If the agent finds a rule or a connection that its record does not know, it ends it, and the block waits too.
 - **It is closed where nothing is said.** Whatever has no translation does not leave. A policy rule stops it even without our table, so there is no gap while the agent starts, or when somebody removes all rules. What comes from a
   VPC never reaches the host itself.
 

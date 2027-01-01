@@ -168,7 +168,9 @@ This is about shared NAT by the host. Most of it holds for public addresses too,
 - **UDP to port 53 gives its port back after 5 seconds**, as a DNS client uses a new one for each question.
 - **Each connection to the outside takes two places** in [the host's table](#connections), one for OVN and one for the translation.
 
-**Who gets the ports of a VM that is gone.** Its connections are ended first. Then the ports are kept from everybody for ten minutes, as an answer may still come from outside, and must not reach another VM, also not one
+### Who gets the ports of a VM that is gone { #wait }
+
+Its connections are ended first. Then the ports are kept from everybody for ten minutes, as an answer may still come from outside, and must not reach another VM, also not one
 of the same VPC. Only the same interface gets them back at once, for example when its VM starts again. All others get the lowest block that is free, so that large ones stay whole. So [plan some room](../install.md#way-out)
 for new VMs. The same ten minutes are for a block that a running VM gives back. Three cases differ:
 
@@ -179,7 +181,9 @@ for new VMs. The same ten minutes are for a block that a running VM gives back. 
 An answer that comes after more than ten minutes may reach the next VM with these ports, if that asks the same destination from the same port. And if you give the `NetworkInterface` of a VM to another VM, that one gets
 its ports at once too, as it gets its addresses.
 
-What ends connections to the outside ([when something fails](../operate.md#way-out) says for how long, and who mends it):
+### What ends connections to the outside { #ends }
+
+[When something fails](../operate.md#way-out-fails) says for how long, and who mends it.
 
 | What happens | Open connections |
 |---|---|
@@ -193,7 +197,9 @@ What ends connections to the outside ([when something fails](../operate.md#way-o
 | `nat.enabled` is switched off, or the host loses the address | those by the address of the host end |
 | shared NAT [goes over to a pool or back](../install.md#shared-pool-change), or to another pool, or a pool loses a range | go on, if `nat.enabled` stays on |
 
-**What it costs**, measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
+### What it costs { #costs }
+
+Measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
 differ a lot. **With a kernel for each host, nothing of this was measured.**
 
 | Measured, one kernel | To the outside | Same host, inside the VPC | Another host, inside the VPC |
@@ -240,12 +246,9 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 [How to give a VM one](../use.md#own) has what every user should know. Beyond that:
 
 - **One of each family for each interface**, and no load balancer can have one yet.
-- **Only TCP, UDP and ping pass**, and the ICMP errors that belong to them. No GRE, ESP or SCTP. UDP to the ports 4789, 6081 and 8472 is refused on the way out, as hosts have their tunnels there: no VXLAN or Geneve from a VM at these
-  ports.
 - **Each connection takes two places** in [the host's table](#connections), as with the other ways out. There is no limit for new connections in a second. In an attack, the VM's own limit of connections is used up first, and the other VMs of the host go on. An attack that is more than your links carry hits all behind them, and only your network can stop it.
 - **The ports that the VM had before**, by shared NAT or of a `NATGateway`, take no new connections while it has the address, and go back once they are empty.
 - **The host is no hop in a traceroute from outside.** The way ends at the forwarder, and then the VM answers.
-- **The host needs `net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux. With 0, open connections end when the VM moves live.
 - **A forwarder that is cut off from the provider** goes by what it knows. What it sends to an address that came or moved since then is lost, until it hears again or you take it out. It never gets to another VPC.
 
 **Who can get what is for somebody else:**
@@ -264,7 +267,7 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 | Connection by the public address | After a live move |
 |---|---|
 | TCP that is open, from either side | goes on, whoever sends first |
-| **TCP on which nothing was sent since the move, and one side ends it** | the other side may not hear that, and takes it for open until it sends something itself, or until its keepalive gets no answer. **It is the same inside a VPC.** A keepalive in the program every few minutes helps. The default of Linux is 2 hours |
+| **TCP on which nothing was sent since the move, and one side ends it** | the other side may not hear that, [as inside a VPC](#live-move) |
 | new ones from outside | wait until the VM's port on the new host is open, which can be [some seconds after the VM goes on](#live-move). The forwarders did not add to that, also when one of them was cut off |
 | UDP from outside | goes on, but is a new connection for the security groups: if you took the right to it away since it began, it ends |
 | ping | goes on |
@@ -306,7 +309,7 @@ Most open connections go on, but not all:
 | one through private service connect | ends. A new one works at once |
 | one to the [outside](#way-out), by a `NATGateway` | ends. The new host has another address, or other ports |
 | one by [a public address of the VM](#own-move), to or from the outside | goes on |
-| any that was silent since the move, and then one side ends it | the other side may not hear it. It takes the connection for open until it sends something, or until its keepalive gets no answer |
+| any that was silent since the move, and then one side ends it | the other side may not hear it. It takes the connection for open until it sends something, or until its keepalive gets no answer. A keepalive in the program every few minutes helps. The default of Linux is 2 hours |
 | any other that a rule allows | goes on |
 
 ### The help for open TCP connections { #help }

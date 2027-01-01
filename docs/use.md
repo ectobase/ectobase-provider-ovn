@@ -357,8 +357,8 @@ Then the address is the VM's, in both directions. The guest does not see it: it 
   never leave by it.
 - **Only TCP, UDP and ping pass**, with the errors that belong to them. No GRE, ESP or SCTP. And no tunnels at the UDP ports 4789, 6081 and 8472, as those are the ports of the hosts' own: what the VM sends there is refused.
 - **It stays with the interface**, also when the VM is off, starts again or moves.
-- **A live move keeps open connections, from both sides.** New ones from outside wait for a moment. [What a live move ends](how-it-works/limits.md#own-move) has the rest. **Turn on keepalives in your programs**: if one side ends a
-  connection that was silent since the move, the other side may not hear it.
+- **A live move keeps open connections, from both sides.** New ones from outside wait for a moment. **Turn on keepalives in your programs**, as a side may not hear that the other one ended a silent connection.
+  [What a live move does to it](how-it-works/limits.md#own-move) has the rest.
 - **A new address does not touch what is open.** Connections by the `NATGateway` go on, and new ones take the new address. **If you take an address away, its connections end at once.**
 - **An address goes to another VM of the same VPC at once**, when you take it from one interface and name it in the other. A packet that comes late for the first VM then reaches the second. Before a VPC of somebody else can have
   it, ten minutes pass.
