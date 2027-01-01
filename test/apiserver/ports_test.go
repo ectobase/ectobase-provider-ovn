@@ -32,7 +32,7 @@ func TestManyPorts(t *testing.T) {
 	perAddress := 900
 	addresses := (hosts*vmsPerVPC*piecesPerVM + perAddress - 1) / perAddress
 
-	k := newCrowd(t, hosts)
+	k := newCrowd(t, hosts, "")
 	ctx, ours, all := t.Context(), k.ours, k.all
 	stop := k.leader(t)
 	pool := &ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{"198.51.100.0/24"}, Namespaces: &metav1.LabelSelector{}}}
@@ -161,7 +161,7 @@ func TestManyPorts(t *testing.T) {
 func TestManySharedPorts(t *testing.T) {
 	hosts := manyHosts(t)
 	const vmsPerHost, first = 10, 128 // the ports of a VM for both families
-	k := newCrowd(t, hosts)
+	k := newCrowd(t, hosts, "")
 	ctx, ours, all := t.Context(), k.ours, k.all
 	shared := "--nat-shared-pool=nat"
 	stop := k.leader(t, shared)

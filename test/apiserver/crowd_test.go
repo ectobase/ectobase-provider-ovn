@@ -4,6 +4,7 @@
 package apiserver_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,10 +57,12 @@ type crowd struct {
 // seen is what a host was told last.
 type seen struct {
 	mu         sync.Mutex
-	ports      map[types.UID]int32 // that are open, by endpoint
+	ports      map[types.UID]int32 // that are open, by endpoint or public load balancer
 	next       chan struct{}       // closed with the next word
 	last       string              // the version of it
 	generation int64
+	// checked is what it says of the targets of load balancers.
+	checked []dataplanev1alpha1.Checked
 }
 
 func (x *seen) has(endpoint types.UID) int32 {
@@ -73,9 +76,9 @@ func (x *seen) look(endpoint types.UID) (ports int32, next chan struct{}) {
 	return x.ports[endpoint], x.next
 }
 
-// newCrowd starts all of it.
-func newCrowd(t *testing.T, hosts int) *crowd {
-	k := &crowd{site: &site{scheme: controller.Scheme()}, t: t, hosts: hosts, saw: make([]*seen, hosts), apis: make([]client.WithWatch, hosts)}
+// newCrowd starts all of it, with another API server than the real one if program is set.
+func newCrowd(t *testing.T, hosts int, program string) *crowd {
+	k := &crowd{site: &site{scheme: controller.Scheme(), program: program}, t: t, hosts: hosts, saw: make([]*seen, hosts), apis: make([]client.WithWatch, hosts)}
 	t.Cleanup(k.stop)
 	k.start()
 	k.controllerProgram(t)
@@ -139,7 +142,7 @@ func (k *crowd) follow() {
 			x.ports, x.last, x.generation = map[types.UID]int32{}, o.ResourceVersion, o.Generation
 			for _, p := range o.Spec.Pieces {
 				if !gone && p.State == dataplanev1alpha1.PieceOpen {
-					x.ports[p.Endpoint] += p.Ports
+					x.ports[cmp.Or(p.Endpoint, p.Balancer)] += p.Ports
 				}
 			}
 			close(x.next)
@@ -156,14 +159,15 @@ func (k *crowd) follow() {
 				hs := &dataplanev1alpha1.HostState{}
 				if err := k.apis[h].Get(ctx, client.ObjectKey{Name: "a." + hostNumber(h)}, hs); err == nil {
 					hs.Status.RenewTime, hs.Status.Ready, hs.Status.TunnelAddress = metav1.NowMicro(), true, fmt.Sprintf("10.1.%d.%d", h/250, h%250+1)
-					if x := k.saw[h]; k.applies {
-						x.mu.Lock()
-						if x.last != "" {
-							hs.Status.Applied, hs.Status.Ports = &dataplanev1alpha1.Version{History: life.Spec.ID, ResourceVersion: x.last}, x.generation
-						}
-						x.mu.Unlock()
+					x := k.saw[h]
+					x.mu.Lock()
+					if hs.Status.Checked = x.checked; k.applies && x.last != "" {
+						hs.Status.Applied, hs.Status.Ports = &dataplanev1alpha1.Version{History: life.Spec.ID, ResourceVersion: x.last}, x.generation
 					}
-					_ = k.apis[h].Status().Update(ctx, hs)
+					x.mu.Unlock()
+					if err := k.apis[h].Status().Update(ctx, hs); err != nil && ctx.Err() == nil && !apierrors.IsConflict(err) {
+						k.t.Logf("%s does not get through: %v", hs.Name, err)
+					}
 				}
 				time.Sleep(4 * time.Second)
 			}

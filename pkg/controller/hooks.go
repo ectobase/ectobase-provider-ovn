@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
@@ -194,7 +195,7 @@ func (n *network) contextOf(ctx context.Context, i *ovnv1alpha1.NetworkInterface
 		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: s.Status.ID, Number: in.Number, Name: s.Name}, IPv4: s.Spec.IPv4, IPv6: s.Spec.IPv6},
 		Interface: ovncontext.Numbered{UID: i.Status.ID, Number: port, Name: i.Name},
 	}
-	as, err := n.addressesOf(ctx, interfaceAt(i), s)
+	as, err := n.addressesOf(ctx, interfaceAt(i), sets.KeySet(ranges(s)))
 	if err != nil {
 		return c, fmt.Errorf("%w: %w", errNotYet, err)
 	}

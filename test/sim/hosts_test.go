@@ -250,7 +250,7 @@ func (x *wire) connected(ctx context.Context, m *computev1alpha1.Machine) error 
 	return err
 }
 
-// placeLocked is the place of an interface in the load balancer of its network, which is the same on all hosts, or -1. It
+// placeLocked is the place of an interface in the private load balancer of its network, which is the same on all hosts, or -1. It
 // is an error if a host does not say of its health what it should.
 func (x *wire) placeLocked(name string, healthy bool) (int, error) {
 	place := -2
@@ -264,6 +264,9 @@ func (x *wire) placeLocked(name string, healthy bool) (int, error) {
 				continue
 			}
 			for _, b := range vpc.Balancers {
+				if b.Public {
+					continue // its list has an order of its own
+				}
 				at := slices.IndexFunc(b.Targets, func(t dataplanev1alpha1.BalancerTarget) bool { return string(t.Endpoint) == name })
 				if place != -2 && at != place {
 					return at, fmt.Errorf("a host has %s at the place %d, and %s at %d", name, place, h.name, at)

@@ -266,7 +266,7 @@ func family(v4 bool) ovnv1alpha1.IPFamily {
 
 // sharedState is what is wrong with a NATGateway of type Shared whose VMs get their ports from the pool, or nil.
 func (n *network) sharedState(ctx context.Context, g *ovnv1alpha1.NATGateway) error {
-	if err := n.noForwarder(ctx); err != nil {
+	if err := n.noForwarder(ctx, "no VM gets out"); err != nil {
 		return err
 	}
 	if _, there, err := get(ctx, n.c, "", n.shared, &ovnv1alpha1.AddressPool{}); err != nil {

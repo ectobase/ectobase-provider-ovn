@@ -150,7 +150,7 @@ func (n *network) countPorts(ctx context.Context, g *ovnv1alpha1.NATGateway) (wr
 	}
 	g.Status.Addresses = is
 	n.gatewayMetrics(g)
-	none := n.noForwarder(ctx)
+	none := n.noForwarder(ctx, "no VM gets out")
 	if none != nil && !errors.As(none, new(why)) {
 		return nil, none
 	}
@@ -165,14 +165,14 @@ func (n *network) countPorts(ctx context.Context, g *ovnv1alpha1.NATGateway) (wr
 	return nil, nil
 }
 
-// noForwarder is a why if there is no forwarder.
-func (n *network) noForwarder(ctx context.Context) error {
+// noForwarder is a why if there is no forwarder, with what follows from that.
+func (n *network) noForwarder(ctx context.Context, so string) error {
 	forwarders := &dataplanev1alpha1.TunnelHostList{}
 	if err := n.c.List(ctx, forwarders, client.MatchingFields{isA: ""}, client.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	if len(forwarders.Items) == 0 {
-		return because(reasonNoForwarder, "there is no forwarder, so no VM gets out. That is up to the operator")
+		return because(reasonNoForwarder, "there is no forwarder, so %s. That is up to the operator", so)
 	}
 	return nil
 }
