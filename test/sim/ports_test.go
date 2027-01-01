@@ -356,6 +356,18 @@ func TestDedicated(t *testing.T) {
 			f.connected(names...)
 			e.out(f, names...)
 		}
+		// What a VM opens by ports that it gets after the backup ends with the restore. So those that need many have them before.
+		for _, name := range []string{"one", "two"} {
+			w.until(name+" has as many ports as one VM can get, and uses them", func(context.Context) error {
+				h, id := f.hostOf(name), string(w.interfaceOf(f.machines[name]).Status.ID)
+				w.wire.mu.Lock()
+				defer w.wire.mu.Unlock()
+				if _, open := h.ways.blocksOfLocked(id); open < 2*4096 { // with IPv4 and with IPv6, each the default of --nat-max-ports
+					return fmt.Errorf("it has %d", open)
+				}
+				return nil
+			})
+		}
 		backup := w.backup()
 		w.apiReady()
 		extra := fmt.Sprintf("extra%d", i)
