@@ -5,8 +5,8 @@
 //
 // What it makes is its own, and it changes nothing of others: a table of nftables, rules of policy routing with the
 // preferences 90 to 93, routing tables and marks from Mark on, zones from ovnlocal.FirstZone on, and what belongs to the
-// ports of the VPCs. The one thing for the whole host is net.*.fwmark_reflect: without it, a refusal for a VM would look
-// for its way in the host's network.
+// ports of the VPCs and to pub0, the port that the forwarders of dedicated NAT are behind. The one thing for the whole host is
+// net.*.fwmark_reflect: without it, a refusal for a VM would look for its way in the host's network.
 package linux
 
 import (
@@ -83,6 +83,12 @@ func (t *Translator) Host(context.Context) (nat.Host, error) {
 			h.Own = append(h.Own, ip.Unmap())
 		}
 	}
+	if err := t.passes(&h); err != nil {
+		return h, err
+	}
+	if t.Interface == "" {
+		return h, nil
+	}
 	link, err := netlink.LinkByName(t.Interface)
 	if errors.As(err, new(netlink.LinkNotFoundError)) {
 		h.Missing = append(h.Missing, "the host has no interface "+t.Interface)
@@ -147,7 +153,7 @@ func (t *Translator) Apply(ctx context.Context, want nat.State) error {
 			return err
 		}
 	}
-	if err := addRules(want.VPCs, t.Interface); err != nil {
+	if err := addRules(want, t.Interface); err != nil {
 		return err
 	}
 	// After an error somewhere below, the next one looks at all connections.
@@ -165,10 +171,13 @@ func (t *Translator) Apply(ctx context.Context, want nat.State) error {
 			missing = append(missing, fmt.Errorf("%s: %w", nat.Port(vpc), nat.ErrNoPort))
 		}
 	}
+	if err := t.public(want.Public); err != nil {
+		return err
+	}
 	if err := lower(want.VPCs); err != nil {
 		return err
 	}
-	if err := removeRules(want.VPCs, t.Interface); err != nil {
+	if err := removeRules(want, t.Interface); err != nil {
 		return err
 	}
 	// More blocks end no connection.
@@ -293,7 +302,7 @@ func (t *Translator) Remove(ctx context.Context) error {
 	if err := endOthers(ctx, nil, nil); err != nil {
 		return err
 	}
-	return removeRules(nil, "")
+	return removeRules(nat.State{}, "")
 }
 
 // target finds the blocks of the rules that translate.

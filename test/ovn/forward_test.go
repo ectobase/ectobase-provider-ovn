@@ -417,42 +417,29 @@ func timeout(t *testing.T, d time.Duration) (context.Context, context.CancelFunc
 	return context.WithTimeout(t.Context(), d)
 }
 
-// A machine that is host and forwarder: a VM there gets out by its own forwarder and by another one, and the answers come by both. Its host
-// translates as step 5 will: here it is the translator of shared NAT, with pub0 as its way out.
+// A machine that is host and forwarder: a VM there gets out by its own forwarder, by another one and by both, and the answers come by each.
 func TestHostAndForwarder(t *testing.T) {
 	w := newForwarderWorld(t, "h1", "h2")
 	g := w.boot("a", "one", "a1", 11, w.host)
 	g.place()
 	w.ways[w.host] = map[types.UID]int{"a": 1}
 	w.apply()
-	c := nat.DefaultConfig
-	c.Interface = "pub0"
-	translator := &linux.Translator{Config: c, SysctlDir: "/proc/sys/net"}
+	translator := &linux.Translator{Config: nat.DefaultConfig, SysctlDir: "/proc/sys/net"}
 	t.Cleanup(func() { must(t, in(w.host, func() error { return translator.Remove(w.ctx()) })) })
 	b4 := nat.Block{Address: public4, First: 1024, Last: 1087}
 	b6 := b4
 	b6.Address = public6
-	must(t, in(w.host, func() error {
-		return translator.Apply(w.ctx(), nat.State{VPCs: []int{1}, Mappings: []nat.Mapping{{VPC: 1, Inner: g.v4, Block: b4}, {VPC: 1, Inner: g.v6, Block: b6}}})
-	}))
-	// Without an address of IPv4, the kernel takes nothing from pub0 that comes from afar.
-	run(t, "ip", "-n", w.host, "addr", "add", nat.Host4+"/32", "dev", "pub0", "scope", "host")
-	// The mark of the VPC must not get into the tunnel: its packet would take the way of the VPC.
-	run(t, "ip", "netns", "exec", w.host, "nft", "table netdev test { chain out { type filter hook egress device pub0 priority 0; meta mark set 0; }; }")
-	t.Cleanup(func() { output("ip", "netns", "exec", w.host, "nft", "delete table netdev test") })
-	by := func(edge string) { // the VM sends by this one
-		for _, f := range []string{"-4", "-6"} {
-			output("ip", "-n", w.host, f, "rule", "del", "pref", hostTable)
-			run(t, "ip", "-n", w.host, f, "rule", "add", "iif", nat.Port(1), "table", hostTable, "pref", hostTable)
+	by := func(edges ...string) { // the VM sends by these
+		t.Helper()
+		public := nat.Public{Device: "pub0", Address: dataplane.PublicAddress(w.number)}
+		for _, e := range edges {
+			public.Forwarders = append(public.Forwarders, nat.Forwarder{Address: dataplane.PublicAddress(portOf[e]), MAC: dataplane.PublicMAC(portOf[e])})
 		}
-		viaForwarder(t, w.host, portOf[edge])
+		must(t, in(w.host, func() error {
+			return translator.Apply(w.ctx(), nat.State{VPCs: []int{1}, Dedicated: []int{1}, Public: public, Mappings: []nat.Mapping{{VPC: 1, Inner: g.v4, Block: b4}, {VPC: 1, Inner: g.v6, Block: b6}}})
+		}))
 	}
-	t.Cleanup(func() {
-		for _, f := range []string{"-4", "-6"} {
-			output("ip", "-n", w.host, f, "rule", "del", "pref", hostTable)
-			output("ip", "-n", w.host, f, "route", "flush", "table", hostTable)
-		}
-	})
+	by() // without the first rules, pub0 takes nothing from a forwarder
 	for w.edge = range w.linux {
 		w.write(w.table())
 		w.announce(true)
@@ -503,6 +490,70 @@ func TestHostAndForwarder(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("out by both", func(t *testing.T) {
+		policies := []string{"net.ipv4.fib_multipath_hash_policy", "net.ipv6.fib_multipath_hash_policy"}
+		spreads := func(want bool) {
+			t.Helper()
+			must(t, in(w.host, func() error {
+				if h, err := translator.Host(w.ctx()); err != nil || h.ByPort != want {
+					t.Errorf("it says that it spreads connections: %v, %v", h.ByPort, err)
+				}
+				return nil
+			}))
+		}
+		for _, p := range policies {
+			on(t, w.host, "sysctl", "-qw", p+"=0")
+		}
+		spreads(false)
+		for _, p := range policies {
+			on(t, w.host, "sysctl", "-qw", p+"=1")
+		}
+		spreads(true)
+		by("h1", "h2")
+		routes(t, "h2")
+		for _, server := range []netip.Addr{server4, server6} {
+			counts := map[string]func() int{}
+			for w.edge = range w.linux {
+				counts[w.edge] = w.passes(true)
+			}
+			var all []net.Conn
+			for range 30 {
+				c, err := g.tcp(server)
+				if err != nil {
+					t.Fatal(err)
+				}
+				all = append(all, c)
+			}
+			for e, n := range counts {
+				if n := n(); n < 20 { // at least 2 for each connection
+					t.Errorf("%d packets to %s by %s", n, server, e)
+				}
+			}
+			// One of them is left out: its connections go on by the other one.
+			for _, left := range []string{"h2", "h1"} {
+				by(left)
+				for _, f := range []string{"-4", "-6"} {
+					if got := on(t, w.host, "sh", "-c", "ip "+f+" route show table all | grep default | grep -o \"via.*pub0\""); strings.Count(got, "pub0") != 1 || !strings.Contains(got, dataplane.PublicAddress(portOf[left]).String()) {
+						t.Errorf("only %s is left, and the routes are %s", left, got)
+					}
+				}
+				w.edge = map[string]string{"h1": "h2", "h2": "h1"}[left]
+				other := w.passes(true)
+				w.out.answer("by "+left, all)
+				if n := other(); n > 15 { // what it says about other things
+					t.Errorf("%d packets still go by %s", n, w.edge)
+				}
+			}
+			by("h1", "h2")
+			w.out.answer("by both again", all)
+			hangUp(all)
+		}
+		by()
+		if err := g.refusal(netip.AddrPortFrom(server4, 7)); !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Errorf("without a forwarder the VM hears %v", err)
+		}
+	})
 }
 
 // passes counts what a forwarder lets through its interface to the outside: out, or in.

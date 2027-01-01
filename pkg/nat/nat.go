@@ -86,6 +86,26 @@ type State struct {
 	Mappings []Mapping
 	// Never are addresses that no VM reaches, whatever AllowPrivate says: those that the hosts have their tunnels at.
 	Never []netip.Addr
+	// Dedicated are those of VPCs that leave by Public, and never by the addresses of the host.
+	Dedicated []int
+	Public    Public
+}
+
+// Public is a device of the host with the forwarders behind it, for VPCs with public addresses of their own (dedicated NAT). From there the host
+// takes only answers to connections of these VPCs, and pings to the address of the device.
+type Public struct {
+	// Device is its name. Empty: there is none, and then those VPCs do not get out. While it is not there yet, they do not either.
+	Device string
+	// Address is the link-local one that the device has.
+	Address netip.Addr
+	// Forwarders get what leaves: each of them some of the connections.
+	Forwarders []Forwarder
+}
+
+// Forwarder is one, with its link-local address and its MAC behind the device.
+type Forwarder struct {
+	Address netip.Addr
+	MAC     string
 }
 
 // Host is what a Translator finds on the host.
@@ -96,6 +116,9 @@ type Host struct {
 	Own []netip.Addr
 	// Missing says why Out has none of a family, or nothing.
 	Missing []string
+	// Forwards6: the host passes on packets with IPv6. ByPort: with several forwarders, it goes by the ports of a connection too, and not only by
+	// the addresses.
+	Forwards6, ByPort bool
 }
 
 // ErrNoPort: a VPC has no port here (Port), so nothing comes from it.
@@ -190,10 +213,19 @@ func (c Config) CheckSizes() error {
 
 // Check says what is wrong with it. Whether there are enough blocks depends on the host: see Fits.
 func (c Config) Check() error {
-	if !c.On() {
-		return nil
-	}
 	var errs []error
+	// These two count for dedicated NAT as well.
+	if c.Idle < 0 {
+		errs = append(errs, errors.New("the time of --nat-idle is below 0"))
+	}
+	for _, p := range c.AllowPrivate {
+		if p != p.Masked() || !within(p, private) {
+			errs = append(errs, fmt.Errorf("the private range %s: it has to be within one of %s", p, private))
+		}
+	}
+	if !c.On() {
+		return errors.Join(errs...)
+	}
 	if c.First < 1024 || c.Last < c.First {
 		errs = append(errs, fmt.Errorf("ports %d-%d: they have to be from 1024 on, the lower one first", c.First, c.Last))
 	}
@@ -201,17 +233,12 @@ func (c Config) Check() error {
 	if c.VMsPerHost < 1 {
 		errs = append(errs, fmt.Errorf("%d VMs for each host: at least one", c.VMsPerHost))
 	}
-	if c.Wait < 0 || c.Idle < 0 {
-		errs = append(errs, errors.New("a time is below 0"))
+	if c.Wait < 0 {
+		errs = append(errs, errors.New("the time of --nat-wait is below 0"))
 	}
 	for _, p := range c.Ranges {
 		if p != p.Masked() || p.Addr().Is4In6() {
 			errs = append(errs, fmt.Errorf("the range %s of addresses: did you mean %s?", p, p.Masked()))
-		}
-	}
-	for _, p := range c.AllowPrivate {
-		if p != p.Masked() || !within(p, private) {
-			errs = append(errs, fmt.Errorf("the private range %s: it has to be within one of %s", p, private))
 		}
 	}
 	return errors.Join(errs...)
