@@ -81,7 +81,8 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 	run(t, "ip", "-n", w.host, "addr", "replace", dataplane.PublicAddress(w.number).String()+"/64", "dev", "pub0", "nodad")
 	on(t, w.host, "sysctl", "-qw", "net.ipv4.conf.pub0.rp_filter=2", "net.ipv4.tcp_max_tw_buckets=0")
 	for _, ns := range []string{w.host, edges[0], outNS} { // each error counts here
-		run(t, "ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv4.icmp_ratelimit=0", "net.ipv6.icmp.ratelimit=0")
+		run(t, "ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv4.icmp_ratelimit=0", "net.ipv6.icmp.ratelimit=0",
+			"net.ipv4.fwmark_reflect=1", "net.ipv6.fwmark_reflect=1") // the NAT of a host sets these for the whole machine, and a machine may be both
 	}
 	return w
 }
@@ -340,6 +341,34 @@ func TestForwarder(t *testing.T) {
 				t.Errorf("%s answers, and is not there", h.Address)
 			}
 			run(t, "ip", "link", "set", "wan-out", "up")
+		}
+	})
+
+	t.Run("routes of others", func(t *testing.T) {
+		theirs := []string{"198.18.7.0/24 via 203.0.113.100 dev wan0", "198.18.8.0/24 dev edge0"}
+		for _, r := range theirs {
+			run(t, "sh", "-c", "ip -n "+w.edge+" route add "+r+" proto static")
+			t.Cleanup(func() { output("sh", "-c", "ip -n "+w.edge+" route del "+r) })
+		}
+		stay := func(when string) {
+			t.Helper()
+			if got := output("ip", "-n", w.edge, "route", "show", "proto", "static"); strings.Count(got, "198.18.") != 2 {
+				t.Errorf("%s: of the routes of somebody else there are\n%s", when, got)
+			}
+		}
+		err := in(w.edge, func() error {
+			return w.linux[w.edge].Announce(t.Context(), true, []netip.Prefix{pool4, pool6, netip.MustParsePrefix("198.18.7.0/24")})
+		})
+		if err == nil || !strings.Contains(err.Error(), "not ours") {
+			t.Errorf("a pool's range has a route already, and it says %v", err)
+		}
+		stay("ready")
+		w.linux[w.edge] = &forward.Linux{SysctlDir: "/proc/sys/net"} // it was killed
+		must(t, in(w.edge, func() error { _, err := w.linux[w.edge].Found(t.Context()); return err }))
+		w.announce(false)
+		stay("killed, and not ready")
+		if got := output("sh", "-c", "(ip -n h2 route; ip -n h2 -6 route) | grep 'proto 94'"); got != "" {
+			t.Errorf("killed, and not ready: its own routes stay:\n%s", got)
 		}
 	})
 }

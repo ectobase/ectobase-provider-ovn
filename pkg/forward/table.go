@@ -186,7 +186,7 @@ func (t *Table) rules(answers bool) string {
 	if answers {
 		ready = fmt.Sprintf(" elements = { %q };", ovnlocal.PublicForwarder)
 	}
-	return strings.NewReplacer("$T", tableName, "$HISTORY", fmt.Sprintf("%q", t.History), "$EDGE", fmt.Sprintf("%q", ovnlocal.PublicForwarder), "$READY", ready, "$HOST", fmt.Sprintf("%q", ovnlocal.PublicHost), "$WAYS", fmt.Sprintf("%q", nat.PortPrefix+"*"), "$NOBODY", nobodyMAC,
+	return strings.NewReplacer("$T", tableName, "$MASK", fmt.Sprintf("%#x", uint32(markMask)), "$MARK", fmt.Sprintf("%#x", uint32(Mark)), "$HISTORY", fmt.Sprintf("%q", t.History), "$EDGE", fmt.Sprintf("%q", ovnlocal.PublicForwarder), "$READY", ready, "$HOST", fmt.Sprintf("%q", ovnlocal.PublicHost), "$WAYS", fmt.Sprintf("%q", nat.PortPrefix+"*"), "$NOBODY", nobodyMAC,
 		"$FROMHOST", portOf("host"), "$FROMOUTSIDE", portOf("outside")).Replace(`table inet $T
 delete table inet $T
 table netdev $T
@@ -227,6 +227,8 @@ table inet $T {
 	chain own { type route hook output priority raw; policy accept;
 		ip daddr @public4 goto from_outside
 		ip6 daddr @public6 goto from_outside
+		# An error about a packet from outside has the mark of that packet if fwmark_reflect is on, and would go to the host. The NAT of a host turns it on.
+		meta mark & $MASK == $MARK meta mark set 0
 	}
 	chain neighbours {
 		icmpv6 type echo-request iifname != @answers drop

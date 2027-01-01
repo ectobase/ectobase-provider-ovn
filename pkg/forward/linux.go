@@ -5,7 +5,8 @@
 // connections. Which host a packet belongs to follows from its address and port alone (Table), so every forwarder does the same.
 //
 // What it makes is its own, and it changes nothing of others: two tables of nftables, the device edge0, rules of policy routing with the
-// preference 94, the routing table Mark, and routes with the protocol Protocol. Whoever announces these to the outside is somebody else.
+// preference 94, the routing table Mark, and routes with the protocol Protocol. Whoever announces these
+// to the outside is somebody else. The one thing for the whole machine is net.ipv4.icmp_errors_use_inbound_ifaddr.
 package forward
 
 import (
@@ -271,6 +272,9 @@ var families = []int{netlink.FAMILY_V4, netlink.FAMILY_V6}
 func (l *Linux) setUp(link netlink.Link) error {
 	name, at := link.Attrs().Name, link.Attrs().Index
 	for _, s := range [][2]string{
+		// For the whole machine: an error has the address at which the packet came in. Else the kernel looks for one that fits the way to the host, and takes that of
+		// any other interface, which the outside may not accept.
+		{"ipv4/icmp_errors_use_inbound_ifaddr", "1"},
 		// An address of a VM may have no route here, or one to the outside. 2 also holds if rp_filter is on for all interfaces.
 		{"ipv4/conf/" + name + "/rp_filter", "2"}, {"ipv4/conf/" + name + "/forwarding", "1"}, {"ipv4/conf/" + name + "/accept_redirects", "0"},
 		{"ipv6/conf/" + name + "/addr_gen_mode", "1"}, {"ipv6/conf/" + name + "/accept_ra", "0"}, {"ipv6/conf/" + name + "/autoconf", "0"}, {"ipv6/conf/" + name + "/accept_redirects", "0"},
