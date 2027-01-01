@@ -111,11 +111,14 @@ kubectl wait natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeo
 Then they reach public addresses, with IPv4 and IPv6, by TCP, UDP and ping. It is in effect within seconds, also for VMs that run. The operator decides whether
 the [hosts offer it](install.md#way-out).
 
-- **The outside sees an address that other VMs have too**, of other customers among them: that of the host, or one of [a pool](install.md#shared-pool), as the operator decides. It can change when the VM moves. So do not let anybody trust it.
+- **The outside sees an address that other VMs have too**, of other customers among them. It can change when the VM moves. So do not let anybody trust it.
   For an address that is only yours, take the type [`Dedicated`](#dedicated).
+- **The operator decides whose address that is:** one of the host ([shared NAT by the host](install.md#way-out)), or a public one that is for VMs alone ([shared NAT from a pool](install.md#shared-pool)). For you both are
+  `Shared`, and all that is said here holds for both.
 - **Nobody outside can open a connection to a VM.**
 - **If you delete it, the VPC is isolated again**, and its open connections to the outside end. The VMs run on.
-- **A VPC has one at most.** If there are more, the oldest counts, and `Ready` of the others says `Taken`. If that one goes, the next one takes over, and nothing ends.
+- **A VPC has one at most.** If there are more, the oldest counts, and `Ready` of the others says `Taken`. If that one goes, the next one takes over. Open connections go on if both are `Shared`. If the
+  one that goes is [`Dedicated`](#dedicated), they end.
 - `vpcRef` and `type` cannot be changed.
 - **It ends with the host.** When a VM moves or starts elsewhere, also live, its connections to the outside end. If the VM sends, it gets a reset at once. **One that only listens hears
   nothing**: use keepalives, or timeouts.
@@ -134,11 +137,13 @@ kubectl get networkinterfaces.ovn.ectobase.dev -o json |
 | Reason | Why | It ends |
 |---|---|---|
 | `NotOffered` | the host has no way out for VMs, or none for IPv4 or for IPv6. The message says for which | when the operator changes that, or on another host |
-| `NoBlock` | the host has no ports left for one more VM | by itself, as soon as others are free |
-| `NoMoreBlocks` | this VM needs more ports for one destination, and the host has none left. What is open goes on, and other destinations work | by itself, as soon as others are free, or once some of the connections ended |
+| `NoBlock` | no ports are left for one more VM: of the host, or of the public addresses | by itself, as soon as others are free. With `Dedicated`, one more address helps at once |
+| `NoMoreBlocks` | this VM needs more ports for one destination, and none are left. What is open goes on, and other destinations work | by itself, as soon as others are free, or once some of the connections ended. With `Dedicated`, one more address helps at once |
 | `NoPort` | this VM has as many ports as one can get, and nearly all are in use for one destination. Other destinations work | by itself, once some of the connections ended |
 | `HostAddress` | the VM has an address that its host has too | on another host, or with another address |
-| `NoForwarder` | only with [`Dedicated`](#dedicated): nothing passes on packets for this address | once the operator has a machine for it |
+| `NoForwarder` | nothing passes on the packets of public addresses. You see this with `Dedicated`, with [an address of the VM](#own), and with `Shared` if it is from a pool | once the operator has a machine for it |
+
+`Ready` of the `NATGateway` says what is missing for the whole VPC, by [these reasons](#gateway-ready).
 
 ### Public addresses of your own { #dedicated }
 
@@ -178,14 +183,16 @@ kubectl get natgateways.ovn.ectobase.dev/internet -o json | jq '.status.addresse
 | `free` | what VMs can still get. **Name one more address before this gets near 0** |
 | `draining` | the address is not in `addresses` any more, and goes once all its ports are free |
 
-`Ready` says if something is missing:
+### What `Ready` of a `NATGateway` says { #gateway-ready }
 
 | Reason | Why | It ends |
 |---|---|---|
-| `NoForwarder` | the operator has no [machine that passes packets on](install.md#forwarders), so no VM gets out | once there is one |
-| `NotFound`, `NotReady` | an address that you named is not there, or is not yours yet. The others work | once it is |
 | `Taken` | the VPC has an older `NATGateway`, or another one has the address | once that is gone |
-| `Full` | VMs asked for ports, and all are in use or wait. What is open goes on | by itself, as soon as some are free. One more address helps at once |
+| `NoForwarder` | the operator has no [machine that passes packets on](install.md#forwarders), so no VM gets out | once there is one |
+| `NotFound`, `NotReady` | an address that you named is not there, or is not yours yet. The others work. With `Shared`, `NotReady` says that the operator's pool is not there | once it is |
+| `Full` | VMs asked for ports, and all are in use or wait. What is open goes on | by itself, as soon as some are free. With `Dedicated`, one more address helps at once. With `Shared`, only the operator can add one |
+
+With shared NAT by the host you see only `Taken`, as each host has ports of its own. If they run out, `NoWayOut` of the interfaces says so.
 
 ## Say who may reach a VM { #groups }
 

@@ -150,7 +150,7 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 
 ## The way out { #way-out }
 
-[How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
+This is about shared NAT by the host. Most of it holds for public addresses too, and [what differs there](#dedicated) comes after it. [How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
 
 - **It is for a whole VPC.** A [`NATGateway`](../use.md#way-out) lets all its subnets out. To keep single VMs in, use [`egress`](../use.md#groups) of a security group.
 - **Which address a VM has outside is not fixed**, and several VMs share it. A VPC can have [addresses of its own](#dedicated), and [so can a single VM](#own).
@@ -186,11 +186,11 @@ What ends connections to the outside ([when something fails](../operate.md#way-o
 | the VM moves, also live, or starts elsewhere | end. If the VM sends, TCP gets a reset. If it only listens, it hears nothing |
 | the agent, OVN or Open vSwitch starts again | go on |
 | the provider is away | go on |
-| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway`. With addresses of its own they [stand still for about a minute](../operate.md#restore-forwarders) first |
+| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway`. By forwarders they [stand still for about a minute](../operate.md#restore-forwarders) first |
 | a security group takes the right away | end, [as inside the VPC](#groups) |
 | the host is lost or starts again | end |
-| the `NATGateway` is deleted | end. If another one is there, they go on |
-| the way out is switched off, or the host loses the address | end |
+| the `NATGateway` is deleted | end. They go on if it is `Shared`, and the next one of the VPC is too |
+| `nat.enabled` is switched off, or the host loses the address | those by the address of the host end |
 
 **What it costs**, measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
 differ a lot. **With a kernel for each host, nothing of this was measured.**
@@ -220,16 +220,16 @@ with a slower clock in the VM, showed no difference.
 
 ## Public addresses of a VPC { #dedicated }
 
-What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
+This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md#shared-pool). What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
 
 - **Only the way out of a whole VPC.** Nobody outside can open a connection. For that, give a single VM [an address of its own](#own).
 - **The ports of an address are for all hosts together**, 64,512 for each family. Nothing is added by itself when they are full, but for shared NAT from a pool, for which the next address comes from the pool.
-- **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With the shared way out the host gives them out itself, so that one goes on.
+- **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With shared NAT by the host, VMs that run get more meanwhile, as the host gives them out itself.
 - **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
 - **A host that does not reach one forwarder, which all others reach,** loses the answers that your router sends by that one. The host sends nothing by it, but cannot keep your router from it. An alert says so.
 - **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at its rules, but not at a kernel that is broken in another way.
 - **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
-- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With [shared NAT from a pool](../install.md#shared-pool) it may always be one of another customer, as with the shared way out by the addresses of the hosts.
+- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With shared NAT, by the host or from a pool, it may always be one of another customer.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 

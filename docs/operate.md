@@ -52,7 +52,9 @@ Do not change anything in OVN by hand: the agent puts it back.
 
 ## The way out of the VMs { #way-out }
 
-Only VPCs with a [`NATGateway`](use.md#way-out) take part in this. To see which these are:
+This is about [shared NAT by the host](install.md#way-out). What leaves by public addresses needs no ports of a host: [watch the forwarders and the addresses](#dedicated-metrics) for that, also with [shared NAT from a pool](install.md#shared-pool).
+
+Only VPCs with a [`NATGateway`](use.md#way-out) of type `Shared` take part. To see which these are:
 
 ```sh
 kubectl --context central get natgateways.ovn.ectobase.dev -A
@@ -75,11 +77,11 @@ themselves when a wait ends, who has nothing first. To have more, name more addr
 | restart or update the agent, OVN or Open vSwitch | open connections go on |
 | change `nat.startPorts`, `nat.maxPorts` or `nat.ports` | it takes nothing from a VM that runs. The first counts for new VMs, the others also for what a VM gets from then on |
 | take away an address of the host, or leave it out of `nat.addressRanges` | the connections by that address end, and its VMs get ports of another one |
-| `nat.enabled: false` | all connections to the outside end, and all rules go. The interfaces of VPCs with a `NATGateway` say `NotOffered` |
+| `nat.enabled: false` | all connections by the addresses of the hosts end, and the interfaces that need them say `NotOffered`. What goes by forwarders goes on |
 
 | What a user does | What happens |
 |---|---|
-| make a `NATGateway` | all interfaces of the VPC get a block at once, on every host. Watch `free` if it is a large VPC |
+| make a `NATGateway` of type `Shared` | all interfaces of the VPC get a block at once, on every host. Watch `free` if it is a large VPC |
 | delete the last one of a VPC | its connections to the outside end, and its blocks wait for ten minutes |
 | make it again before that | each interface gets the block that it had |
 
@@ -199,7 +201,7 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 
 ## Forwarders { #forwarders }
 
-[Forwarders](install.md#forwarders) pass on the packets of VPCs and of VMs with public addresses of their own ([of a VPC](use.md#dedicated), [of a VM](use.md#own)). All of them do the same, so one can go at any time if others are there.
+[Forwarders](install.md#forwarders) pass on all packets of public addresses: those [of a VPC](use.md#dedicated), those [of a VM](use.md#own), and those of [shared NAT from a pool](install.md#shared-pool). All of them do the same, so one can go at any time if others are there.
 
 ```sh
 kubectl --context central get forwarders.ovn.ectobase.dev       # which are ready, and why not
@@ -321,7 +323,7 @@ level=INFO msg="ports closed" address=203.0.113.7 ports=1024-1087 vpc=shop/main 
 ```
 
 `giving` is the same in both, and is never used again for that address. **Keep the log of both replicas for as long as you have to answer that question**, as the provider itself knows only who has the ports now:
-`kubectl logs` ends with the pod. Shared NAT by the addresses of the hosts has no such lines. A line can be missing if the controller is killed in the moment after it gave the ports. After a restore, lines that are newer than the backup are of
+`kubectl logs` ends with the pod. Shared NAT by the host has no such lines. A line can be missing if the controller is killed in the moment after it gave the ports. After a restore, lines that are newer than the backup are of
 ports that nobody has any more.
 
 ### When something fails { #dedicated-fails }

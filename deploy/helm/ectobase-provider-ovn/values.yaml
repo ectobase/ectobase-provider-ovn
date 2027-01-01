@@ -213,7 +213,7 @@ node:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 1Gi}
 
-# The way of VMs to the outside: each host translates to an address of its own (shared NAT), for the VPCs that have a
+# The way of VMs to the outside: each host translates to an address of its own (shared NAT by the host), for the VPCs that have a
 # NATGateway. These are values of the part of a cell, but for shared.pool. Outside addresses reach no VM by it, and VMs reach neither their host nor private ranges.
 # docs/install.md says how to choose the values.
 nat:

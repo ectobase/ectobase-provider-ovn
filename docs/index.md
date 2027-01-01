@@ -1,7 +1,7 @@
 ---
 icon: lucide/network
 title: "Home"
-description: "VPCs for the VMs of ectobase, on OVN. VPCs and subnets are built, and not released yet."
+description: "VPCs for the VMs of ectobase, on OVN, with ways in and out. Not released yet."
 hide:
   - navigation
   - toc
@@ -13,7 +13,7 @@ hide:
 # VPCs with OVN
 
 A network provider that gives the VMs of [ectobase](https://ectobase.dev) VPCs and subnets with routing, security groups and load
-balancers. A way in and out comes next.
+balancers, and with ways in and out. Load balancers for the outside come next.
 
 [Install :material-arrow-right:](install.md){ .md-button .md-button--primary }
 [Status and order](status.md){ .md-button }
@@ -28,7 +28,7 @@ balancers. A way in and out comes next.
 
 !!! warning "There is no release yet"
 
-    VPCs and subnets are built, with moves and the cut-off of a lost host. All of it was tested in VMs and in a simulator, but not yet
+    All of the first table below is built. It was tested in VMs and in a simulator, but not yet
     with VMs of customers on several real hosts. For networks today, take [evpn](https://evpn.ectobase.dev/), which is small
     and a demonstration.
 
@@ -42,7 +42,7 @@ balancers. A way in and out comes next.
 | **IPv4 and IPv6** | in each subnet, and one address management for everything that has an address |
 | **Security groups** | rules in both directions, by address or by group |
 | **Load balancers** | inside a VPC, with health checks |
-| **A way out** | shared NAT by an address of the host, or public addresses of its own, for each VPC that asks for it. All others are isolated |
+| **A way out** | for each VPC that asks for it: shared NAT, by the host or from a pool, or public addresses of its own. All others are isolated |
 | **A way in** | a public address for a VM, in and out |
 | **Moves** | a VM keeps its addresses when it moves, also to another cell and while it runs |
 

@@ -133,9 +133,10 @@ Then [make a VPC](use.md).
 
 ## 4. Let the VMs out { #way-out }
 
-A VM leaves its VPC only if **you** offer a way out on the hosts, and **the user** makes a [`NATGateway`](use.md#way-out) for the VPC. All other VPCs stay isolated. The host
-translates what the VMs send to the outside to an address of its own (shared NAT). Nobody outside can open a connection to a VM. To offer it, add this to the values of a cell, and
-upgrade its release:
+A VM leaves its VPC only if **you** offer a way out, and **the user** makes a [`NATGateway`](use.md#way-out) for the VPC. All other VPCs stay isolated. The simplest way is **shared NAT by the host**: the host
+translates what the VMs send to the outside to an address of its own. Nobody outside can open a connection to a VM. If you have [forwarders](#forwarders), you can offer [shared NAT from a pool](#shared-pool) in its place.
+
+For shared NAT by the host, add this to the values of a cell, and upgrade its release:
 
 ```yaml
 nat:
@@ -245,7 +246,7 @@ flowchart LR
   classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
 ```
 
-A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a router without Kubernetes. The steps are the same but for the third.
+Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ectobase, or a router without Kubernetes. The steps are the same but for the third.
 
 1. **Make a CA for forwarders**, and name it in central. Take one of its own: whoever has a certificate `forwarder:<name>` from it can read which host has which public port.
 
@@ -300,10 +301,10 @@ A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a 
 
 **Each host of the cells**, for both:
 
-- **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for the shared way out.
+- **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for shared NAT by the host.
 - **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if there is more than one forwarder. Otherwise all connections of a VM to one address take the same one. The chart sets both if they are 0.
   `node.multipathHashPolicy: false` leaves that to you.
-- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` are for the shared way out. It also says which clients with a private address get an answer from a VM with a public one.
+- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` in a cell are for shared NAT by the host. It also says which clients with a private address get an answer from a VM with a public one.
 - **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own) go on after a live move. Nobody checks it.
 
 **MTU:** a packet of a VM has to fit through the tunnel, as between hosts. Nothing else is to be set. If a packet from outside is too large for a VPC, the sender hears it from the forwarder.
@@ -311,7 +312,7 @@ A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a 
 ### On a node, with the chart { #forwarder-chart }
 
 ```yaml
-# the values of a cell
+# the values of the release on the Kubernetes of these nodes
 certManager:
   enabled: true
 node:
@@ -321,6 +322,7 @@ node:
 ```
 
 - `name` is that of the `Forwarder`. Without `tunnelAddress` it is the IP of the node, and has to be `spec.address`.
+- **If that Kubernetes has no host of ectobase**, install a release there as for [the hosts of a cell](#hosts), but without `node.hosts`. The chart still asks for `node.cell`. Any name will do, as forwarders do not use it.
 - **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then.
 - `vrf` names the VRF with the way to the outside, if it is not in the main table.
 - `flags` has those of `node.flags` that differ on this machine.
@@ -359,12 +361,12 @@ Your router should spread connections over all forwarders (ECMP), by addresses a
 
 ### How many VMs one address of a VPC serves { #dedicated-size }
 
-An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with the shared way out. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
-`nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for the shared one. The customer names more addresses when one is too little.
+An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with shared NAT by the host. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
+`nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for shared NAT by the host. The customer names more addresses when one is too little.
 
 ### Shared NAT from a pool { #shared-pool }
 
-The [shared way out](#way-out) is by an address of the host. With forwarders, it can be by public addresses of a pool instead. Make an [`AddressPool`](operate.md#pools) for it, and name it in the values of **central**:
+With [shared NAT by the host](#way-out), VMs leave by an address of their host. With forwarders, they can leave by public addresses of a pool instead. Make an [`AddressPool`](operate.md#pools) for it, and name it in the values of **central**:
 
 ```yaml
 nat:
@@ -375,7 +377,7 @@ nat:
 Nothing changes for the customers: their `NATGateway` is of type `Shared` as before. The controller takes an address from the pool when a VM needs ports and no address in use has any left, and gives it back once nobody has ports of it. VMs of several VPCs share an
 address, and a port belongs to one of them at a time. With 64 ports for each VM, 10,000 VMs need 10 addresses. Those that need more take more.
 
-| | By the address of the host | From a pool |
+| | Shared NAT by the host | Shared NAT from a pool |
 |---|---|---|
 | The hosts need | a public address each, and a way out of their own | the tunnel to the forwarders |
 | The outside sees | the address of a machine of yours | an address that is for VMs alone |
@@ -383,11 +385,13 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | All forwarders are away | nothing changes | no VM gets out |
 | Who had this address and port? | the host knows, as long as it is there | the log of the controller, [for all](operate.md#who-was-it) |
 
-- **A VM never leaves by the address of its host because the pool is full or a forwarder is away.** It has no way out then, and its interface and the `NATGateway` say why.
+- **If the pool is full or no forwarder is there, nobody goes back to the address of the host.** A VM without ports has no way out then, and its interface and the `NATGateway` say why. Only VMs from before the change [keep the old way](#shared-pool-change) for a while.
 - **Let the pool select no namespaces.** If it does, customers and shared NAT take from the same one. That is safe, but it is full sooner.
 - **Look at [how full it is](operate.md#pools)**, as no customer can add an address here.
 
-**You can turn it on and off while VMs run.** First check that the [forwarders](#forwarders) are `Ready`, and leave `nat.enabled` of the cells on. If you name another pool, what is open goes on as well.
+#### Turn it on and off { #shared-pool-change }
+
+You can do that while VMs run. First check that the [forwarders](#forwarders) are `Ready`, and leave `nat.enabled` of the cells on. If you name another pool, what is open goes on as well.
 
 - What a VM has open goes on by the old way. Everything new goes by the new way, as soon as the VM has ports there: within seconds, but not while the pool is full or not there. Until then a VM that ran before you turned it on
   goes on by the address of its host. One that starts later never does.

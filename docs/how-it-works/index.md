@@ -7,7 +7,7 @@ description: "An OVN on every host, one control plane above them, and how a VM i
 
 !!! note "Not all of it is built"
 
-    VPCs, subnets, security groups, load balancers inside a VPC, the shared way out, moves and the cut-off are. Public addresses can be reserved, and their use is planned. "Tried" means an experiment with OVN alone,
+    VPCs, subnets, security groups, load balancers inside a VPC, the ways out, public addresses of VMs, moves and the cut-off are. Load balancers for the outside are planned. "Tried" means an experiment with OVN alone,
     in VMs on one laptop. [Status and order](../status.md) says what comes when.
 
 **Every host runs a complete OVN of its own**: the databases, `northd`, `ovn-controller` and Open vSwitch. They know nothing of
@@ -131,7 +131,7 @@ waits until Open vSwitch has gone through these.
 
 ## In and out { #gateways }
 
-**Out, by an address of the host** ([shared NAT](../install.md#way-out)): the host of the VM translates by itself, and nothing in the middle can fail. A VPC is isolated until it has a
+**Out, by an address of the host** ([shared NAT by the host](../install.md#way-out)): the host of the VM translates by itself, and nothing in the middle can fail. A VPC is isolated until it has a
 [`NATGateway`](../use.md#way-out). The hosts learn that with the rest of the state of the VPC, as one word.
 
 ```mermaid
@@ -159,7 +159,7 @@ flowchart LR
 - **It is closed where nothing is said.** Whatever has no translation does not leave. A policy rule stops it even without our table, so there is no gap while the agent starts, or when somebody removes all rules. What comes from a
   VPC never reaches the host itself.
 
-**Out, by an address of your own** ([dedicated NAT](../install.md#forwarders)): the host of the VM still translates, and remembers the connections. Only the address belongs to no host, so a few machines, the **forwarders**, pass the packets on.
+**Out, by public addresses** (the type [`Dedicated`](../install.md#forwarders), and [shared NAT from a pool](../install.md#shared-pool)): the host of the VM still translates, and remembers the connections. Only the address belongs to no host, so a few machines, the **forwarders**, pass the packets on.
 
 ```mermaid
 flowchart LR
