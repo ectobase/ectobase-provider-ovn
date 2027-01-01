@@ -113,14 +113,17 @@ X
 public() { kubectl -n "$1" get "ipaddresses.ovn.ectobase.dev/out-$2" -o jsonpath='{.status.address}'; }
 
 # seen VM [PORT]: by which addresses and ports the outside sees 4 connections and 4 packets of the VM, for each family. They are from this port and the next ones.
-seen() {
+seen() { asks "$@" | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"; }
+# asks: the same as carry says it, with TCP and UDP before their four.
+asks() {
   local at
-  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 ${2:-20000} 4 2> /dev/null"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
+  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 ${2:-20000} 4 2> /dev/null"; done
 }
-# leaves_by VM IPV4 IPV6 [PORT]: all of them are answered, and come from these addresses.
+# leaves_by VM IPV4 IPV6 [PORT]: all of them are answered, and come from these addresses. Who fails for it names $answers: by then, the same may work again.
 leaves_by() {
   local all
-  all=$(seen "$1" "${4:-}")
+  answers=$(asks "$1" "${4:-}" | xargs)
+  all=$(tr " " "\n" <<< "$answers")
   [ "$(grep -c "^$2:" <<< "$all")" = 8 ] && [ "$(grep -cF "[$3]:" <<< "$all")" = 8 ]
 }
 # gets_out VM: by the addresses of its VPC.
@@ -183,7 +186,7 @@ new-ones() {
   local vm
   for vm in one/web one/app two/other; do until_ok 15 "$vm does not get out" gets_out "$vm"; done
   for _ in 1 2 3; do
-    for vm in one/web one/app two/other; do gets_out "$vm" || fail "$vm got out, and then some of its new connections did not: $(seen "$vm" | xargs)"; done
+    for vm in one/web one/app two/other; do gets_out "$vm" || fail "$vm got out, and then some of its new connections did not: $answers"; done
   done
   say "all new connections work"
 }
@@ -236,7 +239,7 @@ out-of-date() {
   # by it, at host-2. That of others works by all of them.
   sleep 20
   no_others one/second
-  for at in one/web two/other; do gets_out "$at" || fail "$at does not get out while edge-3 hears nothing"; done
+  for at in one/web two/other; do gets_out "$at" || fail "$at does not get out while edge-3 hears nothing: $answers"; done
 }
 up-to-date() {
   until_ok 60 "one/second does not get out by edge-3" gets_out one/second
@@ -377,8 +380,8 @@ own-move() {
 }
 own-works() {
   until_ok 10 "a connection that one/own opened is gone" own_goes_on
-  leaves_by_own one/own || fail "one/own does not leave by its own addresses: $(seen one/own | sort -u | xargs)"
-  gets_out one/web || fail "one/web does not get out by the addresses of its NATGateway: $(seen one/web | sort -u | xargs)"
+  leaves_by_own one/own || fail "one/own does not leave by its own addresses: $answers"
+  gets_out one/web || fail "one/web does not get out by the addresses of its NATGateway: $answers"
   say "one/own leaves by its own addresses, what it opened goes on, and one/web leaves by those of its VPC"
 }
 own-before() {
@@ -421,7 +424,7 @@ all_by() {
   local vm
   for vm in one/web one/app two/other; do until_ok 60 "$vm does not leave by the $1" "by_$1" "$vm"; done
   for _ in 1 2 3; do
-    for vm in one/web one/app two/other; do "by_$1" "$vm" || fail "$vm left by the $1, and then some of its new connections did not"; done
+    for vm in one/web one/app two/other; do "by_$1" "$vm" || fail "$vm left by the $1, and then some of its new connections did not: $answers"; done
   done
   say "all new connections are by the $1"
 }
@@ -558,7 +561,7 @@ deleted() {
 none_waits() { kubectl -n one get natgateways.ovn.ectobase.dev/internet -o json | jq -e 'all(.status.addresses[]; (.waiting // 0) == 0)'; }
 new_after_all() {
   local vm
-  for vm in one/web two/other; do gets_out "$vm" || fail "$vm does not get out"; done
+  for vm in one/web two/other; do gets_out "$vm" || fail "$vm does not get out: $answers"; done
   say "the host is deleted, and its ports are free"
 }
 
