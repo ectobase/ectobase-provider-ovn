@@ -41,14 +41,21 @@ var (
 const (
 	ByScope = "spec.scope"
 	byFreed = "freed"
+	byOwner = "scope/owner"
 )
 
 // Index adds the indexes of the claims to a cache.
 func Index(ctx context.Context, i client.FieldIndexer) error {
-	return errors.Join(i.IndexField(ctx, &recordv1alpha1.Claim{}, ByScope, scopeOf), i.IndexField(ctx, &recordv1alpha1.Claim{}, byFreed, freedOf))
+	return errors.Join(i.IndexField(ctx, &recordv1alpha1.Claim{}, ByScope, scopeOf), i.IndexField(ctx, &recordv1alpha1.Claim{}, byFreed, freedOf),
+		i.IndexField(ctx, &recordv1alpha1.Claim{}, byOwner, ownerOf))
 }
 
 func scopeOf(o client.Object) []string { return []string{o.(*recordv1alpha1.Claim).Spec.Scope} }
+
+func ownerOf(o client.Object) []string {
+	c := o.(*recordv1alpha1.Claim).Spec
+	return []string{c.Scope + "/" + c.Owner}
+}
 
 func freedOf(o client.Object) []string {
 	return []string{strconv.FormatBool(o.(*recordv1alpha1.Claim).Spec.FreedAt != nil)}
@@ -169,19 +176,24 @@ func (c *Claims) Take(ctx context.Context, scope, owner, object, wanted string, 
 		}
 		return wanted, nil
 	}
-	taken, err := c.scope(ctx, scope)
+	// Most ask for what they have already, and a scope may have thousands.
+	its, err := c.list(ctx, func(o *recordv1alpha1.Claim) bool { return o.Spec.Scope == scope && o.Spec.Owner == owner }, client.MatchingFields{byOwner: scope + "/" + owner})
 	if err != nil {
 		return "", err
 	}
 	// Two leaders at once may have given it two: the older one is the one that is used.
 	var mine *recordv1alpha1.Claim
-	for _, o := range taken {
-		if o.Spec.Owner == owner && o.Spec.FreedAt == nil && (mine == nil || o.CreationTimestamp.Before(&mine.CreationTimestamp) || o.CreationTimestamp.Equal(&mine.CreationTimestamp) && o.Name < mine.Name) {
+	for _, o := range its {
+		if o.Spec.FreedAt == nil && (mine == nil || o.CreationTimestamp.Before(&mine.CreationTimestamp) || o.CreationTimestamp.Equal(&mine.CreationTimestamp) && o.Name < mine.Name) {
 			mine = o
 		}
 	}
 	if mine != nil {
 		return mine.Spec.Value, nil
+	}
+	taken, err := c.list(ctx, func(o *recordv1alpha1.Claim) bool { return o.Spec.Scope == scope }, client.MatchingFields{ByScope: scope})
+	if err != nil {
+		return "", err
 	}
 	at := scope + "/" + r.first
 	last := c.last[at]
@@ -232,10 +244,10 @@ func (c *Claims) claim(ctx context.Context, name string) (*recordv1alpha1.Claim,
 	return o, nil
 }
 
-// scope has the claims of a scope by name.
-func (c *Claims) scope(ctx context.Context, scope string) (map[string]*recordv1alpha1.Claim, error) {
+// list has the claims that an index finds, by name, and those of them that the cache may not have yet.
+func (c *Claims) list(ctx context.Context, of func(*recordv1alpha1.Claim) bool, by client.MatchingFields) (map[string]*recordv1alpha1.Claim, error) {
 	l := &recordv1alpha1.ClaimList{}
-	if err := c.cfg.Client.List(ctx, l, client.MatchingFields{ByScope: scope}, client.UnsafeDisableDeepCopy); err != nil {
+	if err := c.cfg.Client.List(ctx, l, by, client.UnsafeDisableDeepCopy); err != nil {
 		return nil, err
 	}
 	all := make(map[string]*recordv1alpha1.Claim, len(l.Items)+1)
@@ -245,7 +257,7 @@ func (c *Claims) scope(ctx context.Context, scope string) (map[string]*recordv1a
 		delete(c.given, o.Name)
 	}
 	for name, o := range c.given {
-		if o.Spec.Scope == scope {
+		if of(o) {
 			all[name] = o
 		}
 	}
