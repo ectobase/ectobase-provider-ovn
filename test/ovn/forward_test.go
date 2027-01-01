@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/testr"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
@@ -47,6 +48,10 @@ type forwarderWorld struct {
 	edge   string // one of these, that the calls are for
 }
 
+func forwardOn(t *testing.T, h string) *forward.Linux {
+	return &forward.Linux{SysctlDir: "/proc/sys/net", RunDir: "/run/lab/hosts/" + h, Log: testr.NewWithOptions(t, testr.Options{Verbosity: 0})}
+}
+
 // portOf is the number of a forwarder at the switch public.
 var portOf = map[string]int32{"h1": 300, "h2": 301}
 
@@ -64,7 +69,7 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 		h, p := w.hosts[e], w.shared[e]
 		h.Forwarder, h.ForwarderNumber = e, portOf[e]
 		p.Forwarder = ovnlocal.PublicPort{Number: portOf[e], MTU: edgeMTU}
-		w.hosts[e], w.shared[e], w.linux[e] = h, p, &forward.Linux{SysctlDir: "/proc/sys/net"}
+		w.hosts[e], w.shared[e], w.linux[e] = h, p, forwardOn(t, e)
 	}
 	w.apply()
 	for _, e := range edges {
@@ -129,12 +134,29 @@ func routes(t *testing.T, edge string) {
 // forwarderLeft is what of a forwarder is still in the kernel.
 func forwarderLeft(h string) string {
 	return strings.TrimSpace(output("sh", "-c", "lab on "+h+" nft list tables | grep forwarder; (ip -n "+h+" rule; ip -n "+h+" -6 rule) | grep -E '^9[45]:'; "+
-		"(ip -n "+h+" route show table all; ip -n "+h+" -6 route show table all) | grep -E 'edge0|proto 94'"))
+		"(ip -n "+h+" route show table all; ip -n "+h+" -6 route show table all) | grep -E 'edge0|proto 94'; lab on "+h+" ovs-vsctl list-br | grep br-edge; lab on "+h+" ovs-vsctl list-ports br-int | grep edge"))
 }
 
 func (w *forwarderWorld) write(table *forward.Table) {
 	w.t.Helper()
-	must(w.t, in(w.edge, func() error { _, err := w.linux[w.edge].Write(w.ctx(), table); return err }))
+	must(w.t, in(w.edge, func() error {
+		changed, err := w.linux[w.edge].Write(w.ctx(), table)
+		if err != nil || !changed {
+			return err
+		}
+		return w.linux[w.edge].Settled(w.ctx()) // as the agent does before it says so
+	}))
+}
+
+// wrongTable has the bridge of a forwarder send all to the hosts that its Linux does, as one with an old or a wrong table could, until the function that it returns is called.
+func wrongTable(t *testing.T, h string) (right func()) {
+	t.Helper()
+	on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-edge", "priority=65535,in_port=2,actions=output:1")
+	right = func() {
+		output("lab", "on", h, "ovs-ofctl", "-O", "OpenFlow15", "--strict", "del-flows", "br-edge", "priority=65535,in_port=2")
+	}
+	t.Cleanup(right)
+	return right
 }
 
 func (w *forwarderWorld) announce(ready bool) {
@@ -145,6 +167,7 @@ func (w *forwarderWorld) announce(ready bool) {
 // dropped is how many packets were dropped since the last call, by the reason.
 func (w *forwarderWorld) dropped() func() map[string]uint64 {
 	read := func() (n map[string]uint64) {
+		on(w.t, w.edge, "ovs-appctl", "revalidator/wait") // what the kernel passed on is in the numbers after the next look of Open vSwitch
 		must(w.t, in(w.edge, func() (err error) { n, err = w.linux[w.edge].Dropped(w.t.Context()); return err }))
 		return n
 	}
@@ -253,7 +276,7 @@ func TestForwarder(t *testing.T) {
 		}
 		on(t, w.edge, "sysctl", "-qw", "net.ipv4.fwmark_reflect=1", "net.ipv6.fwmark_reflect=1")
 		w.write(w.table(grains(77, 2048, public4, public6))) // the agent does it every second
-		if got := inbound(); got != "1" {
+		if got := inbound(); got != "0" {
 			t.Errorf("%s is %s", inboundIs, got)
 		}
 		tooLarge(t, server4, public4)
@@ -435,7 +458,8 @@ func TestForwarder(t *testing.T) {
 			t.Errorf("a pool's range has a route already, and it says %v", err)
 		}
 		stay("ready")
-		w.linux[w.edge] = &forward.Linux{SysctlDir: "/proc/sys/net"} // it was killed
+		w.linux[w.edge].Close() // it was killed
+		w.linux[w.edge] = forwardOn(t, w.edge)
 		must(t, in(w.edge, func() error { _, err := w.linux[w.edge].Found(t.Context()); return err }))
 		w.announce(false)
 		stay("killed, and not ready")
@@ -827,7 +851,8 @@ func TestForwarderMeasure(t *testing.T) {
 	found := forward.Found{}
 	took("what the agent finds at its start", func() {
 		must(t, in(w.edge, func() (err error) {
-			l := &forward.Linux{SysctlDir: "/proc/sys/net"}
+			l := forwardOn(t, w.edge)
+			defer l.Close()
 			found, err = l.Found(t.Context())
 			return err
 		}))

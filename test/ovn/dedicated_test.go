@@ -175,6 +175,7 @@ func TestDedicated(t *testing.T) {
 	})
 
 	t.Run("strangers", func(t *testing.T) {
+		defer wrongTable(t, "h2")()
 		w.strangers(t, "a forwarder with an old table", "h2", "edge0")
 	})
 

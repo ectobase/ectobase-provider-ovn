@@ -15,12 +15,22 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 )
 
-// The switch public joins hosts and forwarders. A host has the port pub0 there and a forwarder edge0, and a machine that is
-// both has both, each a device of its Linux. A host knows only the forwarders, and a forwarder only the hosts: nothing goes from one
-// host to another here. OVN answers for all of them when Linux asks for a neighbour.
+// The switch public joins hosts and forwarders. A host has the port pub0 there, a device of its Linux. A forwarder has a bridge of its own there, and behind that its device edge0:
+// pkg/forward writes the flows of that bridge, and without flows nothing passes. A machine that is both has both. A host knows only the forwarders, and a forwarder only the
+// hosts: nothing goes from one host to another here. OVN answers for all of them when Linux asks for a neighbour.
 
 // PublicHost and PublicForwarder are the devices of a host and of a forwarder at the switch public.
 const PublicHost, PublicForwarder = "pub0", "edge0"
+
+// ForwarderBridge is the bridge of a forwarder, and the others are the numbers of its two ports.
+const (
+	ForwarderBridge         = "br-edge"
+	ForwarderToOVN   uint32 = 1
+	ForwarderToLinux uint32 = 2 // edge0
+)
+
+// The two ends of what joins that bridge and the one of OVN.
+const edgeToOVN, ovnToEdge = "edge-to-ovn", "ovn-to-edge"
 
 // Public are the own ports of this machine at the switch public. Without any it has no such switch.
 type Public struct{ Host, Forwarder PublicPort }
@@ -37,8 +47,8 @@ func publicHostPort(host string) string    { return "pub-" + host }
 func publicForwarderPort(at string) string { return "edge-" + at }
 
 // publicRows are the switch, or nil, and its devices by name.
-func publicRows(self string, s State) (*switchRows, map[string]ovsInterface) {
-	devices := map[string]ovsInterface{}
+func publicRows(self string, s State) (*switchRows, map[string]device) {
+	devices := map[string]device{}
 	if s.Public == (Public{}) {
 		return nil, devices
 	}
@@ -67,15 +77,24 @@ func publicRows(self string, s State) (*switchRows, map[string]ovsInterface) {
 			}
 		}
 	}
-	for _, own := range []struct {
-		PublicPort
-		port, device string
-	}{{s.Public.Host, publicHostPort(self), PublicHost}, {s.Public.Forwarder, publicForwarderPort(self), PublicForwarder}} {
-		if own.Number != 0 {
-			add(own.port, self, own.Number)
-			mac, mtu := dataplane.PublicMAC(own.Number), int(own.MTU)
-			devices[own.device] = ovsInterface{Name: own.device, Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": own.port}}
-		}
+	internal := func(name string, p PublicPort) ovsInterface {
+		mac, mtu := dataplane.PublicMAC(p.Number), int(p.MTU)
+		return ovsInterface{Name: name, Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{}}
+	}
+	if p := s.Public.Host; p.Number != 0 {
+		add(publicHostPort(self), self, p.Number)
+		own := internal(PublicHost, p)
+		own.ExternalIDs["iface-id"] = publicHostPort(self)
+		devices[PublicHost] = device{ovnBridge, own}
+	}
+	if p := s.Public.Forwarder; p.Number != 0 {
+		add(publicForwarderPort(self), self, p.Number)
+		toOVN, toLinux := int(ForwarderToOVN), int(ForwarderToLinux)
+		own := internal(PublicForwarder, p)
+		own.Number = &toLinux
+		devices[PublicForwarder] = device{ForwarderBridge, own}
+		devices[edgeToOVN] = device{ForwarderBridge, ovsInterface{Name: edgeToOVN, Type: "patch", Number: &toOVN, Options: map[string]string{"peer": ovnToEdge}}}
+		devices[ovnToEdge] = device{ovnBridge, ovsInterface{Name: ovnToEdge, Type: "patch", Options: map[string]string{"peer": edgeToOVN}, ExternalIDs: map[string]string{"iface-id": publicForwarderPort(self)}}}
 	}
 	return rows, devices
 }
@@ -137,12 +156,23 @@ func (l *Local) publicWrong(ctx context.Context, want State) (bool, error) {
 	return len(ops)+len(missing)+len(wrong) > 0, errors.Join(err1, err2)
 }
 
-// wrongDevices are the devices that are missing, by their names in want, and the ports with this mark that nobody wants, or not as they are.
-func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]ovsInterface) (missing, wrong []string, err error) {
+// wrongDevices are the devices that are missing, by their names in want, and the ports with this mark that nobody wants, or not as they are. A bridge of ours that has to go
+// counts as wrong too.
+func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]device) (missing, wrong []string, err error) {
 	ports, err1 := list[ovsPort](ctx, l.ovs)
 	interfaces, err2 := byUUID(ctx, l.ovs, func(i ovsInterface) string { return i.UUID })
-	if err := errors.Join(err1, err2); err != nil {
+	bridges, err3 := list[ovsBridge](ctx, l.ovs)
+	if err := errors.Join(err1, err2, err3); err != nil {
 		return nil, nil, err
+	}
+	in := map[string]string{} // by port
+	for _, b := range bridges {
+		for _, p := range b.Ports {
+			in[p] = b.Name
+		}
+		if b.ExternalIDs[mark] != "" && !wants(want, b.Name) {
+			wrong = append(wrong, b.UUID)
+		}
 	}
 	right := map[string]bool{}
 	for _, p := range ports {
@@ -150,7 +180,7 @@ func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]o
 		if id == "" {
 			continue
 		}
-		if w, wanted := want[id]; wanted && p.Name == w.Name && len(p.Interfaces) == 1 && interfaces[p.Interfaces[0]].device() == w.device() {
+		if w, wanted := want[id]; wanted && in[p.UUID] == w.bridge && p.Name == w.Name && len(p.Interfaces) == 1 && interfaces[p.Interfaces[0]].ours() == w.ours() {
 			right[id] = true
 		} else {
 			wrong = append(wrong, p.UUID)
@@ -164,15 +194,38 @@ func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]o
 	return missing, wrong, nil
 }
 
-// applyDevices brings the devices with this mark to want. Those that go are gone before new ones come, as another one may have got the
-// name.
-func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]ovsInterface) error {
+func wants(want map[string]device, bridge string) bool {
+	for _, d := range want {
+		if d.bridge == bridge {
+			return true
+		}
+	}
+	return false
+}
+
+// applyDevices brings the devices with this mark to want, and the bridges that are only for them. Those that go are gone before new ones come, as another one may
+// have got the name.
+func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]device) error {
 	missing, wrong, err := l.wrongDevices(ctx, mark, want)
 	if err != nil {
 		return err
 	}
 	if len(wrong) > 0 {
-		if err := l.changePorts(ctx, func(t *changes, br *ovsBridge) { t.refer(br, &br.Ports, ovsdb.MutateOperationDelete, wrong) }); err != nil {
+		if err := l.changeBridges(ctx, func(t *changes, root *ovsRoot, bridges map[string]*ovsBridge) {
+			for _, br := range bridges {
+				if slices.Contains(wrong, br.UUID) {
+					t.refer(root, &root.Bridges, ovsdb.MutateOperationDelete, []string{br.UUID})
+					continue
+				}
+				var gone []string
+				for _, p := range br.Ports {
+					if slices.Contains(wrong, p) {
+						gone = append(gone, p)
+					}
+				}
+				t.refer(br, &br.Ports, ovsdb.MutateOperationDelete, gone)
+			}
+		}); err != nil {
 			return err
 		}
 		if err := l.vswitchdFollowed(ctx); err != nil {
@@ -182,16 +235,51 @@ func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]o
 	if len(missing) == 0 {
 		return nil
 	}
-	return l.changePorts(ctx, func(t *changes, br *ovsBridge) {
-		var added []string
+	return l.changeBridges(ctx, func(t *changes, root *ovsRoot, bridges map[string]*ovsBridge) {
+		added := map[string][]string{}
 		for _, id := range missing {
-			i := want[id]
+			w := want[id]
+			i := w.ovsInterface
 			i.UUID = t.name()
 			row := &ovsPort{UUID: t.name(), Name: i.Name, Interfaces: []string{i.UUID}, ExternalIDs: map[string]string{mark: id}}
 			t.create(&i)
 			t.create(row)
-			added = append(added, row.UUID)
+			added[w.bridge] = append(added[w.bridge], row.UUID)
 		}
-		t.refer(br, &br.Ports, ovsdb.MutateOperationInsert, added)
+		for name, ports := range added {
+			if br := bridges[name]; br != nil {
+				t.refer(br, &br.Ports, ovsdb.MutateOperationInsert, ports)
+				continue
+			}
+			// Nothing passes before it has flows, and it is none of those that OVN looks after.
+			secure := "secure"
+			br := &ovsBridge{UUID: t.name(), Name: name, Ports: ports, FailMode: &secure, Protocols: []string{"OpenFlow15"}, ExternalIDs: map[string]string{mark: name}}
+			t.create(br)
+			t.refer(root, &root.Bridges, ovsdb.MutateOperationInsert, []string{br.UUID})
+		}
 	})
+}
+
+// changeBridges changes what is in our bridges and in that of OVN, which has to be there.
+func (l *Local) changeBridges(ctx context.Context, f func(*changes, *ovsRoot, map[string]*ovsBridge)) error {
+	l.ports.Lock()
+	defer l.ports.Unlock()
+	if _, err := l.bridge(ctx); err != nil {
+		return err
+	}
+	root, err1 := one[ovsRoot](ctx, l.ovs)
+	all, err2 := list[ovsBridge](ctx, l.ovs)
+	if err := errors.Join(err1, err2); err != nil {
+		return err
+	}
+	bridges := map[string]*ovsBridge{}
+	for _, b := range all {
+		bridges[b.Name] = &b
+	}
+	t := changes{c: l.ovs}
+	if f(&t, &root, bridges); t.err != nil {
+		return t.err
+	}
+	_, err := transact(ctx, l.ovs, t.ops)
+	return err
 }

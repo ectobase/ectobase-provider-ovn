@@ -47,23 +47,32 @@ func (r *staticRoute) key() string {
 }
 
 // wayRow is that of the port in Open vSwitch, a device of the host.
-func wayRow(vpc types.UID, v VPC) ovsInterface {
+func wayRow(vpc types.UID, v VPC) device {
 	mac, mtu := nat.HostMAC, int(v.MTU)
-	return ovsInterface{Name: nat.Port(v.WayOut), Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": wayHostPort(vpc)}}
+	return device{ovnBridge, ovsInterface{Name: nat.Port(v.WayOut), Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": wayHostPort(vpc)}}}
 }
 
-// device is what of a row is ours.
-func (i ovsInterface) device() string {
-	mtu := 0
+// device is an interface that we want, and its bridge.
+type device struct {
+	bridge string
+	ovsInterface
+}
+
+// ours is what of a row is ours.
+func (i ovsInterface) ours() string {
+	mtu, number := 0, 0
 	if i.MTU != nil {
 		mtu = *i.MTU
 	}
-	return fmt.Sprintf("%s %s %d %s", i.Type, text(i.MAC), mtu, i.ExternalIDs["iface-id"])
+	if i.Number != nil {
+		number = *i.Number
+	}
+	return fmt.Sprintf("%s %s %d %s %d %s", i.Type, text(i.MAC), mtu, i.ExternalIDs["iface-id"], number, i.Options["peer"])
 }
 
 // waysOf are the devices of the ways out, by VPC.
-func waysOf(vpcs map[types.UID]VPC) map[string]ovsInterface {
-	ways := map[string]ovsInterface{}
+func waysOf(vpcs map[types.UID]VPC) map[string]device {
+	ways := map[string]device{}
 	for vpc, v := range vpcs {
 		if v.WayOut != 0 {
 			ways[string(vpc)] = wayRow(vpc, v)

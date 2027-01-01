@@ -136,6 +136,7 @@ func TestPacketAtAnotherHost(t *testing.T) {
 			t.Fatalf("they are %s and %s, not at one address", at[g], at[w.e])
 		}
 		send := func(to *vm, body string) { // to the host of g, whoever it is for
+			defer wrongTable(t, "h2")()
 			sendFrame(t, "h2", "edge0", dataplane.PublicMAC(3), datagram(netip.AddrPortFrom(server, 7), at[to], []byte(body)))
 		}
 		send(w.e, "for e")

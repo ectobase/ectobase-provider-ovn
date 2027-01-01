@@ -196,6 +196,7 @@ func (w *ownWorld) comesToNobody(what string, all ...netip.Addr) {
 	for _, g := range []*vm{w.e, w.f, w.x} {
 		sniffers[g.ns] = sniff(t, g.ns, "eth0", body)
 	}
+	defer wrongTable(t, "h2")()
 	n := 0
 	for _, a := range all {
 		from := server4

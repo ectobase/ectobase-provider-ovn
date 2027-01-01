@@ -80,7 +80,7 @@ tolerations:
 {{- end }}
 {{- end -}}
 
-{{/* The init container that loads kernel modules which are not in /sys/module yet: (list $ <modules> <whether the pod needs them>). */}}
+{{/* The init container that loads kernel modules which are not in /sys/module yet: (list $ <modules>). */}}
 {{- define "ovn.loadModules" -}}
 {{- $root := index . 0 -}}
 {{- $v := $root.Values.node -}}
@@ -89,8 +89,8 @@ tolerations:
   imagePullPolicy: {{ $root.Values.image.pullPolicy }}
   command:
     - /opt/ectobase/bin/sh
-    - {{ ternary "-euc" "-uc" (index . 2) }}
-    - for m; do [ -d "/sys/module/$m" ] || /opt/ectobase/bin/modprobe "$m"; done{{ if not (index . 2) }}; true{{ end }}
+    - -euc
+    - for m; do [ -d "/sys/module/$m" ] || /opt/ectobase/bin/modprobe "$m"; done
     - modules
     {{- toYaml (index . 1) | nindent 4 }}
   resources:

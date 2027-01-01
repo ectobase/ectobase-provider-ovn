@@ -47,10 +47,11 @@ const (
 	lookAt = 4
 )
 
-// Edge passes packets on (forward.Linux). One of its methods runs at a time, but for the looks.
+// Edge passes packets on (forward.Linux). One of its methods runs at a time, but for Settled and the looks.
 type Edge interface {
 	Found(ctx context.Context) (forward.Found, error)
 	Write(ctx context.Context, want *forward.Table) (changed bool, err error)
+	Settled(ctx context.Context) error
 	There(ctx context.Context) (bool, error)
 	Announce(ctx context.Context, ready bool, public []netip.Prefix) error
 	Remove(ctx context.Context) error
@@ -218,6 +219,7 @@ type ForwarderAgent struct {
 	numbers []int32                            // the hosts in the table
 	applied *ovnv1alpha1.ForwarderTable
 	flaw    string // what is wrong though it passes packets on
+	late    bool   // a packet may still go by an older table. Only bring uses it
 	s       steady
 	reason  string // why it is not ready
 	trouble string
@@ -438,9 +440,25 @@ func (f *ForwarderAgent) bring(ctx context.Context, due bool) error {
 	changed := false
 	if err := f.edged(ctx, func(ctx context.Context) (err error) {
 		changed, err = f.cfg.Edge.Write(ctx, table)
+		f.late = f.late || changed || err != nil
 		return err
 	}); err != nil {
 		return errors.Join(err, wrong)
+	}
+	// From here on new packets go by it, and so this forwarder may become ready. What the provider hears comes after that: others may get what somebody has lost.
+	f.mu.Lock()
+	if f.k.table != k.life {
+		f.cfg.Log.Info("the whole table is in effect", "history", k.life, "entries", table.Entries(), "took", time.Since(began))
+	}
+	f.k.table, f.public, f.numbers = k.life, table.Public, table.Hosts()
+	f.mu.Unlock()
+	if f.late {
+		ctx, cancel := context.WithTimeout(ctx, f.cfg.Patience)
+		defer cancel()
+		if err := f.cfg.Edge.Settled(ctx); err != nil {
+			return errors.Join(fmt.Errorf("some packets may still go by an older table: %w", err), wrong)
+		}
+		f.late = false
 	}
 	f.feeds.done = s.changes
 	f.mu.Lock()
@@ -452,10 +470,6 @@ func (f *ForwarderAgent) bring(ctx context.Context, due bool) error {
 		f.applied = &ovnv1alpha1.ForwarderTable{History: k.life, ResourceVersion: s.version}
 		f.news.ring()
 	}
-	if f.k.table != k.life {
-		f.cfg.Log.Info("the whole table is in effect", "history", k.life, "entries", table.Entries(), "took", time.Since(began))
-	}
-	f.k.table, f.public, f.numbers = k.life, table.Public, table.Hosts()
 	return wrong
 }
 
@@ -678,7 +692,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	there, err := f.cfg.Edge.There(ctx)
 	f.edge.Unlock()
 	if err == nil && !there {
-		err = errors.New("somebody took its rules away")
+		err = errors.New("Open vSwitch does not have its flows")
 		f.work.ring()
 	}
 	missing, better := f.cfg.Edge.Needs(l.hops, families)

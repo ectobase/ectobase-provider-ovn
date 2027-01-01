@@ -1,18 +1,17 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package forward passes packets on between the hosts and the outside, for public addresses, with Linux: nftables and routes. It keeps no
+// Package forward passes packets on between the hosts and the outside, for public addresses, with flows of Open vSwitch and routes of Linux. It keeps no
 // connections. Which host a packet belongs to follows from its address and port alone (Table), so every forwarder does the same.
 //
-// What it makes is its own, and it changes nothing of others: two tables of nftables, the device edge0, rules of policy routing with the
-// preference 94, the routing table Mark, and routes with the protocol Protocol. Whoever announces these
-// to the outside is somebody else. The one thing for the whole machine is
-// net.ipv4.icmp_errors_use_inbound_ifaddr, and only where fwmark_reflect is on.
+//	outside <-> uplink <-> Linux <-> edge0 [bridge br-edge] <-> OVN <-> tunnel <-> host
+//
+// What it makes is its own, and it changes nothing of others: the flows of that bridge, what the device edge0 has, one small table of nftables, and routes with the
+// protocol Protocol. The uplink and the way to the outside are the operator's, and whoever announces the routes is somebody else.
 package forward
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,7 +21,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/go-logr/logr"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
@@ -30,27 +31,40 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/internal/nft"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // Protocol is that of our routes (ip route show proto 94). So they are found again, whatever happened to the agent.
 const Protocol = 94
 
-// toHosts is the preference of our rule, beside those of the translator (nat/linux). It sends what is marked for a host to edge0.
-const toHosts = 94
+// toHosts is the preference of our rules of policy routing, beside those of the translator (nat/linux), and hostTable the routing table that they lead to. What goes to a public range goes
+// to edge0 by them, whether this forwarder is ready or not: somebody may still send. The routes that we announce are apart from that, and so are only there while it is.
+const toHosts, hostTable = 94, 0x5f000000
 
-// Linux is the forwarder in the network that the process is in. One of its methods runs at a time.
+// nobody is the address of the neighbour that all goes to, as the flows find the host. Without it, Linux would keep a neighbour for each address that somebody tries, and have no room for others.
+var nobody, nobodyMAC = dataplane.PublicAddress(0), dataplane.PublicMAC(0)
+
+// Linux is the forwarder in the network that the process is in. One of its methods runs at a time, but for Settled and the looks.
 type Linux struct {
 	// SysctlDir is /proc/sys/net, or where a container has the host's.
 	SysctlDir string
+	// RunDir is where the sockets of Open vSwitch are.
+	RunDir string
 	// VRF is the one whose routing table has the way to the outside. edge0 becomes a part of it, and it gets our routes. Empty: the main table.
 	VRF string
+	// Limits are for what the agent has to look at itself. Zero: DefaultLimits.
+	Limits Limits
+	Log    logr.Logger
 
-	written    *Table // the last one, or nil: not known
+	bridge     *vswitch.Bridge
+	icmp       icmp
+	written    *rules // the last ones, or nil: not known
 	answers    bool   // the hosts get answers to their looks
-	at         int    // the edge0 that it was written for
-	handles    string // of our tables
-	generation uint32 // of the kernel's rules when the handles were seen. 0: not known
+	adopted    bool   // written is what the last agent wrote, as far as its flows say it
+	at         int    // the edge0 that has the routes
 	routes     map[netip.Prefix]bool
+	untracked  string // the table of nftables that was written, and the generation of the kernel's rules then
+	generation uint32
 }
 
 // ErrNoDevice says that OVN did not make edge0 yet.
@@ -64,51 +78,28 @@ func device() (netlink.Link, error) {
 	return link, err
 }
 
-type tables []struct {
-	Table *struct {
-		Family, Name, Comment string
-		Handle                int
+// open begins to speak with the bridge.
+func (l *Linux) open() {
+	if l.bridge != nil {
+		return
 	}
-	Map *struct {
-		Elem [][]any
+	if l.Limits == (Limits{}) {
+		l.Limits = DefaultLimits
 	}
-	Set *struct {
-		Elem []any
-	}
-	Counter *struct {
-		Name    string
-		Packets uint64
+	l.bridge = vswitch.Open(l.RunDir, ovnlocal.ForwarderBridge, func(p vswitch.Packet) { l.icmp.pass(p, l.bridge.Send) }, l.Log)
+}
+
+// Close ends the connection to Open vSwitch. The bridge goes on by its flows, but for the ICMP of shared addresses.
+func (l *Linux) Close() {
+	if l.bridge != nil {
+		l.bridge.Close()
+		l.bridge = nil
 	}
 }
 
-// ask runs a command of nft that lists something.
-func ask(ctx context.Context, args ...string) (tables, error) {
-	out, err := nft.Run(ctx, "", append([]string{"-j"}, args...)...)
-	if err != nil {
-		return nil, err
-	}
-	var all struct{ Nftables tables }
-	return all.Nftables, json.Unmarshal([]byte(out), &all)
-}
-
-// ours says which tables of ours are there, and from which life of the store.
-func ours(ctx context.Context) (handles, history string, err error) {
-	all, err := ask(ctx, "list", "tables")
-	if err != nil {
-		return "", "", err
-	}
-	for _, t := range all {
-		if t.Table != nil && t.Table.Name == tableName {
-			handles += fmt.Sprintf("%s %d ", t.Table.Family, t.Table.Handle)
-			history += t.Table.Comment // only one of the two has it
-		}
-	}
-	return handles, history, nil
-}
-
-// Found is what is in the kernel when the agent starts.
+// Found is what is there when the agent starts.
 type Found struct {
-	// There says that there is a table, and History from which life of the store it is.
+	// There says that the bridge has flows, and History from which life of the store they are.
 	There   bool
 	History string
 	// Hosts are the numbers of those in it.
@@ -121,62 +112,95 @@ type Found struct {
 	Port ovnlocal.PublicPort
 }
 
-// Found looks at the kernel. Call it first.
+// foundIn is how long Found waits for Open vSwitch. Without edge0 there is nothing to find, and without an answer in that time it may have lost its flows anyway.
+const foundIn = 5 * time.Second
+
+// Found looks at the kernel and at Open vSwitch. Call it first.
 func (l *Linux) Found(ctx context.Context) (f Found, err error) {
+	l.open()
 	l.routes = map[netip.Prefix]bool{}
-	if link, err := device(); err == nil {
-		for _, family := range families {
-			all, err := netlink.RouteListFiltered(family, &netlink.Route{LinkIndex: link.Attrs().Index, Protocol: Protocol, Table: 0}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_PROTOCOL|netlink.RT_FILTER_TABLE)
-			if err != nil {
-				return f, err
-			}
-			for _, r := range all {
-				if r.Table == Mark {
-					continue
-				}
-				if p, ok := prefixOf(r.Dst); ok {
-					l.routes[p] = true
-				}
-			}
-		}
-		l.at = link.Attrs().Index
-		if f.Port.Number, err = numberOf(link); err != nil {
+	link, err := device()
+	if errors.Is(err, ErrNoDevice) {
+		return f, nil
+	} else if err != nil {
+		return f, err
+	}
+	for _, family := range families {
+		all, err := netlink.RouteListFiltered(family, &netlink.Route{LinkIndex: link.Attrs().Index, Protocol: Protocol, Table: 0}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_PROTOCOL|netlink.RT_FILTER_TABLE)
+		if err != nil {
 			return f, err
 		}
-		f.Port.MTU = int32(link.Attrs().MTU) //nolint:gosec // an MTU
-	} else if !errors.Is(err, ErrNoDevice) {
-		return f, err
-	}
-	f.Announced = slices.Collect(maps.Keys(l.routes))
-	handles, history, err := ours(ctx)
-	if err != nil || handles == "" {
-		return f, err
-	}
-	f.There, f.History = true, history
-	l.handles = handles
-	if strings.Count(handles, " ") != 4 {
-		return f, nil // one of the two is gone, so nothing is passed on
-	}
-	hosts, err1 := ask(ctx, "list", "map", "netdev", tableName, "mac")
-	answers, err2 := ask(ctx, "list", "set", "inet", tableName, "answers")
-	if err := errors.Join(err1, err2); err != nil {
-		return f, err
-	}
-	for _, t := range hosts {
-		if t.Map == nil {
-			continue
-		}
-		for _, e := range t.Map.Elem {
-			if mark, ok := e[0].(float64); ok {
-				f.Hosts = append(f.Hosts, int32(uint32(mark)&^markMask)) //nolint:gosec // 15 bits
+		for _, r := range all {
+			if r.Table == hostTable {
+				continue
+			}
+			if p, ok := prefixOf(r.Dst); ok {
+				l.routes[p] = true
 			}
 		}
 	}
-	for _, t := range answers {
-		l.answers = l.answers || t.Set != nil && len(t.Set.Elem) > 0
+	f.Announced = slices.Collect(maps.Keys(l.routes))
+	if f.Port.Number, err = numberOf(link); err != nil {
+		return f, err
 	}
-	f.Answers = l.answers
+	f.Port.MTU = int32(link.Attrs().MTU) //nolint:gosec // an MTU
+
+	l.at = link.Attrs().Index
+
+	ctx, cancel := context.WithTimeout(ctx, foundIn)
+	defer cancel()
+	if err := l.bridge.Adopt(ctx, func() (func() vswitch.Rules, error) {
+		r, err := l.adopt(ctx)
+		if err != nil || r == nil {
+			return nil, err
+		}
+		l.written, l.adopted, l.answers = r, true, r.answers
+		return r.all, nil
+	}); err != nil {
+		l.written = nil
+		l.Log.Info("nobody knows what the last agent wrote, so this one begins anew", "why", err.Error())
+	}
+	if l.written != nil {
+		l.icmp.table.Store(l.written.table)
+		f.There, f.History, f.Hosts, f.Answers = true, l.written.table.History, l.written.table.Hosts(), l.written.answers
+	}
 	return f, nil
+}
+
+// adopt reads what the last agent wrote, from the flows. nil: there is nothing. So everything goes on if this agent cannot ask the provider, and it is written anew if Open vSwitch starts
+// again meanwhile.
+func (l *Linux) adopt(ctx context.Context) (*rules, error) {
+	notes, err := l.bridge.Flows(ctx, note)
+	if err != nil || len(notes) == 0 {
+		return nil, err
+	}
+	pieces, err1 := l.bridge.Flows(ctx, piece)
+	targets, err2 := l.bridge.Flows(ctx, target)
+	owners, err3 := l.bridge.Flows(ctx, owner)
+	answers, err4 := l.bridge.Flows(ctx, answering)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		return nil, err
+	}
+	t := &Table{History: notes[0].Note, Grains: make(map[Grain]int32, len(pieces)), Whole: map[netip.Addr]Whole{}}
+	for _, s := range pieces {
+		if a, ok := s.Match.Address(vswitch.Destination); ok {
+			t.Grains[Grain{a, uint16(s.Value)}] = int32(s.Value >> 16) //nolint:gosec // as flows.go wrote it
+		}
+	}
+	for _, s := range targets {
+		if a, ok := s.Match.Address(vswitch.Destination); ok {
+			t.Whole[a] = Whole{To: int32(s.Value)} //nolint:gosec // as above
+		}
+	}
+	for _, s := range owners {
+		if a, ok := s.Match.Address(vswitch.Source); ok {
+			w := t.Whole[a]
+			w.From = append(w.From, int32(s.Value)) //nolint:gosec // as above
+			slices.Sort(w.From)
+			t.Whole[a] = w
+		}
+	}
+	return rulesFor(t, l.Limits, len(answers) > 0, nil), nil
 }
 
 // numberOf is the number that the MAC of edge0 has.
@@ -201,56 +225,135 @@ func netOf(p netip.Prefix) *net.IPNet {
 	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
 }
 
-// Write brings the kernel to want, and says whether that changed anything. The device goes up last: before, nothing would check what comes from it.
+// Write brings the bridge to want, and says whether that changed anything. New packets go by it then, and Settled says when all do.
 func (l *Linux) Write(ctx context.Context, want *Table) (changed bool, err error) {
+	l.open()
 	link, err := device()
 	if err != nil {
 		return false, err
 	}
-	there, err := l.There(ctx)
-	if err != nil {
+	// Linux first: with the flows, packets come.
+	if err := l.untrack(ctx, want.Public); err != nil {
 		return false, err
 	}
-	if !there || l.at != link.Attrs().Index { // the rules of edge0 went with it, and its routes too
-		l.written = nil
+	if l.at != link.Attrs().Index { // its routes went with the old one
+		l.at, l.routes = link.Attrs().Index, map[netip.Prefix]bool{}
 	}
-	if l.at != link.Attrs().Index {
-		l.routes = map[netip.Prefix]bool{}
+	if err := l.setUp(link, want.Public); err != nil {
+		return false, err
 	}
-	if s := want.since(l.written, l.answers); s != "" {
-		l.written, l.handles, l.generation = nil, "", 0
-		if _, err := nft.Run(ctx, s, "-f", "-"); err != nil {
-			return false, fmt.Errorf("the rules, which need the kernel modules nf_tables and nft_tproxy: %w", err)
-		}
-		generation, err := nft.Generation()
-		if err != nil {
-			return false, err
-		}
-		if l.handles, _, err = ours(ctx); err != nil {
-			return false, err
-		}
-		l.written, l.at, l.generation = want, link.Attrs().Index, generation
-		changed = true
-	}
-	return changed, l.setUp(link)
-}
-
-// There says whether our tables are still those that were written. It asks the kernel only if somebody changed some rule since. Who changes something
-// inside of them is on their own.
-func (l *Linux) There(ctx context.Context) (bool, error) {
-	if l.handles == "" {
+	if there, err := l.There(ctx); err != nil {
+		return false, err
+	} else if there && l.written.table == want && !l.adopted {
 		return false, nil
 	}
-	now, err := nft.Generation()
-	if err != nil || now == l.generation {
-		return err == nil, err
+	return true, l.write(ctx, want)
+}
+
+func (l *Linux) write(ctx context.Context, want *Table) error {
+	old := l.written
+	now := rulesFor(want, l.Limits, l.answers, old)
+	var change *vswitch.Change // everything, as another version of us may have written other flows
+	if old != nil && !l.adopted {
+		c := now.since(old)
+		change = &c
 	}
-	handles, _, err := ours(ctx)
-	if err != nil || handles != l.handles {
-		return false, err
+	l.written, l.adopted = nil, false // nobody knows, until it is done
+	// The flows and the agent change one after the other. A packet that is between them goes where the new table or the old one says, as with any that is on its way.
+	err := l.bridge.Write(ctx, now.all, change)
+	if err != nil {
+		return err
 	}
-	l.generation = now
-	return true, nil
+	l.icmp.table.Store(want)
+	l.written = now
+	return nil
+}
+
+// There says whether the bridge has what was written. Who takes away or changes single flows is on their own.
+func (l *Linux) There(ctx context.Context) (bool, error) {
+	if l.written == nil || !l.bridge.There() {
+		return false, nil
+	}
+	notes, err := l.bridge.Flows(ctx, note)
+	if err == nil && len(notes) == 0 {
+		l.written = nil // somebody took them away, so all has to be written
+	}
+	return l.written != nil, err
+}
+
+// Settled returns once no packet goes by a table from before the last Write.
+func (l *Linux) Settled(ctx context.Context) error {
+	if l.bridge == nil {
+		return errors.New("nothing is written")
+	}
+	return l.bridge.Settled(ctx)
+}
+
+const tableName = "ectobase-forwarder"
+
+// untrack has Linux keep no connections of what passes here: another program on the machine, such as Docker or kube-proxy, makes it do so for everything, and then a flood would
+// fill that table for the whole machine.
+func (l *Linux) untrack(ctx context.Context, public []netip.Prefix) error {
+	sets := ""
+	for _, v := range []struct {
+		name string
+		four bool
+	}{{"4", true}, {"6", false}} {
+		var all []string
+		for _, p := range public {
+			if p.Addr().Is4() == v.four {
+				all = append(all, p.String())
+			}
+		}
+		elements := ""
+		if len(all) > 0 {
+			elements = " elements = { " + strings.Join(all, ", ") + " };"
+		}
+		sets += fmt.Sprintf("\tset public%s { type ipv%s_addr; flags interval; auto-merge;%s }\n", v.name, v.name, elements)
+	}
+	want := fmt.Sprintf(`table inet %[1]s
+delete table inet %[1]s
+table inet %[1]s {
+%[2]s	chain in { type filter hook prerouting priority raw; policy accept;
+		# The tunnels have another port for each connection in them, so each would take two places of the kernel's table.
+		udp dport 6081 fib daddr type local notrack
+		iifname %[3]q notrack
+		# What a VM of this machine sends to a public address is for the NAT of the host.
+		iifname { %[4]q, %[5]q } accept
+		ip daddr @public4 notrack
+		ip6 daddr @public6 notrack
+	}
+	# What this machine itself says about a packet, for example that it is too large.
+	chain out { type filter hook output priority raw; policy accept;
+		udp dport 6081 notrack
+		ip daddr @public4 notrack
+		ip6 daddr @public6 notrack
+	}
+}
+`, tableName, sets, ovnlocal.PublicForwarder, ovnlocal.PublicHost, nat.PortPrefix+"*")
+	generation, err := nft.Generation()
+	if err != nil {
+		return err
+	}
+	if want == l.untracked {
+		if generation == l.generation {
+			return nil
+		}
+		// Somebody changed some rule. Was it ours?
+		if _, err := nft.Run(ctx, "", "list", "chain", "inet", tableName, "out"); err == nil {
+			l.generation = generation
+			return nil
+		}
+	}
+	l.untracked = ""
+	if _, err := nft.Run(ctx, want, "-f", "-"); err != nil {
+		return fmt.Errorf("the rules, which need the kernel module nf_tables: %w", err)
+	}
+	if l.generation, err = nft.Generation(); err != nil {
+		return err
+	}
+	l.untracked = want
+	return nil
 }
 
 func (l *Linux) set(name, value string) error {
@@ -269,16 +372,9 @@ func (l *Linux) is(name, value string) bool {
 
 var families = []int{netlink.FAMILY_V4, netlink.FAMILY_V6}
 
-// setUp gives edge0 its address and its routes, and takes it up.
-func (l *Linux) setUp(link netlink.Link) error {
-	// This is for the whole machine, so only where it is needed: with fwmark_reflect, which the NAT of a host turns on, the kernel chooses the address of an error
-	// while that has the mark for a host. It then takes that of any interface, and the outside may not accept it. Now it takes the one at which the packet came in.
-	if l.is("ipv4/fwmark_reflect", "1") {
-		if err := l.set("ipv4/icmp_errors_use_inbound_ifaddr", "1"); err != nil {
-			return err
-		}
-	}
-	name, at := link.Attrs().Name, link.Attrs().Index
+// setUp takes edge0 up and gives it its address, and sends to it what goes to the public addresses.
+func (l *Linux) setUp(link netlink.Link, public []netip.Prefix) error {
+	name := link.Attrs().Name
 	for _, s := range [][2]string{
 		// An address of a VM may have no route here, or one to the outside. 2 also holds if rp_filter is on for all interfaces.
 		{"ipv4/conf/" + name + "/rp_filter", "2"}, {"ipv4/conf/" + name + "/forwarding", "1"}, {"ipv4/conf/" + name + "/accept_redirects", "0"},
@@ -326,19 +422,19 @@ func (l *Linux) setUp(link netlink.Link) error {
 	if err != nil {
 		return err
 	}
-	if err := netlink.NeighSet(&netlink.Neigh{LinkIndex: at, Family: netlink.FAMILY_V6, State: netlink.NUD_PERMANENT, IP: nobody.AsSlice(), HardwareAddr: hardware}); err != nil {
+	if err := netlink.NeighSet(&netlink.Neigh{LinkIndex: link.Attrs().Index, Family: netlink.FAMILY_V6, State: netlink.NUD_PERMANENT, IP: nobody.AsSlice(), HardwareAddr: hardware}); err != nil {
 		return fmt.Errorf("the neighbour: %w", err)
 	}
 	for _, r := range []*netlink.Route{
 		{Family: netlink.FAMILY_V4, Dst: netOf(netip.MustParsePrefix("0.0.0.0/0")), Via: &netlink.Via{AddrFamily: unix.AF_INET6, Addr: nobody.AsSlice()}},
 		{Family: netlink.FAMILY_V6, Dst: netOf(netip.MustParsePrefix("::/0")), Gw: nobody.AsSlice()},
 	} {
-		r.LinkIndex, r.Table, r.Protocol = at, Mark, Protocol
+		r.LinkIndex, r.Table, r.Protocol = link.Attrs().Index, hostTable, Protocol
 		if err := netlink.RouteAdd(r); err != nil && !errors.Is(err, unix.EEXIST) {
 			return fmt.Errorf("the route to the hosts: %w", err)
 		}
 	}
-	return rules()
+	return ruleTo(public)
 }
 
 // join makes edge0 a part of the VRF, or takes it out of the one of before.
@@ -381,59 +477,51 @@ func (l *Linux) table() (int, error) {
 	return int(vrf.Table), nil
 }
 
-// rules makes the rules of policy routing.
-func rules() error {
-	want := map[string]*netlink.Rule{}
-	for _, f := range families {
-		mask := uint32(markMask)
-		r := netlink.NewRule()
-		r.Family, r.Priority, r.Mark, r.Mask, r.Table = f, toHosts, Mark, &mask, Mark
-		want[ruleKey(r)] = r
-	}
+// ruleTo makes a rule for each range, and takes away all others of ours.
+func ruleTo(public []netip.Prefix) error {
 	have, err := ourRules()
 	if err != nil {
 		return err
 	}
-	there := map[string]bool{}
-	for i := range have {
-		there[ruleKey(&have[i])] = true
-	}
 	var errs []error
-	for k, r := range want {
-		if !there[k] {
-			errs = append(errs, netlink.RuleAdd(r))
+	for _, p := range public {
+		if _, there := have[p]; there {
+			delete(have, p)
+			continue
+		}
+		r := netlink.NewRule()
+		r.Family, r.Priority, r.Dst, r.Table = netlink.FAMILY_V6, toHosts, netOf(p), hostTable
+		if p.Addr().Is4() {
+			r.Family = netlink.FAMILY_V4
+		}
+		if err := netlink.RuleAdd(r); err != nil {
+			errs = append(errs, fmt.Errorf("the rule for %s: %w", p, err))
 		}
 	}
-	for i := range have { // after that, so that there always is one
-		if want[ruleKey(&have[i])] == nil {
-			errs = append(errs, netlink.RuleDel(&have[i]))
-		}
+	for _, r := range have {
+		errs = append(errs, netlink.RuleDel(&r))
 	}
 	return errors.Join(errs...)
 }
 
-func ruleKey(r *netlink.Rule) string {
-	mask := uint32(0)
-	if r.Mask != nil {
-		mask = *r.Mask
-	}
-	return fmt.Sprint(r.Family, " ", r.Priority, " ", r.Mark, " ", mask, " ", r.Table)
-}
-
-// ourRules are those that are there: with our preference and our mark.
-func ourRules() (all []netlink.Rule, err error) {
+// ourRules are those that are there: with our preference and our table.
+func ourRules() (map[netip.Prefix]netlink.Rule, error) {
+	ours := map[netip.Prefix]netlink.Rule{}
 	for _, f := range families {
 		have, err := netlink.RuleListFiltered(f, nil, 0)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range have {
-			if r.Family = f; r.Priority == toHosts && r.Mark == Mark {
-				all = append(all, r)
+			if r.Priority != toHosts || r.Table != hostTable {
+				continue
 			}
+			p, _ := prefixOf(r.Dst)
+			r.Family = f
+			ours[p] = r
 		}
 	}
-	return all, nil
+	return ours, nil
 }
 
 // Announce makes the routes that tell the outside of these addresses, and takes away all others of ours. ready: the hosts get answers to
@@ -441,6 +529,8 @@ func ourRules() (all []netlink.Rule, err error) {
 func (l *Linux) Announce(ctx context.Context, ready bool, public []netip.Prefix) error {
 	if !ready {
 		public = nil
+	} else if there, _ := l.There(ctx); !there {
+		return errors.New("the flows are not in, so nobody may send anything yet")
 	}
 	if ready {
 		if err := l.answer(ctx, true); err != nil {
@@ -488,55 +578,57 @@ func (l *Linux) Announce(ctx context.Context, ready bool, public []netip.Prefix)
 	return errors.Join(errs...)
 }
 
-// answer has the kernel answer the looks of the hosts, or not.
+// answer has Linux get the looks of the hosts, which it answers, or not.
 func (l *Linux) answer(ctx context.Context, yes bool) error {
 	if l.answers == yes {
 		return nil
 	}
-	if l.handles != "" {
-		verb := map[bool]string{true: "add", false: "delete"}[yes]
-		if _, err := nft.Run(ctx, fmt.Sprintf("%s element %sanswers { %q }\n", verb, inet, ovnlocal.PublicForwarder), "-f", "-"); err != nil {
-			return err
-		}
-	}
 	l.answers = yes // and so the next whole table has it
-	return nil
+	if l.written == nil {
+		return nil
+	}
+	return l.write(ctx, l.written.table)
 }
 
-// Remove takes all away but edge0, which has to be gone before: without our rules it would pass on whatever comes.
+// Remove takes all away but edge0 and its bridge, which have to be gone before: without our rules Linux would do anything with what comes from there.
 func (l *Linux) Remove(ctx context.Context) error {
 	if _, err := device(); err == nil {
 		return errors.New(ovnlocal.PublicForwarder + " is still there")
 	} else if !errors.Is(err, ErrNoDevice) {
 		return err
 	}
-	have, err := ourRules()
-	if err != nil {
-		return err
+	l.Close()
+	err := ruleTo(nil)
+	if _, missing := nft.Run(ctx, "", "list", "table", "inet", tableName); missing == nil {
+		_, e := nft.Run(ctx, "delete table inet "+tableName+"\n", "-f", "-")
+		err = errors.Join(err, e)
 	}
-	var errs []error
-	for i := range have {
-		errs = append(errs, netlink.RuleDel(&have[i]))
-	}
-	handles, _, err := ours(ctx)
-	errs = append(errs, err)
-	for _, family := range []string{"inet", "netdev"} {
-		if strings.Contains(handles, family+" ") {
-			_, err := nft.Run(ctx, "delete table "+family+" "+tableName+"\n", "-f", "-")
-			errs = append(errs, err)
-		}
-	}
-	l.written, l.handles, l.generation, l.answers, l.at, l.routes = nil, "", 0, false, 0, map[netip.Prefix]bool{}
-	return errors.Join(errs...)
+	l.icmp.table.Store(nil)
+	l.written, l.adopted, l.answers, l.at, l.untracked, l.routes = nil, false, false, 0, "", map[netip.Prefix]bool{}
+	return err
 }
 
-// Dropped counts the packets that were dropped, by the reason. It begins anew with each whole table.
+// Dropped counts the packets that were dropped, by the reason. It begins anew when everything is written anew.
 func (l *Linux) Dropped(ctx context.Context) (map[string]uint64, error) {
-	all, err := ask(ctx, "list", "counters", "table", "inet", tableName)
-	n := map[string]uint64{}
-	for _, t := range all {
-		if t.Counter != nil {
-			n[t.Counter.Name] = t.Counter.Packets
+	if l.bridge == nil {
+		return nil, errors.New("nothing is written")
+	}
+	n := map[string]uint64{WrongSender: l.icmp.wrong.Load(), NoPiece: l.icmp.nobody.Load(), TooManyPings: l.bridge.Missed()}
+	for kind, reason := range reasonOf {
+		flows, err := l.bridge.Flows(ctx, kind)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range flows {
+			n[reason] += f.Packets
+		}
+	}
+	meters, err := l.bridge.Dropped(ctx)
+	for m, dropped := range meters {
+		if m == allErrors {
+			n[TooManyErrors] += dropped
+		} else {
+			n[TooManyPings] += dropped
 		}
 	}
 	return n, err

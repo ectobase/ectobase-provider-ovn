@@ -1,0 +1,219 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package vswitchtest is an ovs-vswitchd for tests: it takes flows and meters, and passes on no packet. make test-ovn has the real one.
+package vswitchtest
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+)
+
+// Switch is one bridge.
+type Switch struct {
+	// Dir is where its sockets are.
+	Dir string
+
+	t      *testing.T
+	bridge string
+
+	mu      sync.Mutex
+	flows   map[string]string // by table, priority and match: the cookie and the instructions
+	meters  map[uint32]uint32
+	conns   map[net.Conn]bool
+	bundles int
+	sizes   []int
+
+	// Commit is called before a bundle is done, and Round before the end of a round. Both are for a test that wants something to happen there.
+	Commit, Round func()
+}
+
+// New starts one.
+func New(t *testing.T, bridge string) *Switch {
+	dir, err := os.MkdirTemp("", "ovs") // the name of a socket has to be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	s := &Switch{Dir: dir, t: t, bridge: bridge, flows: map[string]string{}, meters: map[uint32]uint32{}, conns: map[net.Conn]bool{}}
+	if err := os.WriteFile(filepath.Join(s.Dir, "ovs-vswitchd.pid"), []byte("7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.serve("ovs-vswitchd.7.ctl", s.control)
+	s.serve(bridge+".mgmt", s.openFlow)
+	return s
+}
+
+func (s *Switch) serve(name string, f func(net.Conn)) {
+	l, err := net.Listen("unix", filepath.Join(s.Dir, name))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				f(c)
+			}()
+		}
+	}()
+}
+
+func (s *Switch) control(c net.Conn) {
+	var q struct{ Method string }
+	if json.NewDecoder(c).Decode(&q) != nil {
+		return
+	}
+	s.mu.Lock()
+	round := s.Round
+	s.mu.Unlock()
+	if q.Method == "revalidator/wait" && round != nil {
+		round()
+	}
+	_ = json.NewEncoder(c).Encode(map[string]any{"id": 0, "result": "", "error": nil})
+}
+
+// Restart ends all connections and forgets everything, as Open vSwitch does.
+func (s *Switch) Restart() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flows, s.meters = map[string]string{}, map[uint32]uint32{}
+	for c := range s.conns {
+		_ = c.Close()
+	}
+}
+
+// Do runs f while nothing else happens here. It may change Commit and Round.
+func (s *Switch) Do(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+}
+
+// Flows are those that it has, as one text each, in a fixed order. Those of meters are among them.
+func (s *Switch) Flows() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var all []string
+	for k, v := range s.flows {
+		all = append(all, fmt.Sprintf("table %d, priority %d, match %x: %x", k[0], binary.BigEndian.Uint16([]byte(k[1:])), k[3:], v))
+	}
+	for id, rate := range s.meters {
+		all = append(all, fmt.Sprintf("meter %d: %d", id, rate))
+	}
+	return slices.Sorted(slices.Values(all))
+}
+
+// Bundles are the numbers of changes in each bundle so far.
+func (s *Switch) Bundles() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.sizes)
+}
+
+// openFlow answers a connection.
+func (s *Switch) openFlow(c net.Conn) {
+	s.mu.Lock()
+	s.conns[c] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.conns, c)
+	}()
+	var bundle [][]byte
+	say := func(kind byte, xid, body []byte) {
+		_, _ = c.Write(slices.Concat([]byte{6, kind, byte((8 + len(body)) >> 8), byte(8 + len(body))}, xid, body))
+	}
+	for {
+		head := make([]byte, 8)
+		if _, err := io.ReadFull(c, head); err != nil {
+			return
+		}
+		body := make([]byte, int(binary.BigEndian.Uint16(head[2:]))-8)
+		if _, err := io.ReadFull(c, body); err != nil {
+			return
+		}
+		xid := head[4:]
+		switch head[1] {
+		case 18: // multipart: only the meters, and they have no more than their rate
+			var all []byte
+			if body[1] == 10 {
+				s.mu.Lock()
+				for id, rate := range s.meters {
+					m := binary.BigEndian.AppendUint32([]byte{0, 24, 0, 2}, id)
+					m = binary.BigEndian.AppendUint32(append(m, 0, 1, 0, 16), rate)
+					all = append(append(all, m...), make([]byte, 8)...)
+				}
+				s.mu.Unlock()
+			}
+			say(19, xid, slices.Concat(body[:2], make([]byte, 6), all))
+		case 20:
+			say(21, xid, nil)
+		case 29:
+			s.mu.Lock()
+			if id := binary.BigEndian.Uint32(body[4:]); body[1] == 2 {
+				delete(s.meters, id)
+			} else {
+				s.meters[id] = binary.BigEndian.Uint32(body[12:])
+			}
+			s.mu.Unlock()
+		case 33:
+			if body[5] == 0 {
+				bundle = nil
+			} else {
+				s.mu.Lock()
+				commit := s.Commit
+				s.mu.Unlock()
+				if commit != nil {
+					commit()
+				}
+				s.commit(c, bundle)
+			}
+			say(33, xid, slices.Concat(body[:5], []byte{body[5] + 1}, body[6:8]))
+		case 34:
+			bundle = append(bundle, body[16:]) // the flow_mod without its header
+		}
+	}
+}
+
+func (s *Switch) commit(c net.Conn, all [][]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.conns[c] {
+		return
+	}
+	flows := maps.Clone(s.flows)
+	for _, m := range all {
+		const head = 40
+		size := int(binary.BigEndian.Uint16(m[head+2:]))
+		key := string(m[16]) + string(m[22:24]) + string(m[head+4:head+size])
+		switch m[17] {
+		case 0:
+			flows[key] = string(m[:8]) + string(m[head+(size+7)/8*8:])
+		case 3:
+			clear(flows)
+		case 4:
+			if _, there := flows[key]; !there {
+				s.t.Errorf("a flow goes that is not there: %x", key)
+			}
+			delete(flows, key)
+		}
+	}
+	s.flows = flows
+	s.sizes = append(s.sizes, len(all))
+}
