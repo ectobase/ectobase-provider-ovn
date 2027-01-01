@@ -63,6 +63,9 @@ type natWorld struct {
 // dedicated is a world in which NATGateways can be Dedicated, with the forwarders e1 and e2, and the VPC main.
 func dedicated(t *testing.T) *natWorld {
 	n := &natWorld{forwarders: map[string]*forwarder{}}
+	for _, state := range []string{"open", "waiting", "not_open"} { // a controller is a process of its own, but for these tests
+		publicGauge.WithLabelValues(state).Set(0)
+	}
 	n.world = newWorldWith(t, porttest.New(late))
 	n.nat = nat.Config{StartPorts: 64, MaxPorts: 4096, Wait: portsWait}
 	n.label("tenant", "yes")
@@ -968,7 +971,7 @@ func TestTwoLeaders(t *testing.T) {
 		}
 		return nil
 	})
-	if len(old.book.at(h1.name)) != 1 {
+	if all, _ := old.book.at(h1.name, nil); len(all) != 1 {
 		t.Fatal("it knows already")
 	}
 	if err := old.reconcileHostPorts(t.Context(), h1.name); err == nil || err.Error() != "another controller leads" {

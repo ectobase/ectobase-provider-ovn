@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,6 +31,9 @@ import (
 func (n *network) reconcileInterface(ctx context.Context, key client.ObjectKey) error {
 	i, there, err := get(ctx, n.c, key.Namespace, key.Name, &ovnv1alpha1.NetworkInterface{})
 	if err != nil || !there {
+		if err == nil {
+			n.public.count(key, nil)
+		}
 		return err
 	}
 	// First, as it may take a right away, and nothing else that is wrong may keep that up.
@@ -37,6 +41,7 @@ func (n *network) reconcileInterface(ctx context.Context, key client.ObjectKey) 
 		return err
 	}
 	before := i.DeepCopy()
+	public := n.publicAddresses(ctx, i) // whatever is wrong with that, its VM gets its network
 	done, err := n.takeBack(ctx, i)
 	if done || err != nil {
 		return err
@@ -51,7 +56,7 @@ func (n *network) reconcileInterface(ctx context.Context, key client.ObjectKey) 
 	if err := n.noWayOut(ctx, i); err != nil {
 		return err
 	}
-	return n.say(ctx, before, i, &i.Status.Conditions, state)
+	return errors.Join(public, n.say(ctx, before, i, &i.Status.Conditions, state))
 }
 
 func (n *network) interfaceUser(i *ovnv1alpha1.NetworkInterface) string {

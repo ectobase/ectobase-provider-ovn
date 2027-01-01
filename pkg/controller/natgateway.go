@@ -125,7 +125,7 @@ func (n *network) countPorts(ctx context.Context, g *ovnv1alpha1.NATGateway) (wr
 		c, there := all[a.Status.Address]
 		if !there {
 			if wrong == nil {
-				wrong = because(reasonNotReady, "nobody can get ports of %s yet: some may still be those of a NATGateway that had it before", a.Status.Address)
+				wrong = because(reasonNotReady, "nobody can get ports of %s yet: some may still be those of somebody who had it before", a.Status.Address)
 			}
 			is = append(is, ovnv1alpha1.NATGatewayAddress{Name: name})
 			continue
