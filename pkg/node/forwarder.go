@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -275,7 +274,9 @@ func (f *ForwarderAgent) connect(ctx context.Context) {
 		l, err := f.cfg.Connect(try)
 		cancel()
 		f.mu.Lock()
-		f.local, f.noOVN = l, err
+		if f.noOVN = err; err == nil {
+			f.local = l // else it may be a nil pointer, which is no nil Local
+		}
 		f.mu.Unlock()
 		if err == nil {
 			f.ovn.ring()
@@ -547,16 +548,9 @@ func (f *ForwarderAgent) ovnAlways(ctx context.Context) {
 func (f *ForwarderAgent) tell(ctx context.Context, local Local, want ovnlocal.State) error {
 	ctx, cancel := context.WithTimeout(ctx, f.cfg.Patience)
 	defer cancel()
-	if _, err := local.Apply(ctx, want); err != nil {
+	_, err := local.Apply(ctx, want)
+	if err := filled(ctx, f.cfg.Filled, local, err); err != nil {
 		return err
-	}
-	if f.cfg.Filled != "" {
-		if err := local.Filled(ctx); err != nil {
-			return err
-		}
-		if err := os.WriteFile(f.cfg.Filled, nil, 0o600); err != nil {
-			return err
-		}
 	}
 	return local.Settled(ctx)
 }

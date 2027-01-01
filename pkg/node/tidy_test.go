@@ -5,12 +5,16 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -257,4 +261,64 @@ func TestTidyChangesNoAnswer(t *testing.T) {
 		}
 	}
 	t.Logf("answers: %v", answers)
+}
+
+// fresh is the OVN of a machine whose Open vSwitch never had a bridge: ovn-controller makes it, and starts only once the file is there.
+type fresh struct {
+	noOVN
+	file string
+}
+
+func (o fresh) Apply(context.Context, ovnlocal.State) (ovnlocal.Mistakes, error) {
+	if _, err := os.Stat(o.file); err != nil {
+		return ovnlocal.Mistakes{}, errors.Join(nil, ovnlocal.ErrNoBridge)
+	}
+	return ovnlocal.Mistakes{}, nil
+}
+
+// A new machine that gets a port at once, as there are forwarders, or as it is one.
+func TestNewMachine(t *testing.T) {
+	o := fresh{file: filepath.Join(t.TempDir(), "filled")}
+	f := &ForwarderAgent{cfg: ForwarderConfig{Filled: o.file, Patience: time.Minute}}
+	if err := f.tell(t.Context(), o, ovnlocal.State{}); !errors.Is(err, ovnlocal.ErrNoBridge) {
+		t.Errorf("a port is there without a bridge: %v", err)
+	}
+	if err := f.tell(t.Context(), o, ovnlocal.State{}); err != nil {
+		t.Errorf("ovn-controller waits for the agent, and the agent for ovn-controller: %v", err)
+	}
+	// Any other error may be one of OVN's databases, and then ovn-controller has to wait.
+	other := filepath.Join(t.TempDir(), "filled")
+	if err := filled(t.Context(), other, o, errors.New("no")); err == nil {
+		t.Error("the error is gone")
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Error("ovn-controller starts on databases that do not have everything")
+	}
+}
+
+// Until the databases are there, there is no OVN. ovnlocal.New returns a pointer, and a nil one is no nil Local.
+func TestNoOVNYet(t *testing.T) {
+	tries := 0
+	f := &ForwarderAgent{ovn: make(bell, 1), cfg: ForwarderConfig{Patience: time.Minute, Connect: func(context.Context) (Local, error) {
+		if tries++; tries == 1 {
+			return (*ovnlocal.Local)(nil), errors.New("not yet")
+		}
+		return noOVN{}, nil
+	}}}
+	done := make(chan struct{})
+	go func() { f.connect(t.Context()); close(done) }()
+	for over := false; !over; {
+		select {
+		case <-done:
+			over = true
+		default:
+		}
+		f.mu.Lock()
+		if f.local != nil && f.noOVN != nil {
+			t.Error("it has an OVN that is not there")
+			over = true
+		}
+		f.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
 }

@@ -521,6 +521,18 @@ func repeat(ctx context.Context, b bell, every time.Duration, f func(due bool) e
 	}
 }
 
+// filled lets ovn-controller start once OVN's databases have everything. err is that of Apply. Without a bridge there is no flow that
+// could get lost, and ovn-controller is who makes it: so it does not wait for the ports.
+func filled(ctx context.Context, file string, local Local, err error) error {
+	if file == "" || err != nil && !errors.Is(err, ovnlocal.ErrNoBridge) {
+		return err
+	}
+	if not := local.Filled(ctx); not != nil {
+		return errors.Join(err, not)
+	}
+	return errors.Join(err, os.WriteFile(file, nil, 0o600))
+}
+
 // apply brings OVN to what the provider says, unless it is there already, and waits until it is in effect.
 func (n *Node) apply(ctx context.Context) error {
 	local, err := n.ovn()
@@ -548,16 +560,8 @@ func (n *Node) apply(ctx context.Context) error {
 		err = n.helpedLocked(want, wrong)
 	}
 	n.mu.Unlock()
-	if err != nil {
+	if err := filled(ctx, n.cfg.Filled, local, err); err != nil {
 		return err
-	}
-	if n.cfg.Filled != "" {
-		if err := local.Filled(ctx); err != nil {
-			return err
-		}
-		if err := os.WriteFile(n.cfg.Filled, nil, 0o600); err != nil {
-			return err
-		}
 	}
 	if err := local.Settled(ctx); err != nil {
 		return err
