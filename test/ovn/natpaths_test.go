@@ -22,6 +22,11 @@ import (
 
 // far makes a network behind the outside whose packets have to be smaller.
 func (w *outside) far(mtu string) (v4, v6 netip.Addr) {
+	return w.farAt(mtu, "192.0.2.", "2001:db8:7::")
+}
+
+// farAt is far with the networks by their first parts.
+func (w *outside) farAt(mtu, four, six string) (v4, v6 netip.Addr) {
 	t := w.t
 	clean := func() { output("ip", "netns", "del", "far") }
 	clean()
@@ -33,9 +38,9 @@ func (w *outside) far(mtu string) (v4, v6 netip.Addr) {
 		"ip -n $o link set far mtu " + mtu + " up", "ip -n far link set eth0 mtu " + mtu + " up", "ip -n far route add default via 192.0.2.1", "ip -n far -6 route add default via 2001:db8:7::1",
 		"ip -n $o rule add to 192.0.2.0/24 table main pref 6", "ip -n $o -6 rule add to 2001:db8:7::/64 table main pref 6",
 	} {
-		run(t, strings.Fields(strings.ReplaceAll(c, "$o", outNS))...)
+		run(t, strings.Fields(strings.NewReplacer("$o", outNS, "192.0.2.", four, "2001:db8:7::", six).Replace(c))...)
 	}
-	return netip.MustParseAddr("192.0.2.7"), netip.MustParseAddr("2001:db8:7::7")
+	return netip.MustParseAddr(four + "7"), netip.MustParseAddr(six + "7")
 }
 
 // biggest is the size of the largest packet that arrives if none may be cut, as the VM learns it: it tries until the

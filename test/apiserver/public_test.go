@@ -5,8 +5,6 @@ package apiserver_test
 
 import (
 	"context"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -16,33 +14,8 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 )
 
-// Nobody gets a public address of a VM's own from this version.
-func TestPublicAddressesAreNotOffered(t *testing.T) {
-	c := env.controller(t)
-	nic := &v1alpha1.NetworkInterface{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "not-offered"}, Spec: v1alpha1.NetworkInterfaceSpec{
-		SubnetRef: v1alpha1.LocalReference{Name: "front"}, PublicAddresses: []string{"web-v4"}}}
-	const why = "spec.publicAddresses: Forbidden: this version does not offer"
-	if err := c.Create(t.Context(), nic.DeepCopy()); !saysNo(err, why) {
-		t.Errorf("a new interface: %v", err)
-	}
-	nic.Spec.PublicAddresses = nil
-	create(t, nic)
-	nic.Spec.PublicAddresses = []string{"web-v4"}
-	if err := c.Update(t.Context(), nic); !saysNo(err, why) {
-		t.Errorf("one that is there: %v", err)
-	}
-}
-
-// A replica that offers them, as the next versions do.
 func TestPublicAddresses(t *testing.T) {
-	offers := *env
-	offers.binary = filepath.Join(t.TempDir(), "apiserver")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", offers.binary, "../../internal/porttest/apiserver").CombinedOutput(); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	offers.server = offers.serve(t, env.etcd.URL.String(), "central.kubeconfig")
-	t.Cleanup(offers.server.stop)
-	c := offers.controller(t)
+	c := env.controller(t)
 	in := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: "default", Name: name} }
 	for name, family := range map[string]v1alpha1.IPFamily{"own-v4": v1alpha1.IPv4, "own-v4-b": v1alpha1.IPv4, "own-v6": v1alpha1.IPv6} {
 		create(t, &v1alpha1.IPAddress{ObjectMeta: in(name), Spec: v1alpha1.IPAddressSpec{PoolRef: v1alpha1.LocalReference{Name: "internet"}, Family: family}})

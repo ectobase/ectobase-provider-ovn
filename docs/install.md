@@ -209,12 +209,12 @@ ranges with `nat.allowPrivate`, for example for your DNS server. **Never open ar
     Whoever trusts the address of a host, such as an NFS server or a firewall in front of the hosts, trusts all VMs on it. Think of that before you open a private range, and use
     addresses that nobody trusts in `nat.addressRanges`.
 
-The agent uses these on the host. Leave them to it: the marks and routing tables from `0x5ec00000` to `0x5ec003ff`, the rules of policy routing with the preferences 90 to 93, and the conntrack zones from
+The agent uses these on the host. Leave them to it: the marks and routing tables from `0x5ec00000` to `0x5ec003ff`, the marks from `0x5ec10000` to `0x5ec103ff`, the rules of policy routing with the preferences 90 to 93, and the conntrack zones from
 64512 on. OVN gets the zones below. It also sets `fwmark_reflect`.
 
-## 5. Give VPCs public addresses of their own { #forwarders }
+## 5. Give VPCs and VMs public addresses of their own { #forwarders }
 
-With the type [`Dedicated`](use.md#dedicated) a `NATGateway` has public addresses that no other VPC has. They belong to no host. So you need **forwarders**: a few Linux machines that pass
+With the type [`Dedicated`](use.md#dedicated) a `NATGateway` has public addresses that no other VPC has, and [a VM can have one for itself](use.md#own), in and out. They belong to no host. So you need **forwarders**: a few Linux machines that pass
 packets on between the hosts and the outside. Each of them has all addresses, so any can fail. Take two or more.
 
 ```mermaid
@@ -280,12 +280,13 @@ A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a 
 
 - **On a host of ectobase** the agent also sets `net.ipv4.icmp_errors_use_inbound_ifaddr=1`. Without that, a server outside would not hear that its packet is too large.
 
-**Each host of the cells**, for VPCs with this type:
+**Each host of the cells**, for both:
 
 - **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for the shared way out.
 - **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if there is more than one forwarder. Otherwise all connections of a VM to one address take the same one. The chart sets both if they are 0.
   `node.multipathHashPolicy: false` leaves that to you.
-- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` are for the shared way out.
+- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` are for the shared way out. It also says which clients with a private address get an answer from a VM with a public one.
+- **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own) go on after a live move. Nobody checks it.
 
 **MTU:** a packet of a VM has to fit through the tunnel, as between hosts. Nothing else is to be set. If a packet from outside is too large for a VPC, the sender hears it from the forwarder.
 
@@ -338,7 +339,7 @@ Your router should spread connections over all forwarders (ECMP), by addresses a
   example.
 - **All parts of a cut packet have to reach the same forwarder.** A Linux router does that. Ask the maker of another one.
 
-### How many VMs one address serves { #dedicated-size }
+### How many VMs one address of a VPC serves { #dedicated-size }
 
 An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with the shared way out. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
 `nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for the shared one. The customer names more addresses when one is too little.
@@ -383,7 +384,7 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
-| `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are |
+| `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are, and whether [those of VMs](operate.md#own-metrics) are open |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |
 | `apiserver.forwarderCASecret` | none | the CAs of the [forwarders](#forwarders). Without it there are none |

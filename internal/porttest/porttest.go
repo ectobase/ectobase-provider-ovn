@@ -73,8 +73,10 @@ func (n *Net) Reaches(forwarder, address string) types.UID {
 		if to, number, ok := f.finds(address, ownPort); ok && f.Name == forwarder {
 			for _, h := range n.hosts {
 				if !h.off && h.address == to && h.number == number && h.knows(f) {
-					vm, _ := h.conn(address, ownPort)
-					return vm
+					if x, there := h.conn(address, ownPort); there && x.State == dataplanev1alpha1.PieceOpen {
+						return x.Endpoint
+					}
+					return ""
 				}
 			}
 		}
@@ -155,7 +157,8 @@ func (n *Net) answer(f *Forwarder, to flow) {
 		if h.off || h.address != address || h.number != number || !h.knows(f) {
 			continue
 		}
-		vm, known := h.conn(to.address, to.port)
+		x, known := h.conn(to.address, to.port)
+		vm := x.Endpoint
 		switch {
 		case !known:
 			n.unknown++
@@ -226,7 +229,7 @@ func (h *Host) Off() {
 }
 
 // Has is for a host whose real agent runs, which does not call Step: its number, the forwarders that it sends to and hears, by their tunnel addresses with
-// the numbers of their ports, and the pieces by which a VM may send, or still has connections.
+// the numbers of their ports, and the pieces by which a VM may send, or still has connections. By a whole one somebody outside gets in only if it is open.
 func (h *Host) Has(number int32, known map[string]int32, pieces []dataplanev1alpha1.HostPiece) {
 	h.n.mu.Lock()
 	defer h.n.mu.Unlock()
@@ -299,13 +302,13 @@ func (h *Host) Keeps(vm types.UID) (end func(t testing.TB)) {
 	}
 }
 
-func (h *Host) conn(address string, port int32) (types.UID, bool) {
+func (h *Host) conn(address string, port int32) (dataplanev1alpha1.HostPiece, bool) {
 	for _, x := range h.held {
 		if x.Address == address && x.First <= port && port < x.First+x.Ports {
-			return x.Endpoint, true
+			return x, true
 		}
 	}
-	return "", false
+	return dataplanev1alpha1.HostPiece{}, false
 }
 
 // knows: a host sends to and hears only machines that are forwarders, and that nobody drops.
@@ -316,13 +319,13 @@ func (h *Host) knows(f *Forwarder) bool {
 
 // Step is one look at the state, before the host says that it has applied it. here are the VMs that are on the network at the host. An error
 // is that it has not, also if there is no HostPorts for it.
-func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]bool) error {
+func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]bool) (int64, error) {
 	s, all := &dataplanev1alpha1.HostPorts{}, &dataplanev1alpha1.TunnelHostList{}
 	if err := c.Get(ctx, client.ObjectKey{Name: h.Name}, s); err != nil {
-		return err
+		return 0, err
 	}
 	if err := c.List(ctx, all); err != nil {
-		return err
+		return 0, err
 	}
 	h.n.mu.Lock()
 	h.apply(s, all.Items, here)
@@ -330,9 +333,9 @@ func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]boo
 	s.Status = dataplanev1alpha1.HostPortsStatus{Needs: h.needs(), Closed: slices.Clone(h.closed)}
 	h.n.mu.Unlock()
 	if fmt.Sprint(*was) == fmt.Sprint(s.Status) {
-		return nil
+		return s.Generation, nil
 	}
-	return client.IgnoreNotFound(c.Status().Update(ctx, s))
+	return s.Generation, client.IgnoreNotFound(c.Status().Update(ctx, s))
 }
 
 func (h *Host) apply(s *dataplanev1alpha1.HostPorts, all []dataplanev1alpha1.TunnelHost, here map[types.UID]bool) {

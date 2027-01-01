@@ -5,7 +5,7 @@ description: "What there is today, what was tried, and what is built in which or
 
 # Status and order
 
-**There is no release.** You can [build and install](install.md) steps 2 and 3 below: VPCs, subnets and addresses, with moves and the cut-off, security groups, load balancers inside a VPC, and from step 4 the way out, by an address of the host or by public ones of a VPC.
+**There is no release.** You can [build and install](install.md) steps 2 and 3 below: VPCs, subnets and addresses, with moves and the cut-off, security groups, load balancers inside a VPC, and from step 4 the way out, by an address of the host or by public ones of a VPC, and public addresses of single VMs, in and out.
 
 | Tested | How |
 |---|---|
@@ -13,7 +13,7 @@ description: "What there is today, what was tried, and what is built in which or
 | core's scenarios, a restore, and programs that are killed all the time | [core's simulator](contribute.md#sim), with a fake in place of OVN |
 | the installation from the chart | [a Kubernetes with one node](contribute.md#chart) |
 | VMs of customers, with moves, security groups, a load balancer, the way out, restarts and three ways to lose a host | [two hosts with kernels of their own](contribute.md#hosts), but no live move |
-| public addresses of a VPC: a forwarder or a host without power, one that is cut off, and a restore, with VMs of customers | [two hosts, three forwarders and a router](contribute.md#forwarders), each with a kernel of its own |
+| public addresses of a VPC and of single VMs: live moves, a forwarder or a host without power, one that is cut off, an attack, and a restore, with VMs of customers | [two hosts, three forwarders and a router](contribute.md#forwarders), each with a kernel of its own |
 | live moves within a cell and between two cells | ectobase's end-to-end tests, with Cloud Hypervisor and Ceph, on one machine |
 
 ## What was tried { #tried }
@@ -39,7 +39,7 @@ Not tried: network cards that offload, an update from one version of OVN to anot
    end-to-end tests pass, those of the live move among them.**
 3. Security groups, with a limit for the connections of a VM. **Built.** Not tried: network cards that track connections themselves.
 4. Load balancers inside a VPC. **Built.** The [shared way out](install.md#way-out), by an address of the host, for VPCs with a `NATGateway`. **Built.** [Public addresses](use.md#dedicated) for the way out of a VPC, with forwarders. **Built.** Not tried: real network
-   cards, routers other than Linux, and hosts or forwarders with real traffic. Then an address outside for a VM, and load balancers for the outside. **This is the first release.**
+   cards, routers other than Linux, and hosts or forwarders with real traffic. [A public address for a VM](use.md#own), in and out. **Built.** Then load balancers for the outside. **This is the first release.**
 5. Private service connect.
 6. Peering.
 7. Multicast, and offloading to network cards.

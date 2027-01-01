@@ -25,8 +25,10 @@ import (
 const (
 	ctaOriginal, ctaReply, ctaID = 1, 2, 12
 	ctaState, ctaFilter          = 4, 25
+	ctaBothZones                 = 18
 	ctaTCP, ctaTCPState          = 1, 1
 	ctaFilterOriginal            = 1
+	ctaFilterReply               = 2
 	filterSource                 = 1 << 0
 	stateTimeWait, stateClose    = 7, 8
 	ctaIP, ctaProto, ctaZone     = 1, 2, 3
@@ -48,9 +50,10 @@ type connection struct {
 	public   netip.Addr // where the answers go
 	port     uint16
 	over     bool // with TCP: it has ended, and the kernel gives its port to a new one if there is no other
+	own      bool // by a whole address, or from outside to one
 
-	family       uint8
-	original, id []byte // as the kernel said it
+	family             uint8
+	original, id, zone []byte // as the kernel said it
 }
 
 // translated: answers do not go to the VM's own address.
@@ -109,6 +112,7 @@ func read(m []byte) *connection {
 	}
 	c := &connection{family: m[0]}
 	var reply []byte
+	var both uint16
 	nft.Attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, whole []byte) {
 		switch kind {
 		case ctaOriginal:
@@ -127,17 +131,27 @@ func read(m []byte) *connection {
 			})
 		case ctaID:
 			c.id = whole
+		case ctaBothZones:
+			c.zone, c.own = whole, true
+			both = binary.BigEndian.Uint16(v)
 		}
 	})
 	if len(c.original) < 4 {
 		return nil
 	}
 	sent := tupleOf(c.original[4:])
-	c.vpc = int(sent.zone) - ovnlocal.FirstZone + 1
+	c.vpc = int(max(sent.zone, both)) - ovnlocal.FirstZone + 1
 	if c.vpc < 1 || c.vpc > nat.MaxVPCs {
 		return nil
 	}
 	back := tupleOf(reply)
+	if c.own && sent.source == back.to { // the VM did not begin it
+		c.protocol, c.inner, c.to, c.toPort, c.public, c.port = sent.protocol, back.source, sent.source, sent.sourcePort, sent.to, sent.toPort
+		if c.protocol == unix.IPPROTO_ICMP || c.protocol == unix.IPPROTO_ICMPV6 {
+			c.port = sent.ping
+		}
+		return c
+	}
 	c.protocol, c.inner, c.to, c.toPort, c.public, c.port = sent.protocol, sent.source, sent.to, sent.toPort, back.to, back.toPort
 	if c.protocol == unix.IPPROTO_ICMP || c.protocol == unix.IPPROTO_ICMPV6 {
 		c.port = back.ping
@@ -154,8 +168,9 @@ func request(kind, flags int, family uint8) *nl.NetlinkRequest {
 // few is for how many addresses it costs less to look for each than to read all.
 const few = 8
 
-// connectionsOf calls f for each connection of these, or with nil for each of a VPC. What f gets is only good until it returns.
-func connectionsOf(ctx context.Context, of []nat.From, f func(*connection) error) error {
+// connectionsOf calls f for each connection of these, or with nil for each of a VPC. Of these it finds those that they began themselves, and with arrived those
+// from outside too. What f gets is only good until it returns.
+func connectionsOf(ctx context.Context, of []nat.From, arrived bool, f func(*connection) error) error {
 	some := f
 	if of != nil {
 		some = func(c *connection) error {
@@ -176,23 +191,29 @@ func connectionsOf(ctx context.Context, of []nat.From, f func(*connection) error
 				continue
 			}
 			seen[x.Inner] = true
-			if err := dump(ctx, family, x.Inner, some); err != nil {
+			if err := dump(ctx, family, x.Inner, ctaOriginal, some); err != nil {
+				return err
+			}
+			if !arrived {
+				continue
+			}
+			if err := dump(ctx, family, x.Inner, ctaReply, some); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	for _, family := range families {
-		if err := dump(ctx, family, netip.Addr{}, some); err != nil {
+		if err := dump(ctx, family, netip.Addr{}, 0, some); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// dump reads a family of the table. With from, it reads what comes from this address, in whatever VPC. The kernel walks through all for that
-// too, but it writes only these.
-func dump(ctx context.Context, family int, from netip.Addr, f func(*connection) error) error {
+// dump reads a family of the table. With from, it reads what comes from this address, in whatever VPC, by the first packet or by the answer (side). The
+// kernel walks through all for that too, but it writes only these.
+func dump(ctx context.Context, family int, from netip.Addr, side int, f func(*connection) error) error {
 	// A change of the table while it is read: from the beginning. After some of those, what was there all the time was
 	// seen all the same.
 	var err error
@@ -204,10 +225,14 @@ func dump(ctx context.Context, family int, from netip.Addr, f func(*connection) 
 			if from.Is6() {
 				kind = ctaSource6
 			}
-			original, filter := nl.NewRtAttr(ctaOriginal|unix.NLA_F_NESTED, nil), nl.NewRtAttr(ctaFilter|unix.NLA_F_NESTED, nil)
-			original.AddRtAttr(ctaIP|unix.NLA_F_NESTED, nil).AddRtAttr(kind, from.AsSlice())
-			filter.AddRtAttr(ctaFilterOriginal, nl.Uint32Attr(filterSource))
-			r.AddData(original)
+			flags := ctaFilterOriginal
+			if side == ctaReply {
+				flags = ctaFilterReply
+			}
+			tuple, filter := nl.NewRtAttr(side|unix.NLA_F_NESTED, nil), nl.NewRtAttr(ctaFilter|unix.NLA_F_NESTED, nil)
+			tuple.AddRtAttr(ctaIP|unix.NLA_F_NESTED, nil).AddRtAttr(kind, from.AsSlice())
+			filter.AddRtAttr(flags, nl.Uint32Attr(filterSource))
+			r.AddData(tuple)
 			r.AddData(filter)
 		}
 		err = r.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool {
@@ -231,7 +256,7 @@ func dump(ctx context.Context, family int, from netip.Addr, f func(*connection) 
 
 func (c *connection) end() error {
 	r := request(msgDelete, unix.NLM_F_ACK, c.family)
-	r.AddRawData(append(padded(c.original), padded(c.id)...))
+	r.AddRawData(slices.Concat(padded(c.original), padded(c.id), padded(c.zone)))
 	_, err := r.Execute(unix.NETLINK_NETFILTER, 0)
 	if errors.Is(err, syscall.ENOENT) { // it ended by itself
 		return nil
@@ -273,11 +298,11 @@ func endOthers(ctx context.Context, stay []nat.Mapping, of []nat.From) error {
 	quiet := 0
 	for range 50 {
 		var others []*connection
-		if err := connectionsOf(ctx, of, func(c *connection) error {
+		if err := connectionsOf(ctx, of, true, func(c *connection) error {
 			if _, stays := has.of(c); stays {
 				return nil
 			}
-			c.original, c.id = padded(c.original), padded(c.id) // a copy
+			c.original, c.id, c.zone = padded(c.original), padded(c.id), padded(c.zone) // a copy
 			others = append(others, c)
 			return nil
 		}); err != nil {

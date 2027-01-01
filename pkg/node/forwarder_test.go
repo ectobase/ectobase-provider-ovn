@@ -4,6 +4,7 @@
 package node
 
 import (
+	"net/netip"
 	"slices"
 	"strconv"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
@@ -129,6 +131,34 @@ func TestForwarderTable(t *testing.T) {
 	// An address that is in no pool any more has a route of its own, also one of a host that is dropped.
 	if !slices.Equal(public, []string{"198.51.100.0/24", "203.0.113.9/32", "2001:db8:a::/64"}) {
 		t.Errorf("it passes on %v", public)
+	}
+}
+
+// A whole address is at two hosts in the moment of a live move. A host that is dropped counts for nothing.
+func TestForwarderTableWhole(t *testing.T) {
+	const a = "198.51.100.9"
+	hosts := []*v1alpha1.TunnelHost{{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}, Spec: v1alpha1.TunnelHostSpec{Number: 2}}, {ObjectMeta: metav1.ObjectMeta{Name: "a.h2"}, Spec: v1alpha1.TunnelHostSpec{Number: 3}}}
+	table := func(one, two v1alpha1.PieceState) forward.Whole {
+		t.Helper()
+		var ports []*v1alpha1.HostPorts
+		for i, state := range []v1alpha1.PieceState{one, two} {
+			ports = append(ports, &v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: hosts[i].Name}, Spec: v1alpha1.HostPortsSpec{Pieces: []v1alpha1.HostPiece{{Address: a, Ports: dataplane.AllPorts, Giving: int64(7 + i), State: state}}}})
+		}
+		table, err := forwarderTable("one", hosts, ports, nil)
+		must(t, err)
+		return table.Whole[netip.MustParseAddr(a)]
+	}
+	for _, c := range []struct {
+		one, two v1alpha1.PieceState
+		to       int32
+	}{{v1alpha1.PieceOpen, v1alpha1.PieceResting, 2}, {v1alpha1.PieceOpen, v1alpha1.PieceOpen, 3}, {v1alpha1.PieceClosing, v1alpha1.PieceOpen, 3}, {v1alpha1.PieceClosing, v1alpha1.PieceResting, 0}} {
+		if got := table(c.one, c.two); got.To != c.to || !slices.Equal(got.From, []int32{2, 3}) {
+			t.Errorf("%s and %s: %+v", c.one, c.two, got)
+		}
+	}
+	hosts[1].Spec.DroppedFor = []string{"x"}
+	if got := table(v1alpha1.PieceOpen, v1alpha1.PieceOpen); got.To != 2 || !slices.Equal(got.From, []int32{2}) {
+		t.Errorf("the second one is dropped: %+v", got)
 	}
 }
 

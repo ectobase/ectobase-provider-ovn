@@ -115,8 +115,8 @@
             name = "forwarders";
             machines = {
               # Less than in make test-hosts, as there are more of them.
-              kube = { lib, ... }: { imports = with machines; [ kube guests hosts ]; virtualisation.memorySize = lib.mkForce 4608; };
-              hostb = { lib, ... }: { imports = with machines; [ node guests ]; virtualisation.memorySize = lib.mkForce 2048; };
+              kube = { lib, ... }: { imports = with machines; [ kube movingGuests hosts ]; virtualisation.memorySize = lib.mkForce 4608; };
+              hostb = { lib, ... }: { imports = with machines; [ node movingGuests ]; virtualisation.memorySize = lib.mkForce 2048; };
               inherit (machines) edge1 edge2 edge3 router;
             };
             needsVMs = "a forwarder loses its power, and its kernel with it";

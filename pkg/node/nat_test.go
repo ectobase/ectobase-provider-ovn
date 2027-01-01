@@ -16,11 +16,12 @@ import (
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
-// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk, and that no connection of a VM
-// that is there ends.
+// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk, that nothing it still translates is
+// closed there, and that no connection of a VM that is there ends.
 type kernel struct {
 	t      *testing.T
 	dir    string
@@ -67,7 +68,7 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	for _, m := range want.Mappings {
 		piece := r != nil && slices.ContainsFunc(r.Ports.open(), func(x piece) bool {
 			l, ok := x.lease()
-			return ok && l.Block == m.Block && l.Rests == m.Rests && slices.Contains(want.Dedicated, m.VPC)
+			return ok && l.Block == m.Block && l.Rests == m.Rests && (m.Whole() || slices.Contains(want.Dedicated, m.VPC)) && m.In == (m.Whole() && !x.Coming)
 		})
 		if !piece && (r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
 			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests
@@ -75,6 +76,7 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 			k.t.Errorf("%+v is translated, and the record on the disk does not have it", m)
 		}
 	}
+	k.notClosed(r)
 	if k.fails != nil {
 		return k.fails
 	}
@@ -101,6 +103,23 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 		return !by
 	})
 	return nil
+}
+
+// notClosed: what the record says is closed, others may get, so none of it is translated any more.
+func (k *kernel) notClosed(r *record) {
+	k.t.Helper()
+	if r == nil || r.Ports == nil {
+		return
+	}
+	for _, m := range k.rules {
+		is := func(address string, first int32) bool {
+			return address == m.Address.String() && first == int32(m.First)
+		}
+		if slices.ContainsFunc(r.Ports.Closed, func(x v1alpha1.ClosedPiece) bool { return is(x.Address, x.First) }) &&
+			!slices.ContainsFunc(r.Ports.Open, func(x piece) bool { return is(x.Address, x.First) }) {
+			k.t.Errorf("the record on the disk says that %s is closed, and it is translated", m.Block)
+		}
+	}
 }
 
 // connect opens a connection as nftables would: the first free port of one of the blocks that take new ones. False: there is none.
@@ -174,6 +193,8 @@ type waysHost struct {
 	says      *v1alpha1.HostPortsSpec
 	hosts     map[string]v1alpha1.TunnelHostSpec
 	between   func() // while the agent waits for OVN
+	// comes are the VMs that are about to come with a live move.
+	comes map[string]bool
 }
 
 type vmOfWays struct {
@@ -214,10 +235,17 @@ func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
 			want.VPCs[vm.vpc] = v
 		}
 		i, _, _ := strings.Cut(id, "#")
-		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: &v1alpha1.Place{Host: "c.h", Attachment: id}}
+		at := &v1alpha1.Place{Host: "c.h", Attachment: id}
+		if h.comes[id] {
+			at = &v1alpha1.Place{Host: "a.h", Attachment: "there"}
+			next := h.rec.clone()
+			next.Attachments[id] = attachment{Context: ovncontext.Context{Interface: ovncontext.Numbered{UID: types.UID("i-" + i)}}, Moved: true}
+			must(h.t, h.commitLocked(next))
+		}
+		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: at}
 		want.Taps[id] = "tap-" + id
 	}
-	want.Public.Host = publicPort("c.h", want)
+	want.Public.Host = publicPort("c.h", want, ownersOf(h.says, h.rec.Ports))
 	if w := h.beginWays(h.t.Context(), &want, h.says); w != nil {
 		if h.between != nil {
 			h.between()
@@ -487,7 +515,7 @@ func TestIsolatedVPC(t *testing.T) {
 	// One that this agent does not know is no way out either.
 	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{"v": {VPCStateSpec: v1alpha1.VPCStateSpec{NAT: "Later"},
 		Endpoints: map[string]v1alpha1.EndpointSpec{"i": {VPC: "v", Place: &v1alpha1.Place{Host: "c.h", Attachment: "a"}}}}}, Taps: map[string]string{"a": "tap-a"}}
-	if all := h.leavers(want); len(all) > 0 {
+	if all := h.leavers(want, nil); len(all) > 0 {
 		t.Errorf("%+v gets out", all[0])
 	}
 }

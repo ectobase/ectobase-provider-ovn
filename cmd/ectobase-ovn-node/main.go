@@ -200,6 +200,43 @@ func main() {
 	}
 }
 
+type connects = func(context.Context) (node.Local, error)
+
+// hostConfig is for the agent of a host, by the flags.
+func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Logger) node.Config {
+	return node.Config{
+		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
+		Connect:     connect,
+		Table:       func() error { return node.ConnectionTable(o.sysctl) },
+		Connections: func() (int, int, error) { return node.Connections(o.sysctl) },
+		Filled:      o.filled,
+		NAT:         o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
+		Look:     forward.Forwarders,
+		Renew:    o.renew,
+		Patience: o.patience,
+		Limits:   o.limits,
+		Probes:   o.probes,
+		Log:      log,
+	}
+}
+
+// forwarderConfig is for the agent of a forwarder. n is that of the host, if the machine is one too.
+func (o *options) forwarderConfig(api, ask client.WithWatch, connect connects, n *node.Node, log logr.Logger) node.ForwarderConfig {
+	c := node.ForwarderConfig{
+		Name: o.forwarder.name, API: api, Ask: ask, CertFile: o.forwarder.cert,
+		Edge:     &forward.Linux{SysctlDir: o.sysctl, VRF: o.forwarder.vrf},
+		Connect:  connect,
+		Node:     n,
+		Patience: o.patience,
+		Probes:   o.probes,
+		Log:      log.WithName("forwarder"),
+	}
+	if n == nil {
+		c.Filled = o.filled
+	}
+	return c
+}
+
 func run(ctx context.Context, o *options, log logr.Logger) error {
 	scheme := runtime.NewScheme()
 	if err := errors.Join(v1alpha1.AddToScheme(scheme), ovnv1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)); err != nil {
@@ -221,19 +258,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 		if err != nil {
 			return err
 		}
-		config := node.Config{
-			Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: c, Taps: node.KernelTaps{SysctlDir: o.sysctl},
-			Connect: connect,
-			Table:   func() error { return node.ConnectionTable(o.sysctl) },
-			Filled:  o.filled,
-			NAT:     o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
-			Look:     forward.Forwarders,
-			Renew:    o.renew,
-			Patience: o.patience,
-			Limits:   o.limits,
-			Probes:   o.probes,
-			Log:      log,
-		}
+		config := o.hostConfig(c, connect, log)
 		if o.forwarder.name != "" {
 			config.Forwarder = func() ovnlocal.PublicPort { return f.Port() }
 		}
@@ -252,19 +277,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 		if err != nil {
 			return err
 		}
-		config := node.ForwarderConfig{
-			Name: o.forwarder.name, API: c, Ask: ask, CertFile: o.forwarder.cert,
-			Edge:     &forward.Linux{SysctlDir: o.sysctl, VRF: o.forwarder.vrf},
-			Connect:  connect,
-			Node:     n,
-			Patience: o.patience,
-			Probes:   o.probes,
-			Log:      log.WithName("forwarder"),
-		}
-		if n == nil {
-			config.Filled = o.filled
-		}
-		if f, err = node.NewForwarder(ctx, config); err != nil {
+		if f, err = node.NewForwarder(ctx, o.forwarderConfig(c, ask, connect, n, log)); err != nil {
 			return err
 		}
 		metrics.Registry.MustRegister(f)
@@ -317,7 +330,7 @@ func run(ctx context.Context, o *options, log logr.Logger) error {
 }
 
 // shared connects once, for the host and the forwarder.
-func shared(connect func(context.Context) (node.Local, error)) func(context.Context) (node.Local, error) {
+func shared(connect connects) connects {
 	var mu sync.Mutex
 	var l node.Local
 	return func(ctx context.Context) (node.Local, error) {

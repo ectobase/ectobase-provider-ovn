@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -211,6 +212,9 @@ type vm struct {
 	name, ns, host, tap, attached string
 	v4, v6                        netip.Addr
 	release                       func() // its DHCP client, if it has one
+	// With an agent: its device, and the tap of the host that it is on.
+	inner *os.File
+	outer atomic.Pointer[os.File]
 }
 
 // boot makes a guest with interface number n of a subnet, and its closed tap on host h. The Endpoint has

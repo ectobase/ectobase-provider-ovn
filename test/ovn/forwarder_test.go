@@ -90,7 +90,12 @@ func newEdgeWorld(t *testing.T, both bool, hostFlags ...string) *edgeWorld {
 // has gives the host of the VMs these pieces.
 func (w *edgeWorld) has(all ...v1alpha1.HostPiece) {
 	w.t.Helper()
-	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: w.host.name}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = all })
+	w.host.has(all...)
+}
+
+func (a *agent) has(all ...v1alpha1.HostPiece) {
+	a.p.t.Helper()
+	a.p.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: a.name}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = all })
 }
 
 // gives is what the controller does with a new Forwarder.

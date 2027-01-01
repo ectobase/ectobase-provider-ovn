@@ -9,6 +9,8 @@ source "$(dirname "$0")/install.sh"
 
 # How many machines Kubernetes has.
 machines=2
+# Whether VMs move live, if they may.
+live=false
 
 cell() { as /run/admin "$ip:30443" "$@"; }
 
@@ -115,6 +117,7 @@ metadata: {name: ovn}
 spec: {plugin: ovn.ectobase.dev, liveMigration: true}
 Y
   kubectl apply -f /run/classes.yaml
+  kubectl patch volumeclass local-ephemeral --type=merge -p "{\"spec\":{\"liveMigration\":$live}}"
   helm install disks "$DISKS" -n ectobase-system --set image.tag="$DISKS_TAG" --set certManager.enabled=true \
     --set volumeprovider.enabled=true --set volumeprovider.flags.pool=local-ephemeral --set volumeprovider.flags.capacity=100Gi \
     --set-json 'volumeprovider.flags.plain-http-registry=["kube:5000"]' \
@@ -126,6 +129,7 @@ Y
     --set-string computelet.flags.cpu=2 --set computelet.flags.memory=2Gi --set computelet.flags.lease-duration=20s \
     --set computelet.flags.machine-runtime-endpoint=unix:///run/ectobase/eri/machine.sock
   helm install ch "$CH" -n "$ns" --set image.tag="$CH_TAG" --set machineruntime.flags.vm-writable-paths=/var/lib/ectobase/local-ephemeral/disks \
+    --set machineruntime.flags.disable-live-migration="$([ $live = true ] && echo false || echo true)" \
     --set-json "machineruntime.$on_hosts" --set-json 'machineruntime.hosts=[{"name":"host-1","node":"kube"},{"name":"host-2","node":"hostb"}]' > /dev/null
   kubectl apply -f - <<Y
 apiVersion: cert-manager.io/v1

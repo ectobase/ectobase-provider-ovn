@@ -116,7 +116,7 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 		for _, v4 := range []bool{true, false} {
 			a, _ := l.address(v4)
 			s := side{l.attachment, v4}
-			has := sides[s]
+			has, own := sides[s], w.own[s]
 			if len(has) == 0 {
 				continue
 			}
@@ -138,12 +138,17 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 					open += b.Size()
 				}
 			}
-			if rests && c.More(open, most) > 0 {
+			if !own && rests && c.More(open, most) > 0 {
 				n.rest(r, p, s, nil)
 				rests, open = false, sizes(has)
 			}
 			is := look{since: before.since, most: max(before.most, most)}
-			if size := c.More(open, most); size > 0 && l.dedicated {
+			spare := c.Spare(has, is.most)
+			if own { // new connections go by its own address, so all of these go back
+				for _, b := range has {
+					spare[b.Block] = true
+				}
+			} else if size := c.More(open, most); size > 0 && l.dedicated {
 				if is.asks = int32(open); is.asks == before.asks { //nolint:gosec // few
 					is.lacks = v1alpha1.WayOutNoMoreBlocks // it asked before, and got none
 				}
@@ -168,10 +173,10 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 					}
 				}
 				fallthrough
-			case is.since.IsZero(), len(c.Spare(has, is.most)) == 0:
+			case is.since.IsZero(), len(spare) == 0:
 				is.since, is.most = now, most
 			case now.Sub(is.since) >= c.Idle:
-				n.rest(r, p, s, c.Spare(has, is.most))
+				n.rest(r, p, s, spare)
 				is.since, is.most = now, most
 			}
 			looked[s] = is

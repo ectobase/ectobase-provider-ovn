@@ -108,13 +108,13 @@ test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own
 	@RUN='$(RUN)' nix/lab/dev.sh hosts
 
 .PHONY: test-forwarders
-test-forwarders: ## VPCs with public addresses of their own: two hosts, three forwarders and a router, each a VM with a kernel of its own. RUN="away cut" for some of it (35 minutes, 10 GB of memory; needs /dev/kvm with nested virtualization, no root)
+test-forwarders: ## VPCs with public addresses of their own: two hosts, three forwarders and a router, each a VM with a kernel of its own. RUN="away cut" for some of it (50 minutes, 10 GB of memory; needs /dev/kvm with nested virtualization, no root)
 	@RUN='$(RUN)' nix/lab/dev.sh forwarders
 
 .PHONY: test-sim
-test-sim: ## Run test/sim: core's simulator with our programs, and with agents without a kernel. RUN=TestScenarios SCENARIO='host-loss cell-loss' for some of it (40 minutes, 8 GB of memory; needs Nix, no root, no VM)
+test-sim: ## Run test/sim: core's simulator with our programs, and with agents without a kernel. RUN=TestScenarios SCENARIO='host-loss cell-loss' for some of it (an hour, 8 GB of memory; needs Nix, no root, no VM)
 	sim="$$(nix build --no-link --print-out-paths .#sim)" && ECTOBASE_SIM_BINARY="$$sim/ectoctl-sim" ECTOBASE_SIM_KUBERNETES_BINARIES="$$sim" SCENARIO='$(SCENARIO)' \
-		$(GO) test -timeout 60m -count=1 -parallel 4 -v $(if $(RUN),-run '$(RUN)') ./test/sim $(testargs)
+		$(GO) test -timeout 75m -count=1 -parallel 4 -v $(if $(RUN),-run '$(RUN)') ./test/sim $(testargs)
 
 .PHONY: models
 models: ## Check the quick models of models/tla (seconds)

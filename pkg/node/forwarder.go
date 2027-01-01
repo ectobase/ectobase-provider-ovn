@@ -180,7 +180,7 @@ func forwarderTable(life string, hosts []*v1alpha1.TunnelHost, ports []*v1alpha1
 				}
 			}
 			if number := numbers[h.Name]; number != 0 {
-				pieces[number] = append(pieces[number], forward.Piece{Address: a, First: p.First, Ports: p.Ports})
+				pieces[number] = append(pieces[number], forward.Piece{Address: a, First: p.First, Ports: p.Ports, Giving: p.Giving, Open: p.State == v1alpha1.PieceOpen})
 			}
 		}
 	}
@@ -446,21 +446,16 @@ func (f *ForwarderAgent) bring(ctx context.Context, due bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if changed {
-		f.cfg.Log.V(1).Info("the table changed", "entries", len(table.Grains), "took", time.Since(began))
+		f.cfg.Log.V(1).Info("the table changed", "entries", table.Entries(), "took", time.Since(began))
 	}
 	if changed || f.applied == nil || f.applied.History != k.life {
 		f.applied = &ovnv1alpha1.ForwarderTable{History: k.life, ResourceVersion: s.version}
 		f.news.ring()
 	}
 	if f.k.table != k.life {
-		f.cfg.Log.Info("the whole table is in effect", "history", k.life, "entries", len(table.Grains), "took", time.Since(began))
+		f.cfg.Log.Info("the whole table is in effect", "history", k.life, "entries", table.Entries(), "took", time.Since(began))
 	}
-	f.k.table, f.public = k.life, table.Public
-	numbers := map[int32]bool{}
-	for _, n := range table.Grains {
-		numbers[n] = true
-	}
-	f.numbers = slices.Sorted(maps.Keys(numbers))
+	f.k.table, f.public, f.numbers = k.life, table.Public, table.Hosts()
 	return wrong
 }
 

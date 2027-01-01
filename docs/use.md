@@ -1,6 +1,6 @@
 ---
 title: "Use"
-description: "Make a VPC and a subnet, give a VM an interface, let a VPC out, keep an address, reserve a public one, and spread connections over VMs"
+description: "Make a VPC and a subnet, give a VM an interface, let a VPC out, keep an address, give a VM a public one, and spread connections over VMs"
 ---
 
 # Use
@@ -55,7 +55,7 @@ kubectl get networkinterfaces.ovn.ectobase.dev,ipaddresses.ovn.ectobase.dev
 
 ## The way out { #way-out }
 
-A VPC is isolated: nobody outside reaches its VMs, and they reach nobody outside. A `NATGateway` opens the way out, for all its VMs:
+A VPC is isolated: nobody outside reaches its VMs, and they reach nobody outside. A `NATGateway` opens the way out, for all its VMs. For a way in, and out, for one VM, give that VM [a public address](#own).
 
 ```yaml
 apiVersion: ovn.ectobase.dev/v1alpha1
@@ -125,6 +125,7 @@ spec:
 - **You can change `addresses` at any time.** One that you take out gets no new connections. Those that are open go on for `drainSeconds`, and with 0 they end at once.
 - **To go from `Shared` to `Dedicated`**, make the second `NATGateway` and then delete the first one. The older one counts while both are there. Open connections end at that moment.
 - **It never falls back.** If there is no way out by these addresses, a VM does not leave by another one.
+- **A VM with [an address of its own](#own) leaves by that one**, and needs no ports here for that family.
 
 How many ports are where:
 
@@ -151,7 +152,7 @@ kubectl get natgateways.ovn.ectobase.dev/internet -o json | jq '.status.addresse
 
 ## Say who may reach a VM { #groups }
 
-Without a group, all VMs of the VPC reach a VM, and nobody from outside. It may send anywhere, and to the outside if the VPC has a [`NATGateway`](#way-out). A **security group** changes that. This one lets only the
+Without a group, all VMs of the VPC reach a VM, and nobody from outside, also if it has [a public address](#own). It may send anywhere, and to the outside if the VPC has a [`NATGateway`](#way-out). A **security group** changes that. This one lets only the
 members of `web` in, and only at one port:
 
 ```yaml
@@ -224,7 +225,7 @@ One VM at a time can have an interface. Another one that names it waits.
 
 If the operator has a pool for your namespace, you can take single public addresses from it. The operator tells you its name.
 
-A [`NATGateway`](#dedicated) uses them as the way out of a VPC. **A single VM or a load balancer cannot have one yet**: an interface or a load balancer that names one says so in `Ready`, and leaves
+A [`NATGateway`](#dedicated) uses them as the way out of a VPC, and [a single VM](#own) as its own address, in and out. **A load balancer cannot have one yet**: one that names it says so in `Ready`, and leaves
 it alone. That [comes later](status.md#order).
 
 ```yaml
@@ -243,7 +244,7 @@ kubectl get ipaddresses.ovn.ectobase.dev/shop -o jsonpath='{.status.address}'
 ```
 
 - **It is yours until you delete the `IPAddress`**, whatever the operator changes. If the pool no longer has it, the condition `NoRange` says so. Once you delete it, somebody else may get it.
-- **Take it out of the `NATGateway` before you delete it.** An address that is deleted while VMs leave by it goes only once all its ports are free.
+- **Take it out of the `NATGateway` or the `NetworkInterface` before you delete it.** An address that is deleted while it is in use goes only once nobody uses it any more.
 - **`address` is a wish.** The first one who asks gets it.
 - Neither the pool, the family nor the address can be changed.
 
@@ -256,6 +257,69 @@ kubectl get ipaddresses.ovn.ectobase.dev/shop -o jsonpath='{.status.address}'
 | `Taken` | somebody else has the address that you asked for, or gave it back a moment ago |
 | `Invalid` | the pool has no range of this family, or not the address that you asked for |
 | `NotReady` | the provider does not know the labels of your namespace yet |
+
+## A public address for one VM { #own }
+
+Reserve [an address](#public), at most one for each family that the VM has, and name it in the interface of the VM. [Make that interface yourself](#keep), so that it stays when the VM goes:
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: https
+spec:
+  vpcRef: {name: shop}
+  ingress:
+    - from: {prefix: 0.0.0.0/0}
+      ports: [{protocol: TCP, port: 443}]
+    - from: {prefix: "::/0"}
+      ports: [{protocol: TCP, port: 443}]
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NetworkInterface
+metadata:
+  name: web-1
+spec:
+  subnetRef: {name: web}
+  securityGroups: [https]
+  publicAddresses: [shop, shop-v6]   # names of IPAddresses from a pool. Can be changed while the VM runs
+```
+
+```sh
+kubectl wait networkinterfaces.ovn.ectobase.dev/web-1 --for=condition=PublicAddresses --timeout=1m   # once the VM runs
+```
+
+Then the address is the VM's, in both directions. The guest does not see it: it keeps its address inside the VPC, and the host translates one to one. It needs no `NATGateway`.
+
+- **Nobody gets in without a security group that says so.** Groups see the real address of the client. **Open only what you need, and only to whom you need it.** Somebody who floods an open port uses up the
+  [connections that this VM may have](how-it-works/limits.md#connections), and then it gets no new ones. Other VMs do not notice.
+- **The VM leaves by it too**, and by nothing else for this family. What it sends with the other family goes the usual way of its VPC: by its [`NATGateway`](#way-out), or not at all if it has none. Other VMs of the VPC
+  never leave by it.
+- **Only TCP, UDP and ping pass**, with the errors that belong to them. No GRE, ESP or SCTP. And no tunnels at the UDP ports 4789, 6081 and 8472, as those are the ports of the hosts' own: what the VM sends there is refused.
+- **It stays with the interface**, also when the VM is off, starts again or moves.
+- **A live move keeps open connections, from both sides.** New ones from outside wait for a moment. [What a live move ends](how-it-works/limits.md#own-move) has the rest. **Turn on keepalives in your programs**: if one side ends a
+  connection that was silent since the move, the other side may not hear it.
+- **A new address does not touch what is open.** Connections by the `NATGateway` go on, and new ones take the new address. **If you take an address away, its connections end at once.**
+- **An address goes to another VM of the same VPC at once**, when you take it from one interface and name it in the other. A packet that comes late for the first VM then reaches the second. Before a VPC of somebody else can have
+  it, ten minutes pass.
+- **Clients with a private address get no answer**, unless the operator [allows that range](install.md#way-out).
+- **After the operator restored the provider, or removed a host by force**, a public address can be interrupted for a while. It comes back by itself.
+
+The VM starts also if something is wrong with the address. The condition `PublicAddresses` of the interface says what:
+
+```sh
+kubectl get networkinterfaces.ovn.ectobase.dev/web-1 -o json | jq '.status.conditions[] | select(.type == "PublicAddresses")'
+```
+
+| Reason | Why | It ends |
+|---|---|---|
+| `NotFound`, `NotReady` | there is no such `IPAddress`, or it has no address yet | once it has one |
+| `NotPublic` | it is an address of a subnet | name one from a pool |
+| `SameFamily` | another one of the same family comes first in the list. An interface has at most one of each | name only one |
+| `InUse` | another interface or a `NATGateway` has it. The message says which | once you take it away there |
+| `Waiting` | the host of the VM that had it before did not close it yet, or the ten minutes run. The message says which, and until when | by itself |
+| `NoForwarder` | the operator has no [machine that passes packets on](install.md#forwarders) | once there is one |
+| `NotOpen` | no VM is on the network with this interface, for example as it is off, or its host did not take the address yet | once the VM runs. **It is also there for a moment after each live move**, and that is no fault |
 
 ## One address for several VMs { #balancer }
 

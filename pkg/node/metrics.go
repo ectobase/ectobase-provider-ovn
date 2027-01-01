@@ -23,7 +23,7 @@ type wayForwarders struct {
 	byOne   bool            // all from one address to another goes by the same one, and there are more
 }
 
-// The metrics of the way out. None has a label for a VM: their number would grow with each one that ever ran here. Which ones they are
+// The metrics of a host, most of them of the way out. None has a label for a VM: their number would grow with each one that ever ran here. Which ones they are
 // is in the HostState.
 var (
 	wayPorts      = prometheus.NewDesc("ectobase_ovn_way_out_ports", "Ports of the host's addresses for the way out of VMs: used by an interface, waiting after that, or free.", []string{"family", "state"}, nil)
@@ -32,24 +32,32 @@ var (
 	wayWithout    = prometheus.NewDesc("ectobase_ovn_way_out_interfaces_without", "Interfaces whose VPC has a way out, and that have none, or not for all that they want, by the reason that the HostState names.", []string{"family", "reason"}, nil)
 	wayAnswers    = prometheus.NewDesc("ectobase_ovn_way_out_forwarder_answers", "1 for a forwarder that answers this host, 0 for one that does not and gets nothing more, unless none does.", []string{"forwarder"}, nil)
 	wayByOne      = prometheus.NewDesc("ectobase_ovn_way_out_hash_policy_missing", "1 if all connections from one address to another go by the same forwarder, and there are more: net.ipv4.fib_multipath_hash_policy and that of IPv6 have to be 1.", nil, nil)
+	connections   = prometheus.NewDesc("ectobase_ovn_host_connections", "Places that are taken in the host's table of connections (nf_conntrack_count), which all of its VMs share.", nil, nil)
+	connectionsAt = prometheus.NewDesc("ectobase_ovn_host_connections_max", "How many places that table has (nf_conntrack_max).", nil, nil)
 
 	wayReasons = []v1alpha1.WayOutReason{v1alpha1.WayOutNoBlock, v1alpha1.WayOutNoMoreBlocks, v1alpha1.WayOutNoPort, v1alpha1.WayOutHostAddress, v1alpha1.WayOutNotOffered, v1alpha1.WayOutNoForwarder}
 )
 
 // Describe is for prometheus.Collector.
 func (n *Node) Describe(c chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{wayPorts, wayInterfaces, wayFull, wayWithout, wayAnswers, wayByOne} {
+	for _, d := range []*prometheus.Desc{wayPorts, wayInterfaces, wayFull, wayWithout, wayAnswers, wayByOne, connections, connectionsAt} {
 		c <- d
 	}
 }
 
-// Collect is for prometheus.Collector. It says nothing of a way out that is switched off.
+// Collect is for prometheus.Collector. It says nothing of a way out that is switched off, but always how full the table of connections is.
 func (n *Node) Collect(c chan<- prometheus.Metric) {
 	n.mu.Lock()
 	says, counts, by := n.wayOut, n.counts, n.by
 	n.mu.Unlock()
 	is := func(d *prometheus.Desc, v int, labels ...string) {
 		c <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v), labels...)
+	}
+	if n.cfg.Connections != nil {
+		if taken, all, err := n.cfg.Connections(); err == nil { // without the module there is no table, and nothing to say
+			is(connections, taken)
+			is(connectionsAt, all)
+		}
 	}
 	for _, f := range counts {
 		is(wayPorts, f.ports.Used, f.family, "used")

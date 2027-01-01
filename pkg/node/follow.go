@@ -338,6 +338,8 @@ type seen struct {
 	hosts   map[string]v1alpha1.TunnelHostSpec
 	// ports are the pieces of this host. Nil: the provider has no HostPorts for it.
 	ports *v1alpha1.HostPortsSpec
+	// portsAt is the generation of these.
+	portsAt int64
 	// missing are the VPCs that are not read yet.
 	missing []types.UID
 }
@@ -391,7 +393,7 @@ func (f *follower) see() (*seen, error) {
 		s.hosts[h.Name] = h.Spec
 	}
 	if p := f.hostPortsLocked(); p != nil {
-		s.ports = &p.Spec
+		s.ports, s.portsAt = &p.Spec, p.Generation
 	}
 	for uid, d := range f.vpcs {
 		if slices.Contains(s.missing, uid) {

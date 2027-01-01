@@ -476,6 +476,10 @@ type HostStateStatus struct {
 	// the kernel too. Its HostPorts count: what they do not name is closed by then.
 	// +optional
 	Applied *Version `json:"applied,omitempty"`
+	// Ports is the generation of its HostPorts that is in effect. Applied comes to that up to a minute later: it waits until the host has heard
+	// how far all else is that it reads.
+	// +optional
+	Ports int64 `json:"ports,omitempty"`
 	// Ready: the host can take a VM.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
@@ -534,7 +538,7 @@ const (
 	// PieceOpen: the interface opens connections by it.
 	PieceOpen PieceState = "Open"
 	// PieceResting: no new connection uses it, and the open ones go on. Its address was taken from the NATGateway. Or it is a whole
-	// one, and its VM is about to come to this host by a live move.
+	// one, and its VM is about to come to this host by a live move. Until the place of its Endpoint is this host, nobody new gets in by it.
 	PieceResting PieceState = "Resting"
 	// PieceClosing: the host closes it now, with every connection that uses it, and says so in status.closed. That is
 	// never taken back.

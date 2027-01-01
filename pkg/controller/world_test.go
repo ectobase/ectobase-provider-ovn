@@ -61,7 +61,6 @@ var servers = map[string]*envtest.Environment{"central": {}, "a": {}, "b": {}}
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
-	ovn.OffersPublicAddresses = true
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		fmt.Fprintln(os.Stderr, "KUBEBUILDER_ASSETS is empty. make test sets it, or: export KUBEBUILDER_ASSETS=$(make -s envtest-assets)")
 		return 1
@@ -433,7 +432,7 @@ func (a *agent) step(ctx context.Context) error {
 	if err := c.Get(ctx, client.ObjectKey{Name: recordv1alpha1.HistoryName}, h); err != nil {
 		return err
 	}
-	hs.Status = dataplanev1alpha1.HostStateStatus{RenewTime: metav1.NowMicro(), TunnelAddress: a.address, Closed: hs.Spec.Close, Applied: hs.Status.Applied, Ready: true, Checked: hs.Status.Checked}
+	hs.Status = dataplanev1alpha1.HostStateStatus{RenewTime: metav1.NowMicro(), TunnelAddress: a.address, Closed: hs.Spec.Close, Applied: hs.Status.Applied, Ports: hs.Status.Ports, Ready: true, Checked: hs.Status.Checked}
 	if l := a.leftOut.Load(); l != nil {
 		hs.Status.LeftOut = *l
 	}
@@ -476,7 +475,8 @@ func (a *agent) step(ctx context.Context) error {
 		}
 		a.mu.Unlock()
 		if a.ports != nil {
-			if err := a.ports.Step(ctx, c, here); err != nil {
+			var err error
+			if hs.Status.Ports, err = a.ports.Step(ctx, c, here); err != nil {
 				return err
 			}
 		}

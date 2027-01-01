@@ -668,13 +668,39 @@ func TestOwnAddressIsNotOpen(t *testing.T) {
 	i := n.interfaceWith("web", "web")
 	_, id := n.runs("web", "h1")
 	h1 := n.cells["a"].hosts["h1"]
+	// It said how far it is, of this life of the store too, and says no more.
+	eventually(t, "the host says something", func() error {
+		hs := &dataplanev1alpha1.HostState{}
+		if err := n.own.Get(t.Context(), client.ObjectKey{Name: h1.name}, hs); err != nil || hs.Status.Applied == nil {
+			return fmt.Errorf("it says %+v: %w", hs.Status, err)
+		}
+		return nil
+	})
 	h1.silent.Store(true)
 	time.Sleep(200 * time.Millisecond)
 	n.names(i, "web-v4")
 	n.says(i, reasonNotOpen, "the host a.h1 has not taken it yet, since 2")
+	says := func(what string, history bool) {
+		t.Helper()
+		eventually(t, "the host says "+what, func() error {
+			hs, ports := &dataplanev1alpha1.HostState{}, &dataplanev1alpha1.HostPorts{}
+			must(t, n.own.Get(t.Context(), client.ObjectKey{Name: h1.name}, hs))
+			must(t, n.own.Get(t.Context(), client.ObjectKey{Name: h1.name}, ports))
+			hs.Status.RenewTime = metav1.NowMicro()
+			if history {
+				hs.Status.Applied.History, hs.Status.Ports = "before", ports.Generation
+			}
+			return n.own.Status().Update(t.Context(), hs)
+		})
+		time.Sleep(500 * time.Millisecond)
+		n.says(i, reasonNotOpen, "the host a.h1 has not taken it yet, since 2")
+	}
+	says("only that it is alive", false)
 	if v := testutil.ToFloat64(publicGauge.WithLabelValues("not_open")); v != 1 {
 		t.Errorf("%v are not open by the metric", v)
 	}
+	// A host that did not hear of a restore yet says a number of before it, which says nothing of what is there now.
+	says("something of before", true)
 	h1.silent.Store(false)
 	n.says(i, reasonAvailable)
 	n.reached(n.address("web-v4"), id)

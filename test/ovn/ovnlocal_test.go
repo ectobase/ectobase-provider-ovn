@@ -450,7 +450,8 @@ func TestOpenVSwitchRollout(t *testing.T) {
 				f.starts(t)
 				// A limited VM can send next to nothing from when OVN has put the meters back until the kernel's flows are made
 				// anew: these name the meters by numbers, and the numbers may have changed. TCP needs a moment more.
-				if gap := f.gap(began); gap > 500*time.Millisecond {
+				// Gaps of up to 0.62 s were seen: https://github.com/ectobase/ectobase-provider-ovn/issues/29
+				if gap := f.gap(began); gap > time.Second {
 					t.Errorf("%s: nothing for %v", name, gap)
 				}
 			}

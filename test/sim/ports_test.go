@@ -108,25 +108,29 @@ func (h *host) publicLocked() (number int32, known map[string]int32, pieces []da
 			known[th.Address] = th.ForwarderNumber
 		}
 	}
-	who := map[nat.Block]string{}
+	who, in := map[nat.Block]string{}, map[nat.Block]bool{}
 	for uid, vpc := range h.sees.VPCs {
 		for name, e := range vpc.Endpoints {
 			for _, a := range e.Addresses {
 				for _, m := range h.ways.rulesLocked(uid, netip.MustParseAddr(a)) {
-					if h.open[name] != "" && h.ways.pieces[m.VPC] {
-						who[m.Block] = name
+					if h.open[name] != "" && h.ways.byForwarder(m.VPC, m.Block) {
+						who[m.Block], in[m.Block] = name, m.In
 					}
 				}
 			}
 		}
 	}
 	for b, t := range h.ways.open {
-		if h.ways.pieces[t.from.VPC] {
+		if h.ways.byForwarder(t.from.VPC, b) {
 			who[b] = t.who
 		}
 	}
 	for b, name := range who {
-		pieces = append(pieces, dataplanev1alpha1.HostPiece{Address: b.Address.String(), First: int32(b.First), Ports: int32(b.Size()), Endpoint: types.UID(name)}) //nolint:gosec // few
+		state := dataplanev1alpha1.PieceResting
+		if in[b] {
+			state = dataplanev1alpha1.PieceOpen
+		}
+		pieces = append(pieces, dataplanev1alpha1.HostPiece{Address: b.Address.String(), First: int32(b.First), Ports: int32(b.Size()), Endpoint: types.UID(name), State: state}) //nolint:gosec // few
 	}
 	return number, known, pieces
 }

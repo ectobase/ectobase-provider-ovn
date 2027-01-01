@@ -13,6 +13,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -147,10 +148,19 @@ func TestNodeFollowsPorts(t *testing.T) {
 		})
 	}
 	// Who comes late has nothing of before: a host is told of its HostPorts before it has a VM.
-	create(t, &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: a.name}})
-	a.says("how far it is", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Applied != nil })
+	told := &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: a.name}}
+	create(t, told)
+	a.applies(told.ResourceVersion) // which takes a minute, and now and then more
 	tell(piece(1024, 1, dataplanev1alpha1.PieceOpen), piece(2048, 2, dataplanev1alpha1.PieceOpen))
 	translated(1024, 2048)
+	// At once, and not with the version, which comes up to a minute later.
+	inEffect := func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ports == ports.Generation }
+	a.says("that they are in effect", inEffect)
+	// The interfaces of a VPC that it did not read yet may have some of them.
+	a.tell(func(hs *dataplanev1alpha1.HostState) { hs.Spec.VPCs = []types.UID{"np", "np-late"} })
+	a.says("nothing of them", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Ports == 0 })
+	a.tell(func(hs *dataplanev1alpha1.HostState) { hs.Spec.VPCs = []types.UID{"np"} })
+	a.says("that they are in effect again", inEffect)
 
 	tell(piece(1024, 1, dataplanev1alpha1.PieceClosing), piece(2048, 2, dataplanev1alpha1.PieceOpen))
 	translated(2048)
@@ -176,6 +186,8 @@ func TestNodeFollowsPorts(t *testing.T) {
 	time.Sleep(2 * time.Second)
 	if hs := a.says("that it is ready", ready); hs.Status.Applied == nil || !older(t, hs.Status.Applied.ResourceVersion, late) {
 		t.Errorf("a piece is open that the provider took, and the host is up to %+v, which is not before %s", hs.Status.Applied, late)
+	} else if inEffect(hs) {
+		t.Error("a piece is open that the provider took, and the host says that it is not")
 	}
 	ways.set(nil, 0)
 	a.applies(late)

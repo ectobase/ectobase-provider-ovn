@@ -73,6 +73,8 @@ type Config struct {
 	// Table keeps the host's table of connections as it should be (ConnectionTable). It is called again and again. nil:
 	// leave it alone.
 	Table func() error
+	// Connections is how full that table is, for the metrics (Connections). nil: they do not say.
+	Connections func() (taken, all int, err error)
 	// Filled is a file that is made once OVN's databases have everything, or "". If they began empty,
 	// ovn-controller may start only then: else it takes away the flows of running VMs. The file has to
 	// go with the databases.
@@ -160,8 +162,9 @@ type effect struct {
 	changes, taps uint64
 	vpcs          map[types.UID]ovnlocal.VPC
 	broken        map[types.UID]error // those of vpcs that could not be written
-	// ports: the host has all that its HostPorts says, and nothing else of that kind.
-	ports bool
+	// ports: the host has all that its HostPorts says, and nothing else of that kind. portsAt is their generation.
+	ports   bool
+	portsAt int64
 }
 
 // Node is the agent.
@@ -586,7 +589,10 @@ func (n *Node) apply(ctx context.Context) error {
 	// What the provider got wrong with a VPC is that VPC's. It has nothing left that the provider took back
 	// (ovnlocal.Mistakes), so the version counts as applied: else one VPC would keep all others from
 	// getting an address or a number again, and this host from being taken back in.
-	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs, broken: wrong.VPCs, ports: w.ports}
+	n.effect = &effect{changes: s.changes, taps: taps, vpcs: want.VPCs, broken: wrong.VPCs, ports: w.ports, portsAt: s.portsAt}
+	if len(s.missing) > 0 { // whose interfaces may have some of them
+		n.effect.portsAt = 0
+	}
 	if n.unclosed = nil; !w.ports && s.ports != nil {
 		n.unclosed = cmp.Or(w.err, errors.New("the public ports of this host are not as the provider says"))
 	}
@@ -647,7 +653,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 			want.VPCs[uid] = v
 		}
 	}
-	want.Public.Host = publicPort(n.cfg.Host, want)
+	want.Public.Host = publicPort(n.cfg.Host, want, ownersOf(s.ports, n.rec.Ports))
 	if n.cfg.Forwarder != nil {
 		want.Public.Forwarder = n.cfg.Forwarder()
 	}
@@ -843,6 +849,9 @@ func (n *Node) report(ctx context.Context) error {
 		"renewTime": metav1.NowMicro(), "tunnelAddress": n.cfg.TunnelAddress, "closed": closed,
 		"applied": n.applied, "ready": n.trouble == "", "message": cmp.Or(n.trouble, n.flaw),
 		"leftOut": n.leftOut, "refused": n.refused, "checked": n.checked, "wayOut": wayOut,
+	}
+	if e := n.effect; e != nil && e.ports {
+		status["ports"] = e.portsAt
 	}
 	if n.trouble != "" && n.startsLocked() > 0 { // what the last agent said stays, as it is still so: what it applied is in OVN
 		delete(status, "applied")

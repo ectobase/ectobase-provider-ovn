@@ -17,8 +17,8 @@ Everything else on this page is planned.
 - security groups, by address or by group
 - load balancers inside a VPC, with health checks
 - a shared way out (NAT), by an address of the host, for each VPC that has a `NATGateway`. All others are isolated
-- public addresses from a pool of the operator. They can be reserved, and nothing uses them yet
-- next: their use for VPCs and VMs, and load balancers for the outside
+- public addresses from a pool of the operator, as the way out of a VPC, or for a VM, in and out
+- next: load balancers for the outside
 - after the first release: private service connect, peering, multicast between VMs
 
 ## How it works

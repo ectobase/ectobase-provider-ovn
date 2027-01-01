@@ -37,7 +37,8 @@ func rulesOf(want nat.State, out string) map[string]*netlink.Rule {
 			rules = append(rules, netlink.Rule{Priority: priority, IifName: from, Mark: mark, Table: table})
 		}
 	}
-	shared, dedicated := kinds(want)
+	shared, _ := kinds(want)
+	edged := byForwarders(want)
 	if len(want.VPCs) > 0 {
 		rules = append(rules, netlink.Rule{Priority: guard, Mark: Mark, Type: unix.RTN_BLACKHOLE})
 		for _, from := range []string{out, want.Public.Device, "lo"} {
@@ -48,15 +49,14 @@ func rulesOf(want nat.State, out string) map[string]*netlink.Rule {
 	}
 	for _, v := range shared {
 		to(toVM, out, markOf(v), int(markOf(v)))
-	}
-	for _, v := range dedicated {
-		to(toVM, want.Public.Device, markOf(v), int(markOf(v)))
-		to(toVM, nat.Port(v), markOf(v), forwarders)
-	}
-	for _, v := range want.VPCs {
 		to(refusals, "lo", markOf(v), int(markOf(v)))
 	}
-	if len(dedicated) > 0 { // an error of the host itself about an answer
+	for _, v := range edged {
+		to(toVM, want.Public.Device, edgeOf(v), int(markOf(v)))
+		to(toVM, nat.Port(v), edgeOf(v), forwarders)
+		to(refusals, "lo", edgeOf(v), int(markOf(v)))
+	}
+	if len(edged) > 0 { // an error of the host itself about an answer
 		to(refusals, "lo", forwarders, forwarders)
 	}
 	for _, f := range families {

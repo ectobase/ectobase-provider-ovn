@@ -839,3 +839,143 @@ func TestForwarderMeasure(t *testing.T) {
 		t.Errorf("that is too long")
 	}
 }
+
+// owns has hosts as those of both public addresses. The first one gets what comes from outside, unless nobody does.
+func (w *forwarderWorld) owns(open bool, hosts ...int32) *forward.Table {
+	t := &forward.Table{History: "one", Public: []netip.Prefix{pool4, pool6}, Whole: map[netip.Addr]forward.Whole{}}
+	for _, a := range []netip.Addr{public4, public6} {
+		one := forward.Whole{From: slices.Sorted(slices.Values(hosts))}
+		if open {
+			one.To = hosts[0]
+		}
+		t.Whole[a] = one
+	}
+	return t
+}
+
+// Whole addresses: all that passes with ports passes here too, by every port, and only the host that has the address may send as it. With two hosts, both send,
+// and one gets what comes.
+func TestForwarderWhole(t *testing.T) {
+	const other = 77
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	w.write(w.owns(true, w.number))
+	w.announce(true)
+	w.explains(t)
+	eventually(t, "the forwarder gets out", func() error {
+		_, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1)
+		return err
+	})
+	w.exchange(t)
+
+	all := []struct{ mine, server netip.Addr }{{public4, server4}, {public6, server6}}
+	comes := func(mine, server netip.Addr, port uint16) bool {
+		t.Helper()
+		in := from(t, w.host, netip.AddrPortFrom(mine, port), netip.AddrPort{})
+		defer func() { _ = in.Close() }()
+		out := from(t, outNS, netip.AddrPortFrom(server, 0), netip.AddrPort{})
+		defer func() { _ = out.Close() }()
+		_, err := out.WriteToUDPAddrPort([]byte("?"), netip.AddrPortFrom(mine, port))
+		must(t, err)
+		_ = in.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		_, _, err = in.ReadFromUDPAddrPort(make([]byte, 10))
+		return err == nil
+	}
+	goes := func(mine, server netip.Addr, port uint16) bool { // the answer may go to another host
+		t.Helper()
+		at, to := netip.AddrPortFrom(mine, port), netip.AddrPortFrom(server, 1003)
+		u := from(t, w.host, at, to)
+		defer func() { _ = u.Close() }()
+		w.out.forget()
+		_, err := u.Write([]byte("?"))
+		must(t, err)
+		time.Sleep(50 * time.Millisecond)
+		return len(w.out.seen(func(p packet) bool { return p.from == at && p.to == to })) > 0
+	}
+	check := func(what string, in, out bool) {
+		t.Helper()
+		for _, c := range all {
+			for _, port := range []uint16{1, 80, 1023, 32768, 65535} {
+				if got := comes(c.mine, c.server, port); got != in {
+					t.Errorf("%s: a packet for port %d of %s comes: %v", what, port, c.mine, got)
+				}
+				if got := goes(c.mine, c.server, port); got != out {
+					t.Errorf("%s: a packet from port %d of %s gets out: %v", what, port, c.mine, got)
+				}
+			}
+		}
+	}
+	dropped := w.dropped()
+	expect := func(what string, reasons ...string) {
+		t.Helper()
+		got := dropped()
+		for _, r := range reasons {
+			if got[r] == 0 {
+				t.Errorf("%s: dropped %v, and not for %s", what, got, r)
+			}
+		}
+		if len(got) != len(reasons) {
+			t.Errorf("%s: dropped %v, not only for %v", what, got, reasons)
+		}
+	}
+	check("it has the address", true, true)
+	expect("it has the address")
+	w.write(w.owns(true, other, w.number))
+	check("the VM went to another host", false, true)
+	expect("the VM went to another host")
+	w.write(w.owns(false, w.number))
+	check("it is open nowhere", false, true)
+	expect("it is open nowhere", forward.NoPiece)
+	w.write(w.owns(true, other))
+	check("another host has it", false, false)
+	expect("another host has it", forward.WrongSender)
+	w.write(w.owns(true, w.number))
+	check("it came back", true, true)
+	expect("it came back")
+
+	for _, c := range all {
+		sendRaw(t, w.host, c.mine, c.server, 47)
+		expect("another protocol", forward.Unsupported)
+		sendRaw(t, outNS, c.server, c.mine, 47)
+		expect("another protocol from outside", forward.Unsupported)
+	}
+}
+
+// 10,000 whole addresses of 1,000 hosts: how long all of them take, and one change.
+func TestForwarderMeasureWhole(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	const addresses, hosts = 10_000, 1000
+	full := func() *forward.Table {
+		all := w.owns(true, w.number)
+		four, six := netip.MustParseAddr("100.70.0.0"), netip.MustParseAddr("2001:db8:7::1:0")
+		for i := range int32(addresses / 2) {
+			h := 1000 + i%hosts
+			all.Whole[four], all.Whole[six] = forward.Whole{To: h, From: []int32{h}}, forward.Whole{To: h, From: []int32{h}}
+			four, six = four.Next(), six.Next()
+		}
+		return all
+	}
+	took := func(what string, f func()) time.Duration {
+		began := time.Now()
+		f()
+		d := time.Since(began)
+		t.Logf("%s: %s", what, d.Round(time.Millisecond))
+		return d
+	}
+	table := full()
+	first := took(fmt.Sprintf("%d whole addresses", len(table.Whole)), func() { w.write(table) })
+	w.announce(true)
+	if _, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1); err != nil {
+		t.Errorf("a packet: %v", err)
+	}
+	moved := full()
+	moved.Whole[netip.MustParseAddr("100.70.0.9")] = forward.Whole{To: 1001, From: []int32{1001, 1009}}
+	change := took("one of them moves", func() { w.write(moved) })
+	took("nothing new", func() { w.write(moved) })
+	if first > 10*time.Second || change > time.Second {
+		t.Error("that is too long")
+	}
+}

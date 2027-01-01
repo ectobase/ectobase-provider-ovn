@@ -4,6 +4,7 @@
 package node
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -18,6 +19,18 @@ const (
 	tableSize   = 1_000_000 // at least
 	closedStays = 30        // seconds, at most
 )
+
+// Connections is how many places of that table are taken, and how many there are.
+func Connections(sysctls string) (taken, all int, err error) {
+	read := func(name string) int {
+		b, e := os.ReadFile(filepath.Join(sysctls, "netfilter", name))
+		n, e2 := strconv.Atoi(strings.TrimSpace(string(b)))
+		err = errors.Join(err, cmp.Or(e, e2))
+		return n
+	}
+	taken, all = read("nf_conntrack_count"), read("nf_conntrack_max")
+	return taken, all, err
+}
 
 // ConnectionTable makes the table large enough, and lets closed connections go sooner. What is better already
 // stays. sysctls is /proc/sys/net, or where a container has the host's.

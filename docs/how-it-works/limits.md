@@ -135,11 +135,11 @@ Which connections end:
 
 The kernel remembers each open connection of a VM, TCP, UDP and others, in one table for all VMs of a host.
 
-**Each interface of a VM may have 8,000 connections at once for each vCPU, and at most 32,000,** those to the VM among them. At the limit,
+**Each interface of a VM may have 8,000 connections at once for each vCPU, and at most 32,000,** those to the VM among them, and those from outside to its [public address](#own) too. At the limit,
 new ones fail, and open ones go on. `--vm-connections-per-vcpu` and `--vm-connections-max` of `ectobase-ovn-node` change it, and 0 for each vCPU turns it off: then one VM can
 fill the table, and no VM of the host gets a new connection. The agent changes two settings of the host, and puts them back if somebody changes them:
 
-- **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it.
+- **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it. [A metric](../operate.md#own-metrics) says how full it is.
 - **A closed TCP connection keeps its place for 30 seconds** (`nf_conntrack_tcp_timeout_time_wait`), and not for 2 minutes. So 32,000 places are about 1,000
   short connections a second. A shorter time stays.
 
@@ -153,7 +153,7 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 [How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
 
 - **It is for a whole VPC.** A [`NATGateway`](../use.md#way-out) lets all its subnets out. To keep single VMs in, use [`egress`](../use.md#groups) of a security group.
-- **Which address a VM has outside is not fixed**, and several VMs share it. A VPC can have [addresses of its own](#dedicated). One for a single VM is [planned](../status.md#order).
+- **Which address a VM has outside is not fixed**, and several VMs share it. A VPC can have [addresses of its own](#dedicated), and [so can a single VM](#own).
 - **What gets out:** TCP, UDP and ping. No other protocols. FTP and others that name an address inside their data do not work.
 - **Nothing of it is offloaded to a network card.** The kernel of the host translates each packet, also if a card could take the traffic inside a VPC.
 - **A VM whose address its host has too has no way out there.** Linux takes a packet to an address of its own for itself, before any rule. The interface says `HostAddress`. So give the hosts
@@ -222,7 +222,7 @@ with a slower clock in the VM, showed no difference.
 
 What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
 
-- **Only the way out of a whole VPC.** A single VM cannot have an address, and nobody outside can open a connection. Both are [planned](../status.md#order).
+- **Only the way out of a whole VPC.** Nobody outside can open a connection. For that, give a single VM [an address of its own](#own).
 - **The ports of an address are for all hosts together**, 64,512 for each family. Nothing is added by itself when they are full, but for shared NAT from a pool, for which the next address comes from the pool.
 - **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With the shared way out the host gives them out itself, so that one goes on.
 - **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
@@ -233,12 +233,46 @@ What [the way out](#way-out) says of protocols, of ports and of silent connectio
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 
+## A public address of one VM { #own }
+
+[How to give a VM one](../use.md#own) has what every user should know. Beyond that:
+
+- **One of each family for each interface**, and no load balancer can have one yet.
+- **Only TCP, UDP and ping pass**, and the ICMP errors that belong to them. No GRE, ESP or SCTP. UDP to the ports 4789, 6081 and 8472 is refused on the way out, as hosts have their tunnels there: no VXLAN or Geneve from a VM at these
+  ports.
+- **Each connection takes two places** in [the host's table](#connections), as with the other ways out. There is no limit for new connections in a second. In an attack, the VM's own limit of connections is used up first, and the other VMs of the host go on. An attack that is more than your links carry hits all behind them, and only your network can stop it.
+- **The ports that the VM had before**, by shared NAT or of a `NATGateway`, take no new connections while it has the address, and go back once they are empty.
+- **The host is no hop in a traceroute from outside.** The way ends at the forwarder, and then the VM answers.
+- **The host needs `net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux. With 0, open connections end when the VM moves live.
+- **A forwarder that is cut off from the provider** goes by what it knows. What it sends to an address that came or moved since then is lost, until it hears again or you take it out. It never gets to another VPC.
+
+**Who can get what is for somebody else:**
+
+| What | Who gets it |
+|---|---|
+| an address goes to another customer, and somebody outside still sends to it | the new owner. No wait changes that, a new entry in DNS does |
+| the same by a [restore](../operate.md#restore): the address was given out, or moved, after the backup | who has it in the backup, or whoever gets it next |
+| an address goes to another VM of the same VPC, which needs no wait | the second VM gets late packets for the first |
+| a host was cut off and its VM still runs, and a forwarder did not hear that yet | that VM, for a short time. What it sends gets out by this forwarder too. If the address went to another VM of the VPC meanwhile, the old one still gets packets for it. It is never a VM of another VPC |
+| you [delete a host](../operate.md#remove-host) that still runs, a forwarder hears nothing of it for more than ten minutes, and then the address has a new owner | the VM on that host. So a host has to be off before you delete it |
+| [after a restore](../operate.md#restore-forwarders), a forwarder has the old state for more than 30 seconds, and the old host does not hear of it either | the VM that had the address before |
+
+### What a live move does to it { #own-move }
+
+| Connection by the public address | After a live move |
+|---|---|
+| TCP that is open, from either side | goes on, whoever sends first |
+| **TCP on which nothing was sent since the move, and one side ends it** | the other side may not hear that, and takes it for open until it sends something itself, or until its keepalive gets no answer. **It is the same inside a VPC.** A keepalive in the program every few minutes helps. The default of Linux is 2 hours |
+| new ones from outside | wait for as long as the VM itself [stands still](#live-move), and no longer: the way to the new host is there before the VM goes on. That was so in each of our moves, also with a forwarder that was cut off |
+| UDP from outside | goes on, but is a new connection for the security groups: if you took the right to it away since it began, it ends |
+| ping | goes on |
+
 ## Public addresses { #public }
 
-- **Only a [`NATGateway`](../use.md#dedicated) uses them**, no single VM and no load balancer yet.
+- **A [`NATGateway`](../use.md#dedicated) and [single VMs](../use.md#own) use them**, no load balancer yet.
 - **There is no limit for a namespace.** Whoever may use a [pool](../operate.md#pools) can take all of it. A `ResourceQuota` for
   `count/ipaddresses.ovn.ectobase.dev` does not help: central passes these requests on to the provider's API server, which knows no quotas. With a limit of 1, we got a second address.
-- **A free address may go to anybody who may use the pool**, once every host has read that it was given back. That takes seconds. If VMs left by it, it takes ten minutes more. Whoever still sends to it from outside then
+- **A free address may go to anybody who may use the pool**, once every host has read that it was given back. That takes seconds. If VMs used it, it takes ten minutes more. Whoever still sends to it from outside then
   reaches the next owner.
 - **Nobody checks that the ranges are yours**, or that they are used nowhere else.
 
@@ -252,7 +286,8 @@ reaches another subnet or another VPC. Put VMs that do not trust each other into
 
 In the experiment, the network was away for less than 0.1 seconds. In ectobase's end-to-end test the VM
 itself also pauses, while its memory is copied. Until it answered again took 1.7 seconds within a cell and 2.9 seconds between two
-cells. That was one run of each, with all hosts on one machine.
+cells. That was one run of each, with all hosts on one machine. In `make test-forwarders`, whose hosts are VMs themselves, it
+was 5 to 8 seconds by the way between two cells.
 
 Most open connections go on, but not all:
 
@@ -262,7 +297,9 @@ Most open connections go on, but not all:
 | one through a load balancer, and the client moves | goes on if the client is the next to send: its new host then chooses the same target. If only the target sends, such as in a **download, it hangs** or is reset, and has to be started again. It also ends if its target got ill or went since it was opened, as the new host then chooses another one |
 | any other that the VM opened, and in which only the other side sends, such as a download | goes on with TCP, by [the help](#help). With UDP it hangs until the VM sends again |
 | one through private service connect | ends. A new one works at once |
-| one to the [outside](#way-out) | ends. The new host has another address |
+| one to the [outside](#way-out), by a `NATGateway` | ends. The new host has another address, or other ports |
+| one by [a public address of the VM](#own-move), to or from the outside | goes on |
+| any that was silent since the move, and then one side ends it | the other side may not hear it. It takes the connection for open until it sends something, or until its keepalive gets no answer |
 | any other that a rule allows | goes on |
 
 ### The help for open TCP connections { #help }

@@ -85,8 +85,6 @@ func TestDedicatedNATGateway(t *testing.T) {
 
 func TestPublicAddresses(t *testing.T) {
 	ctx := context.Background()
-	defer func(was bool) { OffersPublicAddresses = was }(OffersPublicAddresses)
-	OffersPublicAddresses = true
 	with := func(names ...string) *NetworkInterface {
 		return &NetworkInterface{Spec: NetworkInterfaceSpec{SubnetRef: LocalReference{Name: "web"}, Addresses: []string{"web-1"}, PublicAddresses: names}}
 	}
@@ -108,15 +106,4 @@ func TestPublicAddresses(t *testing.T) {
 			wants(t, with(c.names...).ValidateUpdate(ctx, with("old")), c.want)
 		})
 	}
-}
-
-// Nothing passes packets on for them yet.
-func TestPublicAddressesAreNotOffered(t *testing.T) {
-	ctx, n := context.Background(), &NetworkInterface{Spec: NetworkInterfaceSpec{SubnetRef: LocalReference{Name: "web"}}}
-	with := n.DeepCopy()
-	with.Spec.PublicAddresses = []string{"web-v4"}
-	const want = "spec.publicAddresses: Forbidden: this version does not offer public addresses of a VM's own yet"
-	wants(t, with.Validate(ctx), want)
-	wants(t, with.ValidateUpdate(ctx, n), want)
-	wants(t, n.ValidateUpdate(ctx, n), "")
 }

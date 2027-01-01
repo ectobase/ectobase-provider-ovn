@@ -1494,6 +1494,13 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 							Ref:         ref(v1alpha1.Version{}.OpenAPIModelName()),
 						},
 					},
+					"ports": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports is the generation of its HostPorts that is in effect. Applied comes to that up to a minute later: it waits until the host has heard how far all else is that it reads.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 					"ready": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Ready: the host can take a VM.",
@@ -2881,7 +2888,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref common.Refe
 					},
 					"poolRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PoolRef names the AddressPool that the address is from: a public address, which nothing uses yet. It cannot be changed.",
+							Description: "PoolRef names the AddressPool that the address is from: a public address, for the publicAddresses of a NetworkInterface or for a NATGateway. It cannot be changed.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
 						},

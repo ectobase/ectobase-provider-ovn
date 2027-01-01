@@ -26,12 +26,15 @@ import (
 //
 // No error here keeps the host from being ready: its VMs run, and reach each other. The HostState says what is wrong.
 
-// leaver is an interface that runs here, of a VPC that has a way out.
+// leaver is an interface that runs here, of a VPC that has a way out, or with a public address of its own.
 type leaver struct {
 	vpc, endpoint types.UID
 	attachment    string
 	addresses     []netip.Addr
 	dedicated     bool // it leaves by pieces of public addresses
+	isolated      bool // its VPC has no way out, so only what has an address of its own gets out
+	owns          bool // it has a whole address here, or gets one
+	coming        bool // it is still on another host, and only its whole address can be here before it
 }
 
 // getsOut says whether the provider lets a VPC out this way. Any other one is isolated: it has no block, and no port to the
@@ -40,17 +43,29 @@ func getsOut(v ovnlocal.VPC) bool {
 	return v.NAT == v1alpha1.NATShared || v.NAT == v1alpha1.NATDedicated
 }
 
-// leavers are the interfaces of such VPCs whose ports are open here.
-func (n *Node) leavers(want ovnlocal.State) (all []*leaver) {
+// leavers are the interfaces of such VPCs whose ports are open here, and all owners. Of these also one that is about to come with a live move: with all in
+// place before the switch, its connections go on at once.
+func (n *Node) leavers(want ovnlocal.State, owners map[types.UID]bool) (all []*leaver) {
+	comes := n.coming(want)
 	for uid, v := range want.VPCs {
-		if !getsOut(v) {
-			continue
-		}
 		for name, e := range v.Endpoints {
-			if e.Place == nil || e.Place.Host != n.cfg.Host || want.Taps[e.Place.Attachment] == "" {
+			owns := owners[types.UID(name)]
+			if !getsOut(v) && !owns {
 				continue
 			}
-			l := &leaver{vpc: uid, endpoint: types.UID(name), attachment: e.Place.Attachment, dedicated: v.NAT == v1alpha1.NATDedicated}
+			if e.Place == nil {
+				continue
+			}
+			attachment, coming := e.Place.Attachment, false
+			if owns && e.Place.Host != n.cfg.Host {
+				attachment, coming = comes[types.UID(name)], true
+			} else if e.Place.Host != n.cfg.Host {
+				continue
+			}
+			if want.Taps[attachment] == "" {
+				continue
+			}
+			l := &leaver{vpc: uid, endpoint: types.UID(name), attachment: attachment, coming: coming, dedicated: v.NAT == v1alpha1.NATDedicated, isolated: !getsOut(v), owns: owns}
 			for _, s := range e.Addresses {
 				if a, err := netip.ParseAddr(s); err == nil {
 					l.addresses = append(l.addresses, a)
@@ -78,8 +93,24 @@ type ways struct {
 	public     nat.Public
 	forwarders []int32
 	names      map[int32]string
+	// own are the sides with a whole address. They need no blocks.
+	own map[side]bool
 	// ports: the host has the pieces that the provider says, and no others.
 	ports bool
+}
+
+// coming are the attachments here of each interface that came with a live move, or comes. Of several it is the last one: the others are about to go.
+func (n *Node) coming(want ovnlocal.State) map[types.UID]string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	all := map[types.UID]string{}
+	for id, a := range n.rec.Attachments {
+		uid := a.Context.Interface.UID
+		if last, there := all[uid]; a.Moved && want.Taps[id] != "" && (!there || a.Epoch > n.rec.Attachments[last].Epoch) {
+			all[uid] = id
+		}
+	}
+	return all
 }
 
 // held is what the record has.
@@ -96,14 +127,14 @@ func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State, says *v1alph
 	defer cancel()
 	n.blocks.Lock()
 	defer n.blocks.Unlock()
-	w := &ways{leavers: n.leavers(*want), shared: n.cfg.NAT.On()}
+	_, had := n.held()
+	w := &ways{leavers: n.leavers(*want, ownersOf(says, had)), shared: n.cfg.NAT.On()}
 	if n.cfg.Translator == nil {
 		w.ports = says != nil
 		return w
 	}
-	_, had := n.held()
 	w.reach(*want)
-	w.on = w.shared || w.public.Device != "" || len(had.open()) > 0 || slices.ContainsFunc(w.leavers, func(l *leaver) bool { return l.dedicated })
+	w.on = w.shared || w.public.Device != "" || len(had.open()) > 0 || slices.ContainsFunc(w.leavers, func(l *leaver) bool { return l.dedicated || l.owns })
 	if w.err = n.giveWays(ctx, *want, says, w); w.err != nil {
 		n.unsure = true
 	} else if w.on {
@@ -116,13 +147,15 @@ func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State, says *v1alph
 	}
 	want.VPCs = maps.Clone(want.VPCs)
 	leaves := func(vpc types.UID) {
-		if v, there := want.VPCs[vpc]; there && getsOut(v) {
+		if v, there := want.VPCs[vpc]; there {
 			v.WayOut = r.Numbers[vpc]
 			want.VPCs[vpc] = v
 		}
 	}
 	for _, l := range r.Taken() {
-		leaves(l.VPC)
+		if getsOut(want.VPCs[l.VPC]) {
+			leaves(l.VPC)
+		}
 	}
 	for _, l := range w.leavers {
 		if p.has(l) {
@@ -139,10 +172,11 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		return err
 	}
 	r, p := n.held()
-	next := p // without a word of the provider, the host keeps what it has
+	next := p.arrived(w.here()) // without a word of the provider, the host keeps what it has
 	if says != nil {
 		next = p.follow(says, w.here())
 	}
+	w.own = next.owns()
 	if !w.on && r == nil { // it never was
 		err := n.keepWays(nil, next)
 		w.ports = err == nil && says != nil
@@ -208,7 +242,7 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 	}
 	stays := func(l nat.Lease) bool {
 		of := mine[l.Attachment]
-		if of == nil || of.dedicated || !w.shared || !slices.Contains(w.host.Own, l.Address) {
+		if of == nil || of.dedicated || of.isolated || of.coming || !w.shared || !slices.Contains(w.host.Own, l.Address) {
 			return false
 		}
 		a, has := of.address(l.Address.Is4())
@@ -239,6 +273,7 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		}
 		n.firstBlocks(r, w)
 	}
+	n.wake(r, next, w)
 	for _, l := range w.leavers {
 		if next.has(l) {
 			r.Number(l.vpc)
@@ -255,6 +290,17 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 	return err
 }
 
+// wake has the blocks of a side take new connections again that all rest: it had a whole address, and has it no more.
+func (n *Node) wake(r *nat.Record, p *ports, w *ways) {
+	for _, sides := range []map[side][]nat.Lease{bySide(r), p.bySide()} {
+		for s, has := range sides {
+			if !w.own[s] && !slices.ContainsFunc(has, func(l nat.Lease) bool { return !l.Rests }) {
+				n.rest(r, p, s, nil)
+			}
+		}
+	}
+}
+
 // firstBlocks gives one to each that has none. It says whether somebody got one.
 func (n *Node) firstBlocks(r *nat.Record, w *ways) (got bool) {
 	if w.why != "" {
@@ -265,7 +311,7 @@ func (n *Node) firstBlocks(r *nat.Record, w *ways) (got bool) {
 		room := n.cfg.NAT.Room(w.host.Out, v4)
 		for _, l := range w.leavers {
 			a, has := l.address(v4)
-			if !has || l.dedicated || slices.Contains(w.host.Own, a) || len(sides[side{l.attachment, v4}]) > 0 || len(room) == 0 || !r.Number(l.vpc) {
+			if !has || l.dedicated || l.isolated || l.coming || w.own[side{l.attachment, v4}] || slices.Contains(w.host.Own, a) || len(sides[side{l.attachment, v4}]) > 0 || len(room) == 0 || !r.Number(l.vpc) {
 				continue
 			}
 			if _, ok := r.Give(room, n.cfg.NAT.StartPorts, l.owner()); ok {
@@ -297,11 +343,13 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 	for _, l := range w.leavers {
 		of[l.attachment] = l
 	}
-	has := map[int]bool{} // and whether it is a dedicated one
+	has := map[int]bool{} // and whether it never leaves by the host
 	// An address of a VPC has one VM. If the provider ever gives it to two, only the first one counts: with blocks of both for one
 	// address, the connections of each would be wrong for the other.
 	whose := map[nat.From]string{}
-	add := func(l nat.Lease) {
+	// Nor does an address that is whole have two. The provider never says so, and what comes from outside would have to go to one of them.
+	twice := map[netip.Addr]bool{}
+	add := func(l nat.Lease, in bool) {
 		i := of[l.Attachment]
 		if i == nil || r.Numbers[i.vpc] == 0 {
 			return
@@ -309,17 +357,23 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 		vpc := r.Numbers[i.vpc]
 		a, ok := i.address(l.Address.Is4())
 		if from := (nat.From{VPC: vpc, Inner: a}); ok && cmp.Or(whose[from], l.Attachment) == l.Attachment {
-			has[vpc], whose[from] = i.dedicated, l.Attachment
-			s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: l.Rests, Share: n.shares[l.Block]})
+			if twice[l.Address] {
+				return
+			}
+			twice[l.Address] = l.Whole()
+			has[vpc], whose[from] = i.dedicated || i.isolated, l.Attachment
+			s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: l.Rests, Share: n.shares[l.Block], In: in})
 		}
 	}
 	for _, l := range r.Taken() {
-		add(l)
+		add(l, false)
 	}
+	// Whole ones first: if they are two, or there are ports of the same address, the first one counts.
+	slices.SortStableFunc(open, func(a, b piece) int { return cmp.Compare(b.Ports, a.Ports) })
 	for _, p := range open {
 		// A VM with an address of the host keeps its pieces, and does not get out while the host has that address.
 		if l, ok := p.lease(); ok && !w.hosts(of[l.Attachment], l.Address.Is4()) {
-			add(l)
+			add(l, l.Whole() && !p.Coming)
 		}
 	}
 	s.VPCs = slices.Sorted(maps.Keys(has))
@@ -438,15 +492,20 @@ func (n *Node) sayWays(r *nat.Record, p *ports, w *ways) (says *v1alpha1.WayOutS
 	}
 	says.Without = w.without(func(l *leaver, v4 bool) v1alpha1.WayOutReason {
 		s := side{l.attachment, v4}
+		byForwarder := l.dedicated || w.own[s]
 		switch {
+		case l.coming, l.isolated && !byForwarder:
+			return "" // it is meant to have none
 		case !w.asked && len(has[s]) == 0:
 			return "" // nobody knows what the host has
 		case w.hosts(l, v4):
 			return v1alpha1.WayOutHostAddress
-		case l.dedicated && !v4 && !w.host.Forwards6:
+		case byForwarder && !v4 && !w.host.Forwards6:
 			return v1alpha1.WayOutNotOffered
-		case l.dedicated && len(w.forwarders) == 0:
+		case byForwarder && len(w.forwarders) == 0:
 			return v1alpha1.WayOutNoForwarder
+		case w.own[s]:
+			return ""
 		case l.dedicated && !slices.ContainsFunc(pieces[s], func(l nat.Lease) bool { return !l.Rests }):
 			return v1alpha1.WayOutNoBlock
 		case l.dedicated:

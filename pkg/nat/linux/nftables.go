@@ -48,7 +48,7 @@ func elements(set string) (all []nat.From, err error) {
 							return
 						}
 						a, _ := netip.AddrFromSlice(v[markSize:])
-						all = append(all, nat.From{VPC: int(binary.NativeEndian.Uint32(v) &^ markMask), Inner: a})
+						all = append(all, nat.From{VPC: int(binary.NativeEndian.Uint32(v) & numbers), Inner: a})
 					})
 				})
 			})

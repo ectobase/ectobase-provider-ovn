@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // carry is a client and a server in the guests of make test-hosts and make test-forwarders, whose open TCP connections can go on in another
-// VM that has the same addresses: as in a live move, which the disks of that test cannot do. The kernel gives the state
+// VM that has the same addresses: as in a live move, which the disks of make test-hosts cannot do. The kernel gives the state
 // of a socket out, and takes it in again (TCP_REPAIR, made for CRIU). Neither side sends anything for that.
 //
 //	carry serve PORT NAME             answers with NAME: to each connection at once and to each line, and to each UDP packet
@@ -17,16 +17,24 @@
 //	carry late PORT SECONDS           answers each UDP packet with what is in it, and says the same again every 0.2 s for so long
 //	carry named ADDRESS PORT FIRST N NAME   sends NAME from N UDP ports each second. NAME has to be all that comes back
 //	carry names                       says how many answers named got, and which others than its own
+//	carry beat ADDRESS PORT           sends a UDP packet every 10 ms, from one port
+//	carry new ADDRESS PORT LISTEN     sends one every 50 ms, each from another port, and hears at the port LISTEN what beat sends
+//	carry gap                         has new end, and say for how long it heard nothing from beat, and for how long nobody answered
+//	carry flood ADDRESS PORT SECONDS RATE  sends so many UDP packets a second, from random addresses of 198.18.0.0/15
+//
+// Of each that is told something by another one, only one can run at a time, or CARRY names another socket for it.
 package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -39,10 +47,15 @@ import (
 )
 
 const (
-	control      = "/tmp/carry"       // the socket at which serve and open take freeze, ask, push and heard
-	controlNamed = "/tmp/carry-named" // that of named, which runs beside them
+	controlNamed = "/tmp/carry-named" // the socket of named, which runs beside the others
 	patience     = 3 * time.Second
+	beat         = 10 * time.Millisecond
+	// Two of them for half a minute, for which a connection counts, stay below the 2000 connections that a VM may have.
+	between = 50 * time.Millisecond
 )
+
+// control is the socket at which serve, open and new take freeze, ask, push, heard and gap.
+var control = cmp.Or(os.Getenv("CARRY"), "/tmp/carry")
 
 // These are in linux/tcp.h, and not in package syscall.
 const (
@@ -124,7 +137,13 @@ func run(args []string) error {
 		return late(number(1), time.Duration(number(2))*time.Second)
 	case word == "named" && len(args) == 6:
 		return named(args[1], number(2), number(3), number(4), args[5])
-	case (word == "freeze" || word == "ask" || word == "push" || word == "heard" || word == "names") && len(args) == 1:
+	case word == "beat" && len(args) == 3:
+		return beats(args[1], number(2))
+	case word == "new" && len(args) == 4:
+		return fresh(args[1], number(2), number(3))
+	case word == "flood" && len(args) == 5:
+		return flood(args[1], number(2), time.Duration(number(3))*time.Second, number(4))
+	case (word == "gap" || word == "freeze" || word == "ask" || word == "push" || word == "heard" || word == "names") && len(args) == 1:
 		at := control
 		if word == "names" {
 			at = controlNamed
@@ -194,8 +213,12 @@ func who(address string, port, first, n int) error {
 			name = c.who
 			_ = c.SetLinger(0) // the port is free at once
 			_ = c.Close()
+		} else if errors.Is(err, syscall.EADDRINUSE) {
+			return err // somebody else on this machine has that port, which says nothing of who answers
 		} else if errors.Is(err, syscall.ECONNREFUSED) {
 			name = "refused"
+		} else {
+			explain(err)
 		}
 		tcp = append(tcp, name)
 		udp = append(udp, ask(address, port, first+i))
@@ -205,10 +228,18 @@ func who(address string, port, first, n int) error {
 	return nil
 }
 
+// explain says why there is nobody, unless it is only that no answer came in time.
+func explain(err error) {
+	if !os.IsTimeout(err) {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+	}
+}
+
 func ask(address string, port, from int) string {
 	d := net.Dialer{LocalAddr: &net.UDPAddr{Port: from}}
 	c, err := d.Dial("udp", net.JoinHostPort(address, strconv.Itoa(port)))
 	if err != nil {
+		explain(err)
 		return "nobody"
 	}
 	defer func() { _ = c.Close() }()
@@ -216,6 +247,8 @@ func ask(address string, port, from int) string {
 	for range 3 {
 		if _, err := c.Write([]byte("who\n")); errors.Is(err, syscall.ECONNREFUSED) {
 			return "refused"
+		} else if err != nil {
+			explain(err)
 		}
 		_ = c.SetReadDeadline(time.Now().Add(patience / 3))
 		n, err := c.Read(b)
@@ -224,6 +257,7 @@ func ask(address string, port, from int) string {
 		} else if errors.Is(err, syscall.ECONNREFUSED) {
 			return "refused"
 		}
+		explain(err)
 	}
 	return "nobody"
 }
@@ -332,6 +366,136 @@ func named(address string, port, first, n int, name string) error {
 		_, _ = fmt.Fprintln(out, "own", own, "others", others)
 		return false
 	})
+}
+
+func beats(address string, port int) error {
+	c, err := net.Dial("udp", net.JoinHostPort(address, strconv.Itoa(port)))
+	if err != nil {
+		return err
+	}
+	for range time.Tick(beat) {
+		_, _ = c.Write([]byte("beat")) // it may be refused, for as long as nobody listens
+	}
+	return nil
+}
+
+// fresh has somebody new ask all the time. A port comes again only after 500 s: until then the machines on the way may take it for the same.
+// Two of these can run at once, one with an even port to hear at, and one with an odd one.
+func fresh(address string, port, at int) error {
+	const ports = 10000
+	first := 10000 + at%2*ports
+	var mu sync.Mutex
+	var heard []time.Time
+	type question struct {
+		at       time.Time
+		answered bool
+	}
+	var asked []*question
+	l, err := net.ListenUDP("udp", &net.UDPAddr{Port: at})
+	if err != nil {
+		return err
+	}
+	go func() {
+		b := make([]byte, 100)
+		for {
+			if _, err := l.Read(b); err == nil {
+				mu.Lock()
+				heard = append(heard, time.Now())
+				mu.Unlock()
+			}
+		}
+	}()
+	go func() {
+		for i := 0; ; i++ {
+			q := &question{at: time.Now()}
+			d := net.Dialer{LocalAddr: &net.UDPAddr{Port: first + i%ports}}
+			if c, err := d.Dial("udp", net.JoinHostPort(address, strconv.Itoa(port))); err == nil {
+				mu.Lock()
+				asked = append(asked, q)
+				mu.Unlock()
+				go func() {
+					defer func() { _ = c.Close() }()
+					_, _ = c.Write([]byte("who\n"))
+					_ = c.SetReadDeadline(q.at.Add(patience))
+					_, err := c.Read(make([]byte, 100))
+					mu.Lock()
+					defer mu.Unlock()
+					q.answered = err == nil
+				}()
+			}
+			time.Sleep(time.Until(q.at.Add(between)))
+		}
+	}()
+	return listen(control, func(_ string, out io.Writer) bool {
+		time.Sleep(patience)
+		mu.Lock()
+		defer mu.Unlock()
+		var silent, lost time.Duration
+		var back, works time.Time
+		for i := 1; i < len(heard); i++ {
+			if d := heard[i].Sub(heard[i-1]); d > silent {
+				silent, back = d, heard[i]
+			}
+		}
+		since, none, all := time.Time{}, 0, 0
+		for _, q := range asked {
+			if time.Since(q.at) < patience {
+				break // its answer may still come
+			}
+			all++
+			switch {
+			case !q.answered && since.IsZero():
+				since, none = q.at, none+1
+			case !q.answered:
+				none++
+			case !since.IsZero():
+				if d := q.at.Sub(since); d > lost {
+					lost, works = d, q.at
+				}
+				since = time.Time{}
+			}
+		}
+		if !since.IsZero() {
+			_, _ = fmt.Fprintln(out, "nobody answers any more")
+			return true
+		}
+		if lost == 0 {
+			works = back
+		}
+		_, _ = fmt.Fprintf(out, "silent %d lost %d after %d of %d none %d\n", silent.Milliseconds(), lost.Milliseconds(), works.Sub(back).Milliseconds(), all, none)
+		return true
+	})
+}
+
+// flood is an attack. Nobody has those addresses (RFC 2544), and the test sees to it that what goes back to them is dropped.
+func flood(address string, port int, long time.Duration, rate int) error {
+	to, err := netip.ParseAddr(address)
+	if err != nil || !to.Is4() {
+		return fmt.Errorf("%s is no address of IPv4: %w", address, err)
+	}
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
+	if err != nil {
+		return err
+	}
+	a := to.As4()
+	p := []byte{0x45, 0, 0, 34, 0, 0, 0, 0, 64, syscall.IPPROTO_UDP, 0, 0, 198, 18, 0, 0, a[0], a[1], a[2], a[3], 0, 0, byte(port >> 8), byte(port), 0, 14, 0, 0, 'a', 't', 't', 'a', 'c', 'k'}
+	sent, began := 0, time.Now()
+	for range time.Tick(time.Millisecond) {
+		now := time.Since(began)
+		for range min(int(now.Seconds()*float64(rate))-sent, rate/100) {
+			r := rand.Uint64()
+			p[13], p[14], p[15], p[20], p[21] = 18|byte(r)&1, byte(r>>8), byte(r>>16), byte(r>>24)|4, byte(r>>32)
+			if err := syscall.Sendto(fd, p, 0, &syscall.SockaddrInet4{Addr: a}); err != nil {
+				return err
+			}
+			sent++
+		}
+		if now > long {
+			fmt.Printf("%.0f packets a second\n", float64(sent)/now.Seconds())
+			return nil
+		}
+	}
+	return nil
 }
 
 func serve(port int, name string, all []*conn) error {

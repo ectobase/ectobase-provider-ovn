@@ -411,6 +411,9 @@ type HostStateStatus struct {
 	// Applied is the version up to which everything that the host may read is in effect, in
 	// the kernel too. Its HostPorts count: what they do not name is closed by then.
 	Applied *Version
+	// Ports is the generation of its HostPorts that is in effect. Applied comes to that up to a minute later: it waits until the host has heard
+	// how far all else is that it reads.
+	Ports int64
 	// Ready: the host can take a VM.
 	Ready bool
 	// Message says why it is not ready, or what is wrong with single VPCs while it is.

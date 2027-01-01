@@ -71,7 +71,15 @@ func TestBalancer(t *testing.T) {
 			first = name
 		}
 	}
+	nic := f.nic(first)
 	f.gone(f.machines[first])
+	// Its interface goes after it, and has the place until then.
+	w.until("its interface is gone", func(ctx context.Context) error {
+		if err := w.central.Get(ctx, client.ObjectKeyFromObject(nic), nic); client.IgnoreNotFound(err) != nil || err == nil {
+			return fmt.Errorf("it is there: %w", err)
+		}
+		return nil
+	})
 	delete(f.machines, first)
 	delete(are, first)
 	same("one is gone")

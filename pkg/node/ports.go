@@ -42,13 +42,23 @@ type piece struct {
 	Attachment string `json:"attachment"`
 	// Idle: the interface did not need it for some time. So it takes no new connections, and is closed once it has none.
 	Idle bool `json:"idle,omitempty"`
+	// Coming: the interface is still on another host, and is about to come with a live move. Until then nobody new gets in by it.
+	Coming bool `json:"coming,omitempty"`
 }
 
 func same(a, b v1alpha1.HostPiece) bool {
 	return a.Address == b.Address && a.First == b.First && a.Ports == b.Ports && a.Giving == b.Giving && a.Endpoint == b.Endpoint
 }
 
-func (p piece) rests() bool { return p.Idle || p.State != v1alpha1.PieceOpen }
+// whole says whether a piece is an address that an interface has for itself. It never runs out of ports, and while the interface has it, it needs no others of
+// that family.
+func whole(x v1alpha1.HostPiece) bool { return x.Ports == dataplane.AllPorts }
+
+// rests: no new connection goes by it. By a whole one the VM goes in any case: it has the state Resting while the VM comes with a live move, and the VM
+// may be here already. Once it is, new ones get in from outside too: what comes here at all is up to the forwarders, and they send to open ones only.
+func (p piece) rests() bool {
+	return !whole(p.HostPiece) && (p.Idle || p.State != v1alpha1.PieceOpen)
+}
 
 func (p piece) is() v1alpha1.ClosedPiece {
 	return v1alpha1.ClosedPiece{Address: p.Address, First: p.First, Giving: p.Giving}
@@ -62,24 +72,25 @@ func (p piece) lease() (l nat.Lease, ok bool) {
 	return l, err == nil
 }
 
-// follow is what the host has to have after this word of the provider. here are the attachments of the interfaces that run here. What is open in p, and
-// not in the result, has to close before the result counts.
-func (p *ports) follow(says *v1alpha1.HostPortsSpec, here map[types.UID]string) *ports {
+// follow is what the host has to have after this word of the provider. here says which attachment of those that run here may have a piece, or "", and
+// whether that is still on another host. What is open in p, and not in the result, has to close before the result counts.
+func (p *ports) follow(says *v1alpha1.HostPortsSpec, here func(v1alpha1.HostPiece) (string, bool)) *ports {
 	next := &ports{}
 	for _, x := range says.Pieces {
-		now := piece{HostPiece: x, Attachment: here[x.Endpoint]}
+		attachment, coming := here(x)
+		now := piece{HostPiece: x, Attachment: attachment, Coming: coming}
 		closes := p == nil || x.State == v1alpha1.PieceClosing || slices.Contains(p.Closed, now.is())
 		if !closes {
 			i := slices.IndexFunc(p.Open, func(had piece) bool { return had.is() == now.is() })
 			if i < 0 {
-				if now.Attachment != "" && !says.Restored && x.State == v1alpha1.PieceOpen {
+				if now.Attachment != "" && !says.Restored && (x.State == v1alpha1.PieceOpen || whole(x)) {
 					next.Open = append(next.Open, now)
 				}
 				continue
 			}
 			had := p.Open[i]
 			now.Idle = had.Idle
-			closes = had.Attachment != now.Attachment || !same(had.HostPiece, x)
+			closes = had.Attachment != now.Attachment || !same(had.HostPiece, x) || coming && !had.Coming // it was here, and has left
 		}
 		if closes {
 			next.Closed = append(next.Closed, now.is())
@@ -88,6 +99,17 @@ func (p *ports) follow(says *v1alpha1.HostPortsSpec, here map[types.UID]string) 
 		}
 	}
 	return next
+}
+
+// arrived is p without a word of the provider: only those that are not on another host any more have come.
+func (p *ports) arrived(here func(v1alpha1.HostPiece) (string, bool)) *ports {
+	p = p.clone()
+	for i, x := range p.open() {
+		if attachment, coming := here(x.HostPiece); attachment == x.Attachment && !coming {
+			p.Open[i].Coming = false
+		}
+	}
+	return p
 }
 
 // both are the pieces that are open here and in next.
@@ -147,14 +169,45 @@ func (p *ports) open() []piece {
 
 // has says whether an interface has a piece.
 func (p *ports) has(l *leaver) bool {
-	return l.dedicated && slices.ContainsFunc(p.open(), func(x piece) bool { return x.Attachment == l.attachment })
+	return slices.ContainsFunc(p.open(), func(x piece) bool { return x.Attachment == l.attachment && (l.dedicated || whole(x.HostPiece)) })
 }
 
-// bySide are the pieces of each that the provider does not have rest. Those that do are on their way out, and nobody counts on them.
+// owns are the sides with a whole address.
+func (p *ports) owns() map[side]bool {
+	all := map[side]bool{}
+	for _, x := range p.open() {
+		if l, ok := x.lease(); ok && whole(x.HostPiece) {
+			all[side{l.Attachment, l.Address.Is4()}] = true
+		}
+	}
+	return all
+}
+
+// ownersOf are the interfaces that have a whole address here, or get one.
+func ownersOf(says *v1alpha1.HostPortsSpec, p *ports) map[types.UID]bool {
+	all := map[types.UID]bool{}
+	add := func(x v1alpha1.HostPiece) {
+		if whole(x) {
+			all[x.Endpoint] = true
+		}
+	}
+	if says != nil {
+		for _, x := range says.Pieces {
+			add(x)
+		}
+	}
+	for _, x := range p.open() {
+		add(x.HostPiece)
+	}
+	return all
+}
+
+// bySide are the pieces of each that the provider does not have rest. Those that do are on their way out, and nobody counts on them. Nor are whole
+// addresses here: they never grow.
 func (p *ports) bySide() map[side][]nat.Lease {
 	all := map[side][]nat.Lease{}
 	for _, x := range p.open() {
-		if l, ok := x.lease(); ok && x.State == v1alpha1.PieceOpen {
+		if l, ok := x.lease(); ok && x.State == v1alpha1.PieceOpen && !whole(x.HostPiece) {
 			s := side{l.Attachment, l.Address.Is4()}
 			all[s] = append(all[s], l)
 		}
@@ -162,15 +215,20 @@ func (p *ports) bySide() map[side][]nat.Lease {
 	return all
 }
 
-// here are the attachments of the interfaces that may have pieces.
-func (w *ways) here() map[types.UID]string {
-	all := map[types.UID]string{}
+// here says which attachment may have a piece: of a NATGateway only one of a VPC that leaves by it, and a whole address any. coming: it is still on
+// another host, so it has a whole one only while that rests.
+func (w *ways) here() func(v1alpha1.HostPiece) (attachment string, coming bool) {
+	all := map[types.UID]*leaver{}
 	for _, l := range w.leavers {
-		if l.dedicated {
-			all[l.endpoint] = l.attachment
-		}
+		all[l.endpoint] = l
 	}
-	return all
+	return func(x v1alpha1.HostPiece) (string, bool) {
+		l := all[x.Endpoint]
+		if l == nil || !whole(x) && (!l.dedicated || l.coming) {
+			return "", false
+		}
+		return l.attachment, l.coming
+	}
 }
 
 // reach notes what this host sends to the forwarders by, and which there are.
@@ -193,7 +251,7 @@ func (w *ways) reach(want ovnlocal.State) {
 func (w *ways) lacks() (all []string) {
 	dedicated, v6 := false, false
 	for _, l := range w.leavers {
-		if l.dedicated {
+		if l.dedicated || l.owns {
 			_, has := l.address(false)
 			dedicated, v6 = true, v6 || has
 		} else if !w.shared && !slices.Contains(all, switchedOff) {

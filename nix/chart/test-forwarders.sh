@@ -17,12 +17,19 @@
 #   out-of-date edge-3 hears nothing of that: nobody gets what is for somebody else
 #   up-to-date  edge-3 hears of it
 #   restore     a backup from before some VMs
+#   own-start   one/own gets public addresses of its own, and so does two/beside, a VM of somebody else. Both can be asked from outside
+#   own-move    one/own moves live to the other host
+#   own-works   new connections by both addresses work, from both sides, and nobody else leaves by them
+#   own-before, own-again   host-2 is cut off, and not without power: one/own starts again on host-1, with its addresses
+#   own-back    host-2 is back, and the addresses stay where they are
+#   own-end     everything is as before
 #   before-lost, lost, back, deleted   host-2 has no power: its VM starts again on host-1. Then it is back, and then it is deleted
 
 # shellcheck source=nix/chart/guests.sh
 source "$(dirname "$0")/guests.sh"
 
 machines=3
+live=true
 wait=40 # seconds until somebody else gets ports that were closed, in place of ten minutes
 outside=(203.0.113.200 2001:db8:5::200)
 
@@ -96,7 +103,7 @@ public() { kubectl -n "$1" get "ipaddresses.ovn.ectobase.dev/out-$2" -o jsonpath
 # seen VM: by which addresses and ports the outside sees 4 connections and 4 packets of the VM, for each family.
 seen() {
   local at
-  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 20000 4"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
+  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 20000 4 2> /dev/null"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
 }
 # gets_out VM: all of them are answered, and come from the addresses of its VPC.
 gets_out() {
@@ -278,6 +285,111 @@ restore() {
   [[ "$(guest one/after "/carry names")" =~ others\ map\[($new:[0-9]+)?\] ]] || fail "one/after got what is for somebody else"
   gone one/after
   gone one/new
+}
+
+# own VM: its interface, with public addresses of its own, and a group that lets everybody in at the ports from 7000 to 7999.
+own() {
+  kubectl -n "${1%/*}" apply -f - <<X
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata: {name: own-4}
+spec: {poolRef: {name: internet}, family: IPv4}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: IPAddress
+metadata: {name: own-6}
+spec: {poolRef: {name: internet}, family: IPv6}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: SecurityGroup
+metadata: {name: seven}
+spec:
+  vpcRef: {name: vpc}
+  ingress:
+  - {from: {prefix: 0.0.0.0/0}, ports: [{protocol: TCP, port: 7000, endPort: 7999}, {protocol: UDP, port: 7000, endPort: 7999}]}
+  - {from: {prefix: "::/0"}, ports: [{protocol: TCP, port: 7000, endPort: 7999}, {protocol: UDP, port: 7000, endPort: 7999}]}
+---
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NetworkInterface
+metadata: {name: ${1#*/}}
+spec: {subnetRef: {name: front}, securityGroups: [seven], publicAddresses: [own-4, own-6]}
+X
+}
+# The addresses are open at the host of the VM.
+own_open() { kubectl -n "${1%/*}" wait "networkinterfaces.ovn.ectobase.dev/${1#*/}" --for=condition=PublicAddresses --timeout=30s; }
+own_address() { kubectl -n "${1%/*}" get "ipaddresses.ovn.ectobase.dev/own-$2" -o jsonpath='{.status.address}'; }
+# leaves_by_own VM: all that it sends to the outside comes from its own addresses.
+leaves_by_own() {
+  local all
+  all=$(seen "$1")
+  [ "$(grep -c "^$(own_address "$1" 4):" <<< "$all")" = 8 ] && [ "$(grep -cF "[$(own_address "$1" 6)]:" <<< "$all")" = 8 ]
+}
+# own_set_up VM [NAME]: what each run of it needs. It answers with its name.
+own_set_up() {
+  guest "$1" "(/carry serve 7000 ${2:-${1#*/}} > /tmp/serve.log 2>&1) &"
+  own_open "$1"
+  until_ok 30 "$1 does not leave by its own addresses: $(seen "$1" | sort -u | xargs)" leaves_by_own "$1"
+}
+# The VM opens 10 connections for each family, and keeps them.
+own_connects() {
+  guest one/own "(CARRY=/tmp/out4 /carry open ${outside[0]} 7000 24000 10 > /tmp/out4.log 2>&1) &"
+  guest one/own "(CARRY=/tmp/out6 /carry open ${outside[1]} 7000 24010 10 > /tmp/out6.log 2>&1) &"
+  until_ok 20 "the connections of one/own do not work" own_goes_on
+}
+own_goes_on() { [ "$(guest one/own "CARRY=/tmp/out4 /carry ask; CARRY=/tmp/out6 /carry ask" | tr " " "\n" | awk -F= 'NF == 2 && $1 == $2' | wc -l)" = 20 ]; }
+
+own-start() {
+  # The VM of somebody else is at the same host while one/own is attacked.
+  own one/own
+  own two/beside
+  boot two/beside NetworkInterface/beside host-1 External
+  own_set_up two/beside
+  boot one/own NetworkInterface/own host-2
+  own_set_up one/own
+  own_connects
+  local vm
+  for vm in one/own two/beside; do echo "$(own_address $vm 4) $(own_address $vm 6)"; done > /run/own.addresses
+  say "one/own and two/beside have $(xargs < /run/own.addresses)"
+}
+own-move() {
+  local from to
+  from=$(object one/own | jq -r .status.host)
+  [ "$from" = host-1 ] && to=host-2 || to=host-1
+  # It says to the outside that it is there, all the time.
+  guest one/own "(/carry beat ${outside[0]} 7101 & /carry beat ${outside[1]} 7102) > /dev/null 2>&1 &"
+  sleep 2
+  ectoctl -n one move own --to cell-a --live --timeout 3m
+  object one/own | jq -e --arg to $to '.status | .host == $to and .state == "Running"' > /dev/null || fail "one/own is not on $to"
+  own_open one/own
+  sleep 3
+  guest one/own "kill \$(ps | awk '/carry beat/ && !/awk/ {print \$1}')"
+  say "one/own moved live from $from to $to"
+}
+own-works() {
+  until_ok 10 "a connection that one/own opened is gone" own_goes_on
+  leaves_by_own one/own || fail "one/own does not leave by its own addresses: $(seen one/own | sort -u | xargs)"
+  gets_out one/web || fail "one/web does not get out by the addresses of its NATGateway: $(seen one/web | sort -u | xargs)"
+  say "one/own leaves by its own addresses, what it opened goes on, and one/web leaves by those of its VPC"
+}
+own-before() {
+  [ "$(object one/own | jq -r .status.host)" = host-2 ] || own-move
+  epoch one/own > /run/own.epoch
+}
+own-again() {
+  until_ok 300 "one/own does not start again" runs one/own host-1 "$(cat /run/own.epoch)"
+  set_up one/own
+  own_set_up one/own again
+}
+own-back() {
+  until_ok 300 "host-2 does not come back" in_service host-2
+  say "host-2 is back"
+}
+own-end() {
+  local vm
+  for vm in one/own two/beside; do
+    gone $vm
+    kubectl -n "${vm%/*}" delete "networkinterfaces.ovn.ectobase.dev/${vm#*/}" ipaddresses.ovn.ectobase.dev/own-4 ipaddresses.ovn.ectobase.dev/own-6 securitygroups.ovn.ectobase.dev/seven --timeout=60s
+  done
 }
 
 # silent TENANT: how many ports of its addresses are on hosts that nobody hears of.
