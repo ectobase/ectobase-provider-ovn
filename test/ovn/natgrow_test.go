@@ -4,12 +4,17 @@
 package ovn
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -275,18 +280,68 @@ func TestGrowsUnderLoad(t *testing.T) {
 		from[who] = true
 	}
 	hangUp(all)
-	eventually(t, "the ports go back", func() error {
+	ended, seen := time.Now(), ""
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("free at each time after the connections ended:%s\n%s", seen, a.blocks())
+		}
+	})
+	var last int32
+	// A block goes back in four looks (nat.Look): it is not needed, it rests, it is empty, its wait is over. One that is still needed at
+	// the first look, as some connections are still there, begins at the third. So this takes up to a minute, and more on a busy host.
+	within(t, 12*nat.Look, "the ports go back", func() error {
 		hs, err := a.state()
+		if now := free(hs)["IPv4"]; err == nil && now != last {
+			last = now
+			seen += fmt.Sprintf(" %s: %d", time.Since(ended).Round(100*time.Millisecond), now)
+		}
 		if f := free(hs); err == nil && f["IPv4"] != 126 {
 			err = fmt.Errorf("%v are free", f)
 		}
 		return err
 	})
+	t.Logf("free at each time after the connections ended:%s", seen)
 	w.answer("the ports went back", slices.Concat(six, theirs))
 	if g.asks(server4) == "nobody" {
 		t.Error("x does not get out any more")
 	}
 	w.noLeak()
+}
+
+// blocks says of each IPv4 block that is not free what the agent has on record, and which connections of the kernel still use its ports.
+func (a *agent) blocks() string {
+	var r struct{ NAT nat.Record }
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(a.sock), "node.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	cut := regexp.MustCompile(`dst=(\S+) (?:sport=\d+ dport=(\d+)|type)`)
+	entries := strings.Split(output("lab", "on", a.host, "conntrack", "-L", "-f", "ipv4"), "\n")
+	says := &strings.Builder{}
+	fmt.Fprintf(says, "the host is up for %s\n", strings.TrimSpace(output("cut", "-d ", "-f1", "/proc/uptime")))
+	for _, l := range r.NAT.Leases {
+		if !l.Address.Is4() {
+			continue
+		}
+		var of []string
+		for _, e := range entries {
+			all := cut.FindAllStringSubmatch(e, -1)
+			if len(all) < 2 || all[len(all)-1][1] != l.Address.String() {
+				continue
+			}
+			if port, err := strconv.Atoi(all[len(all)-1][2]); err == nil && port >= int(l.First) && port <= int(l.Last) {
+				of = append(of, strings.Join(strings.Fields(e), " "))
+			}
+		}
+		fmt.Fprintf(says, "%s: of %q, rests %v, freed %v, %d connections\n", l.Block, l.Attachment, l.Rests, l.Freed, len(of))
+		for _, e := range of[:min(len(of), 5)] {
+			fmt.Fprintf(says, "    %s\n", e)
+		}
+	}
+	return says.String()
 }
 
 // A late answer, once the block that its question left by is another VM's: one that a running VM gave back, or that a VM had got

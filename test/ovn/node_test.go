@@ -84,8 +84,13 @@ func daemon(t *testing.T, name string, args ...string) *exec.Cmd {
 
 func eventually(t *testing.T, what string, f func() error) {
 	t.Helper()
+	within(t, time.Minute, what, f)
+}
+
+func within(t *testing.T, limit time.Duration, what string, f func() error) {
+	t.Helper()
 	var err error
-	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		if err = f(); err == nil {
 			return
 		}
