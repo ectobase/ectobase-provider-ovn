@@ -194,7 +194,7 @@ TLC 2.18, 4 workers, on a laptop that did other work too. `Translate` is from a 
 | `TranslateLive` | full | nothing waits for ever | pass | 273,768 | 107 s |
 | `TranslateWholeLive` | full | the same for an own address | pass | 301,208 | 110 s |
 | `TranslateVPCRunsOut` | full | `TranslateVPC`, and the wait for a forwarder ends | pass | 1,760,193 | 134 s |
-| `TranslateVPCLarge` | full | `TranslateVPC` with 3 hosts | still running | | |
+| `TranslateVPCLarge` | full | `TranslateVPC` with 3 hosts | pass | 26,107,555 | 94 min |
 | `TranslateVPCLive` | full | `TranslateVPC`: nothing waits for ever | pass | 1,756,359 | 1,499 s |
 
 
