@@ -63,6 +63,14 @@ func eventually(t *testing.T, what string, is func() bool) {
 	}
 }
 
+func TestCached(t *testing.T) {
+	s, _, ctx := open(t)
+	c, err := vswitch.Cached(ctx, s.Dir)
+	if want := (vswitch.Cache{Flows: 6, Limit: 200000, Missed: 7, Lost: 2}); err != nil || c != want {
+		t.Errorf("it is %+v, %v", c, err)
+	}
+}
+
 // A list that is not complete is an error, and never a shorter list: an agent would take away what it does not see.
 func TestListIsWholeOrAnError(t *testing.T) {
 	part := func(more byte) []byte { return []byte{0, 1, 0, more, 0, 0, 0, 0, 1, 2, 3, 4} }

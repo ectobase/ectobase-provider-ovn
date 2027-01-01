@@ -29,6 +29,7 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // The agent of a forwarder. The provider's TunnelHosts and HostPorts say which host has which ports of a public address, and pkg/forward
@@ -60,6 +61,7 @@ type Edge interface {
 	Routers() (map[bool][]forward.Hop, error)
 	Needs(hops map[bool][]forward.Hop, families map[bool]bool) (missing, better []string)
 	Dropped(ctx context.Context) (map[string]uint64, error)
+	Cached(ctx context.Context) (vswitch.Cache, error)
 }
 
 // ForwarderConfig is what a ForwarderAgent needs.

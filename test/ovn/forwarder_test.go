@@ -260,6 +260,9 @@ func TestForwarderAgent(t *testing.T) {
 	if n := w.announced(); n != 2 {
 		t.Errorf("%d routes, not 2", n)
 	}
+	if flows, limit := w.metric("cached_flows"), w.metric("cached_flows_limit"); flows == "" || limit == "" || limit == "0" {
+		t.Errorf("the metrics say that %q flows of at most %q are cached", flows, limit)
+	}
 	if got := w.metric("ready"); got != "1" {
 		t.Errorf("the metric says %q", got)
 	}

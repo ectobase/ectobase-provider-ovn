@@ -350,6 +350,11 @@ func (l *Linux) There(ctx context.Context) (bool, error) {
 	return there, err
 }
 
+// Cached is what the kernel of this machine remembers of the flows.
+func (l *Linux) Cached(ctx context.Context) (vswitch.Cache, error) {
+	return vswitch.Cached(ctx, l.RunDir)
+}
+
 // Settled returns once no packet goes by a table from before the last Write.
 func (l *Linux) Settled(ctx context.Context) error {
 	b := l.opened()

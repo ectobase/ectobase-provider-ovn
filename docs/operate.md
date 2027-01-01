@@ -247,6 +247,19 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 With 50,000 port blocks the route went 1.4 seconds after Open vSwitch had ended, and was away for about 8 seconds: 4 until all flows were in, and 4 until all had been well for long enough. Measured in a VM with 4 CPUs and 4 GB on a busy laptop.
 Nothing gets in or out by this forwarder meanwhile. So have at least two.
 
+### Leave CPUs free for Open vSwitch { #forwarder-cpus }
+
+The kernel passes a packet on by itself once it remembers the flow for its port block. Until then `ovs-vswitchd` looks at the packet, and what is too much for it is lost. So a forwarder is slow while many port blocks come into use at once, as after a restart or when another forwarder is lost.
+
+Measured with 100,000 port blocks that all began in the same second, and one CPU for the packets:
+
+| CPUs for Open vSwitch and all other programs | Packets a second in the first seconds | Full rate, about 0.9 million, after |
+|---|---|---|
+| 3 | 0.7 million | 5 to 10 seconds |
+| 1 | 0.56 million | 40 seconds |
+
+With too little CPU, Open vSwitch also lowers the number of flows that the kernel may remember, and raises it again by about 2,000 a second. The [metrics](#dedicated-metrics) show both. If `forwarder_cached_flows` stays at its limit and `forwarder_uncached_packets_lost_total` grows for more than a minute, give the machine more CPUs, or add a forwarder.
+
 ### Watch them { #dedicated-metrics }
 
 The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-out-metrics), and the controller at [its own](#pools):
@@ -262,6 +275,8 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
 | `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
 | `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping. `too_many_pings`, `too_many_icmp_errors`: [more than it passes on](#forwarder-icmp) |
+| `forwarder_cached_flows`, `forwarder_cached_flows_limit` | each forwarder | the flows that the kernel remembers, and how many Open vSwitch [allows at the moment](#forwarder-cpus) |
+| `forwarder_uncached_packets_total`, `forwarder_uncached_packets_lost_total` | each forwarder | packets that the kernel remembered no flow for, and those of them that were lost. They grow when many port blocks come into use at once |
 
 ```yaml
 groups:

@@ -83,7 +83,10 @@ func (s *Switch) control(c net.Conn) {
 	if q.Method == "revalidator/wait" && round != nil {
 		round()
 	}
-	_ = json.NewEncoder(c).Encode(map[string]any{"id": 0, "result": "", "error": nil})
+	_ = json.NewEncoder(c).Encode(map[string]any{"id": 0, "result": map[string]string{
+		"upcall/show": "system@ovs-system:\n  flows         : (current 6) (avg 3) (max 8) (limit 200000)\n  dump duration : 1ms\n  ufid enabled : true\n\n  10: (keys 6)\n",
+		"dpctl/show":  "system@ovs-system:\n  lookups: hit:90 missed:7 lost:2\n  flows: 6\n  masks: hit:120 total:3 hit/pkt:1.24\n  port 0: ovs-system (internal)\n",
+	}[q.Method], "error": nil})
 }
 
 // Restart ends all connections and forgets everything, as Open vSwitch does.
