@@ -248,6 +248,9 @@ func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Lo
 // forwarderConfig is for the agent of a forwarder. n is that of the host, if the machine is one too.
 func (o *options) forwarderConfig(api, ask client.WithWatch, connect connects, n *node.Node, log logr.Logger) node.ForwarderConfig {
 	edge := &forward.Linux{SysctlDir: o.sysctl, RunDir: o.ovn.RunDir, VRF: o.forwarder.vrf, Limits: o.forwarder.limits, Log: log.WithName("forwarder")}
+	if n != nil && o.nat.On() {
+		edge.FirstNAT, edge.LastNAT = o.nat.First, o.nat.Last
+	}
 	c := node.ForwarderConfig{
 		Name: o.forwarder.name, API: api, Ask: ask, CertFile: o.forwarder.cert,
 		Edge:     edge,
