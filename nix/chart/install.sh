@@ -44,11 +44,11 @@ etcd=(--set etcd.persistence.enabled=false --set etcd.image=registry.k8s.io/etcd
 # shellcheck disable=SC2034 # the tests use it
 way_out=(--set nat.enabled=true --set nat.interface=eth2 --set-json 'nat.addressRanges=["203.0.113.0/24","2001:db8:5::/64"]')
 core() { # RELEASE NAMESPACE FLAG...
-  helm install "$1" "$CORE/deploy/helm/ectobase" -n "$2" --create-namespace --set image.tag="$CORE_TAG" \
+  helm install "$1" "$CORE/deploy/helm/ectobase" -n "$2" --create-namespace --set-string image.tag="$CORE_TAG" \
     --set certManager.enabled=true "${etcd[@]}" "${@:3}" > /dev/null
 }
 ovn() { # NAMESPACE FLAG...
-  helm install ovn "$CHART" -n "$1" --create-namespace --set image.tag="$TAG" --set server="https://$ip:30643" \
+  helm install ovn "$CHART" -n "$1" --create-namespace --set-string image.tag="$TAG" --set server="https://$ip:30643" \
     "${etcd[@]}" "${@:2}" --wait --timeout 2m > /dev/null
 }
 
