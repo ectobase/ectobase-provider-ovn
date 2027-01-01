@@ -56,13 +56,17 @@ vswitchd)
   (
     if [ -n "$bridges" ]; then
       i=0
+      # Before the flows, so that nothing keeps it once they are there.
+      while [ $i -lt 200 ] && ! limit; do
+        i=$((i + 1))
+        sleep 0.05
+      done
       for bridge in $bridges; do
         while [ $i -lt 200 ] && ! ovs-ofctl -O OpenFlow15 dump-flows "$bridge" table=0 2>/dev/null | grep -q priority=; do
           i=$((i + 1))
           sleep 0.05
         done
       done
-      limit || true
       until ovs-vsctl --timeout=5 --no-wait remove Open_vSwitch . other_config flow-restore-wait; do sleep 0.2; done
     fi
     until limit; do sleep 1; done
