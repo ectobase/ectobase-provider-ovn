@@ -284,12 +284,15 @@ func (w *outside) noLeak() {
 }
 
 // serve lets the outside answer on port 7, with UDP and TCP, at every address: with who asked.
-func (w *outside) serve() {
-	for _, a := range []string{"0.0.0.0:7", "[::]:7"} {
+func (w *outside) serve() { serveIn(w.t, outNS, 7, "") }
+
+// serveIn has a network namespace answer on a port with who asked, and its own name.
+func serveIn(t *testing.T, ns string, port int, name string) {
+	for _, a := range []string{fmt.Sprintf("0.0.0.0:%d", port), fmt.Sprintf("[::]:%d", port)} {
 		network := map[bool]string{true: "4", false: "6"}[a[0] == '0']
 		var u *net.UDPConn
 		var l net.Listener
-		must(w.t, in(outNS, func() (err error) {
+		must(t, in(ns, func() (err error) {
 			at, err := net.ResolveUDPAddr("udp"+network, a)
 			if err != nil {
 				return err
@@ -300,8 +303,8 @@ func (w *outside) serve() {
 			l, err = net.Listen("tcp"+network, a)
 			return err
 		}))
-		w.t.Cleanup(func() { _, _ = u.Close(), l.Close() })
-		must(w.t, answerFrom(u, network == "4"))
+		t.Cleanup(func() { _, _ = u.Close(), l.Close() })
+		must(t, answerFrom(u, network == "4", name))
 		go func() {
 			for {
 				c, err := l.Accept()
@@ -315,7 +318,7 @@ func (w *outside) serve() {
 						if _, err := c.Read(b); err != nil {
 							return
 						}
-						if _, err := fmt.Fprintf(c, "%s\n", c.RemoteAddr()); err != nil {
+						if _, err := fmt.Fprintf(c, "%s%s\n", c.RemoteAddr(), name); err != nil {
 							return
 						}
 					}
@@ -326,7 +329,7 @@ func (w *outside) serve() {
 }
 
 // answerFrom answers from the address that was asked, whichever it is.
-func answerFrom(c *net.UDPConn, v4 bool) error {
+func answerFrom(c *net.UDPConn, v4 bool, name string) error {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return err
@@ -353,7 +356,7 @@ func answerFrom(c *net.UDPConn, v4 bool) error {
 			} else {
 				binary.NativeEndian.PutUint32(control[unix.CmsgLen(0)+16:], 0)
 			}
-			_, _, _ = c.WriteMsgUDPAddrPort([]byte(from.String()), control, from)
+			_, _, _ = c.WriteMsgUDPAddrPort([]byte(from.String()+name), control, from)
 		}
 	}()
 	return nil

@@ -215,7 +215,11 @@ func (p *provider) settled(a *agent) {
 		return p.client.Update(p.t.Context(), &hs)
 	})
 	a.says("that it is up to "+at, func(hs v1alpha1.HostState) bool {
-		return hs.Status.Ready && hs.Status.Applied != nil && len(hs.Status.Applied.ResourceVersion) >= len(at) && hs.Status.Applied.ResourceVersion >= at
+		if !hs.Status.Ready || hs.Status.Applied == nil {
+			return false
+		}
+		has := hs.Status.Applied.ResourceVersion
+		return len(has) > len(at) || len(has) == len(at) && has >= at // 101 is later than 99
 	})
 }
 

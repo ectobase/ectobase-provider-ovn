@@ -346,18 +346,24 @@ func (a *agent) attach(id string, number int32) (got *networkpluginv1alpha1.Atta
 
 func (a *agent) tryAttach(id string, number int32) (*networkpluginv1alpha1.AttachResponse, error) {
 	a.p.t.Helper()
+	return a.tryAttachAs(id, id, number, corev1alpha1.GrantMode_GRANT_MODE_ACTIVE)
+}
+
+// tryAttachAs attaches an interface, for a live move or not.
+func (a *agent) tryAttachAs(id, of string, number int32, mode corev1alpha1.GrantMode) (*networkpluginv1alpha1.AttachResponse, error) {
+	a.p.t.Helper()
 	n := a.p.networkOf(id)
 	b, err := ovncontext.Context{
 		Namespace: "n", VPC: ovncontext.Numbered{UID: n.vpc, Number: n.number, Name: "v"},
 		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: n.subnet, Number: n.number + 1, Name: "s"}, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"},
-		Interface: ovncontext.Numbered{UID: types.UID(id), Number: number, Name: id},
+		Interface: ovncontext.Numbered{UID: types.UID(of), Number: number, Name: of},
 		Addresses: []ovncontext.Address{{Name: "v4", Address: fmt.Sprintf("10.0.1.%d", number)}, {Name: "v6", Address: fmt.Sprintf("fd00:0:0:1::%x", number)}},
 	}.Encode()
 	must(a.p.t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return a.plugin.Attach(ctx, &networkpluginv1alpha1.AttachRequest{AttachmentId: id, Subject: subjectOf(id), Epoch: 1,
-		Mode: corev1alpha1.GrantMode_GRANT_MODE_ACTIVE, Context: b, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}})
+		Mode: mode, Context: b, AcceptedDeviceKinds: []corev1alpha1.DeviceKind{corev1alpha1.DeviceKind_DEVICE_KIND_TAP}})
 }
 
 func subjectOf(id string) *corev1alpha1.NetworkSubject {
@@ -439,24 +445,28 @@ func (a *agent) run(name string, number int32, dev *networkpluginv1alpha1.Attach
 	run(t, "ip", "-n", g.ns, "addr", "add", g.v6.String()+"/64", "dev", "eth0")
 	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", "10.0.1.1")
 	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", "fd00:0:0:1::1")
-	for _, d := range [][2]*os.File{{outside, inside}, {inside, outside}} {
-		go func() {
-			b := make([]byte, 70000)
-			for {
-				n, err := d[0].Read(b)
-				if errors.Is(err, os.ErrClosed) || errors.Is(err, unix.EBADFD) {
-					return
-				}
-				if err != nil { // it is down
-					time.Sleep(5 * time.Millisecond)
-					continue
-				}
-				_, _ = d[1].Write(b[:n])
-			}
-		}()
-	}
+	g.inner = inside
+	g.outer.Store(outside)
+	go pass(inside, g.outer.Load)
+	go pass(outside, func() *os.File { return inside })
 	g.answer()
 	return g
+}
+
+// pass hands on all packets of a tap.
+func pass(from *os.File, to func() *os.File) {
+	b := make([]byte, 70000)
+	for {
+		n, err := from.Read(b)
+		if errors.Is(err, os.ErrClosed) || errors.Is(err, unix.EBADFD) {
+			return
+		}
+		if err != nil { // it is down
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		_, _ = to().Write(b[:n])
+	}
 }
 
 // The agent as it will be: real taps, a real OVN, and the real API server.
