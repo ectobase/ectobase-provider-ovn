@@ -148,8 +148,9 @@ func TestNodeFollowsPorts(t *testing.T) {
 		})
 	}
 	// Who comes late has nothing of before: a host is told of its HostPorts before it has a VM.
-	create(t, &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: a.name}})
-	a.says("how far it is", func(hs dataplanev1alpha1.HostState) bool { return hs.Status.Applied != nil })
+	told := &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: a.name}}
+	create(t, told)
+	a.applies(told.ResourceVersion) // which takes a minute, and now and then more
 	tell(piece(1024, 1, dataplanev1alpha1.PieceOpen), piece(2048, 2, dataplanev1alpha1.PieceOpen))
 	translated(1024, 2048)
 	// At once, and not with the version, which comes up to a minute later.
