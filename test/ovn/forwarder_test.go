@@ -556,7 +556,11 @@ func TestForwarderRestored(t *testing.T) {
 	must(t, w.client.Delete(t.Context(), w.forwarder))
 	w.stop() // with the store as it was before the Forwarder
 	data := filepath.Join(w.dir, "etcd")
-	run(t, "cp", "-a", data, data+".backup")
+	backup := func() {
+		run(t, "rm", "-rf", data+".backup")
+		run(t, "cp", "-a", data, data+".backup")
+	}
+	backup()
 	w.start()
 	eventually(t, "the provider", func() error { return w.client.Get(t.Context(), client.ObjectKey{Name: "a.h1"}, &v1alpha1.HostPorts{}) })
 	w.forwarder.ResourceVersion, w.forwarder.UID = "", ""
@@ -570,11 +574,11 @@ func TestForwarderRestored(t *testing.T) {
 		return nil
 	})
 
-	restore := func(id string) time.Time {
+	restore := func(id string, away time.Duration) time.Time {
 		w.stop()
 		run(t, "rm", "-r", data)
 		run(t, "cp", "-a", data+".backup", data)
-		time.Sleep(5 * time.Second) // an outage, in which it goes on
+		time.Sleep(away) // it goes on
 		if gap := time.Since(four.last()); gap > time.Second {
 			t.Errorf("it stopped while the provider was away")
 		}
@@ -582,7 +586,7 @@ func TestForwarderRestored(t *testing.T) {
 		w.newLife(id)
 		return time.Now()
 	}
-	serves := restore("two")
+	serves := restore("two", 5*time.Second)
 	end := four.stopped(t)
 	if d := end.Sub(serves); d > 5*time.Second {
 		t.Errorf("it went on for %s after the provider served again", d)
@@ -599,21 +603,49 @@ func TestForwarderRestored(t *testing.T) {
 		t.Errorf("it says that it goes by %+v", s.Applied)
 	}
 
-	// And a restore with its object: it goes on by the old table, and then names the new life.
-	since := time.Now()
-	w.newLife("three")
+	// And a restore with its object: it goes on by the old table, and then names the new life. The controller waits 30 seconds at most for that. How long
+	// the provider was away does not matter, as it asks for the History every second, and a new life gets new feeds.
+	w.stop()
+	backup()
+	w.start()
+	// So the store is older than what the forwarder has.
+	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = pieces(1024, 2048) })
+	since := restore("three", 5*time.Second)
 	eventually(t, "it has the table of the new life", func() error {
 		if s, _, err := w.status(); err != nil || s.Applied.History != "three" {
 			return fmt.Errorf("%+v, %w", s.Applied, err)
 		}
 		return nil
 	})
-	t.Logf("the whole table of the new life after %s", time.Since(since).Round(10*time.Millisecond))
+	took := time.Since(since)
+	t.Logf("the whole table of the new life after %s", took.Round(10*time.Millisecond))
+	if took > 10*time.Second {
+		t.Error("the controller may have stopped waiting for it")
+	}
 	if gap := four.gap(since); gap > 150*time.Millisecond {
 		t.Errorf("%s without an answer", gap)
 	}
 	if _, c, _ := w.status(); c.Status != metav1.ConditionTrue {
 		t.Errorf("it is not ready: %+v", c)
+	}
+
+	// The provider comes back with the same life, after so long that client-go by itself asks only about once a minute. A new piece may not wait for that.
+	w.stop()
+	time.Sleep(95 * time.Second)
+	w.start()
+	more := w.stream(netip.AddrPortFrom(public4, 2050), server4)
+	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h1"}}, func(o client.Object) { o.(*v1alpha1.HostPorts).Spec.Pieces = pieces(1024, 2048) })
+	since = time.Now()
+	eventually(t, "the new piece works", func() error {
+		if more.last().IsZero() {
+			return errors.New("not yet")
+		}
+		return nil
+	})
+	if took := time.Since(since); took > 10*time.Second {
+		t.Errorf("a new piece works only %s after the provider was back", took)
+	} else {
+		t.Logf("a new piece works %s after the provider was back", took.Round(10*time.Millisecond))
 	}
 }
 
