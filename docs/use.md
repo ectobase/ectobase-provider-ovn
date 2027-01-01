@@ -92,7 +92,23 @@ kubectl get networkinterfaces.ovn.ectobase.dev,ipaddresses.ovn.ectobase.dev
 
 ## The way out { #way-out }
 
-A VPC is isolated: nobody outside reaches its VMs, and they reach nobody outside. A `NATGateway` opens the way out, for all its VMs. For a way in, and out, for one VM, give that VM [a public address](#own).
+A VPC is isolated: nobody outside reaches its VMs, and they reach nobody outside. There are three ways to change that:
+
+| | `NATGateway` of type [`Shared`](#shared) | `NATGateway` of type [`Dedicated`](#dedicated) | [A public address for one VM](#own) |
+|---|---|---|---|
+| It is for | all VMs of the VPC | all VMs of the VPC | one VM |
+| Others outside see | an address that VMs of other customers have too. It can change | addresses that only this VPC has. They stay the same | an address that only this VM has. It stays the same |
+| Somebody outside can open a connection | no | no | yes, if a [security group](#groups) allows it |
+| A live move | ends the connections to the outside | ends them too. New ones come from the same addresses | [ends nearly none](how-it-works/limits.md#own-move) |
+| It needs | an operator who offers it | public addresses from a pool of the operator | the same |
+| If all ports are in use | wait until others free some | name one more address | that cannot happen: the VM has all ports of its address |
+| Take it | for updates, downloads and all else that only calls others | if somebody lets in only addresses that they know | for a service on the internet, or for connections that have to outlive a live move |
+
+You can have a `NATGateway` and public addresses for some VMs in one VPC. A VM with one leaves by that, and the others by the `NATGateway`.
+
+### Shared with others { #shared }
+
+This lets all VMs of the VPC out:
 
 ```yaml
 apiVersion: ovn.ectobase.dev/v1alpha1
@@ -109,7 +125,7 @@ kubectl wait natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeo
 ```
 
 Then they reach public addresses, with IPv4 and IPv6, by TCP, UDP and ping. It is in effect within seconds, also for VMs that run. The operator decides whether
-the [hosts offer it](install.md#way-out).
+there is [this way out](install.md#way-out).
 
 - **The outside sees an address that other VMs have too**, of other customers among them. It can change when the VM moves. So do not let anybody trust it.
   For an address that is only yours, take the type [`Dedicated`](#dedicated).
