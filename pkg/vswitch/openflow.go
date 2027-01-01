@@ -129,7 +129,7 @@ func (c *Conn) read() {
 				c.missed++
 				c.mu.Unlock()
 			}
-		default:
+		case typeError, typeMultipart + 1, typeBarrier + 1, typeBundleControl: // all else, such as its hello, has a number of its own, which may be that of a question
 			c.mu.Lock()
 			to := c.waiting[xid]
 			c.mu.Unlock()

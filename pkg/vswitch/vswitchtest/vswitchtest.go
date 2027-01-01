@@ -138,6 +138,7 @@ func (s *Switch) openFlow(c net.Conn) {
 	say := func(kind byte, xid, body []byte) {
 		_, _ = c.Write(slices.Concat([]byte{6, kind, byte((8 + len(body)) >> 8), byte(8 + len(body))}, xid, body))
 	}
+	say(0, []byte{0, 0, 0, 1}, nil) // it says hello with a number of its own, which may be that of a question
 	for {
 		head := make([]byte, 8)
 		if _, err := io.ReadFull(c, head); err != nil {
