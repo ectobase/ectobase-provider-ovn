@@ -193,7 +193,7 @@ func (w *ownWorld) comesToNobody(what string, all ...netip.Addr) {
 	t.Helper()
 	const body = "for nobody"
 	wire, sniffers := sniff(t, "h1", "pub0", body), map[string]func() (int, int){}
-	for _, g := range []*vm{w.e, w.x} {
+	for _, g := range []*vm{w.e, w.f, w.x} {
 		sniffers[g.ns] = sniff(t, g.ns, "eth0", body)
 	}
 	n := 0
@@ -909,17 +909,19 @@ func TestOwnAddressEndsAfterMove(t *testing.T) {
 }
 
 // Of a VM in a VPC with shared NAT, only IPv4 has an address of its own. Its IPv6 still leaves by the host, and so does all of another VM of that VPC. Then the
-// VPC is isolated, and nothing is left but that address.
+// VPC is isolated, and nothing is left but that address. Of a VM in a VPC with a NATGateway only IPv6 has one.
 func TestOwnAddressOfOneFamily(t *testing.T) {
 	w := &ownWorld{edgeWorld: newEdgeWorld(t, false, natFlags(8, time.Second)...)}
 	w.dump()
 	w.x = w.host.guest(otherNetwork, "x", 11)
 	y := w.host.guest(otherNetwork, "y", 12)
-	w.allows(otherNetwork, v1alpha1.GroupRule{Prefix: "0.0.0.0/0"}, v1alpha1.GroupRule{Prefix: "::/0"})
-	w.joins(w.x, "open")
-	w.joins(y, "open")
-	serveIn(t, w.x.ns, callPort, " "+w.x.ns)
-	serveIn(t, y.ns, callPort, " "+y.ns)
+	for _, n := range []network{theNetwork, otherNetwork} {
+		w.allows(n, v1alpha1.GroupRule{Prefix: "0.0.0.0/0"}, v1alpha1.GroupRule{Prefix: "::/0"})
+	}
+	for _, g := range []*vm{w.e, w.f, w.x, y} { // so it is not the group that keeps somebody out
+		w.joins(g, "open")
+		serveIn(t, g.ns, callPort, " "+g.ns)
+	}
 	w.says(true)
 	for _, g := range []*vm{w.e, w.x, y} {
 		g.getsOut()
@@ -933,7 +935,8 @@ func TestOwnAddressOfOneFamily(t *testing.T) {
 
 	const body = "from whom?"
 	count := sniff(t, "h1", "pub0", body)
-	// asks sends something from a VM to both families, and returns as whom the outside sees it.
+	piece := func(a netip.Addr, port uint16) string { return fmt.Sprintf("%s from %d on", a, port/64*64) }
+	// asks sends something from a VM to both families, and returns as whom the outside sees it, with the piece if it is an address of the NATGateway.
 	asks := func(g *vm) (as [2]string) {
 		for i, to := range []netip.Addr{server4, server6} {
 			w.out.forget()
@@ -942,7 +945,10 @@ func TestOwnAddressOfOneFamily(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			as[i] = "nobody"
 			if seen := w.out.seen(func(p packet) bool { return p.to == netip.AddrPortFrom(to, 1003) }); len(seen) > 0 {
-				as[i] = seen[0].from.Addr().String()
+				from := seen[0].from
+				if as[i] = from.Addr().String(); from.Addr() == public4 || from.Addr() == public6 {
+					as[i] = piece(from.Addr(), from.Port())
+				}
 			}
 		}
 		return as
@@ -960,7 +966,7 @@ func TestOwnAddressOfOneFamily(t *testing.T) {
 	}
 	check("shared NAT", w.x, [2]string{ownOfX.v4.String(), host6}, 1)
 	check("shared NAT", y, [2]string{host4, host6}, 0)
-	check("shared NAT of another VPC", w.e, [2]string{public4.String(), public6.String()}, 2)
+	check("shared NAT of another VPC", w.e, [2]string{piece(public4, 1024), piece(public6, 1024)}, 2)
 	if got := w.x.asks(server6); !strings.HasPrefix(got, "["+host6+"]:") {
 		t.Errorf("x asks with IPv6 as %q", got)
 	}
@@ -976,4 +982,20 @@ func TestOwnAddressOfOneFamily(t *testing.T) {
 	y.getsOut()
 	check("shared NAT again", w.x, [2]string{ownOfX.v4.String(), host6}, 1)
 	check("shared NAT again", y, [2]string{host4, host6}, 0)
+
+	// e and x have the same private addresses, and each has an own one of another family. The pieces of e for IPv6 are still there.
+	w.has(slices.Concat(pieces(1024, 2048), ownOfX.pieces("x", 7, v1alpha1.PieceOpen)[:1], ownOfE.pieces("e", 8, v1alpha1.PieceOpen)[1:])...)
+	eventually(t, "e has its address", func() error {
+		_, who, err := callsOwn(t, "udp", server6, netip.AddrPortFrom(ownOfE.v6, callPort))
+		if err == nil && !strings.HasSuffix(who, " "+w.e.ns) {
+			err = fmt.Errorf("it hears %q", who)
+		}
+		return err
+	})
+	w.settled(w.host)
+	w.f.leavesBy(2048)
+	check("NATGateway", w.e, [2]string{piece(public4, 1024), ownOfE.v6.String()}, 2)
+	check("NATGateway", w.f, [2]string{piece(public4, 2048), piece(public6, 2048)}, 2)
+	check("NATGateway of another VPC", w.x, [2]string{ownOfX.v4.String(), host6}, 1)
+	w.comesToNobody("NATGateway", public4, public6, ownOfE.v4, w.e.v4, w.e.v6, w.f.v4, w.f.v6)
 }
