@@ -332,6 +332,13 @@ only_t1() {
   now=$(whom $fresh)
   grep -q t1 <<< "$now" && ! grep -q 'nobody\|refused\|t2\|t3' <<< "$now"
 }
+# all_three: new connections get to each target, with TCP and UDP and at both addresses. Central says that a target is healthy before the
+# host of the client has it, and each of these four is a check of its own.
+all_three() {
+  fresh=$((${fresh:-22975} + 25))
+  now=$(whom $fresh)
+  [ "$(grep t1 <<< "$now" | grep t2 | grep -c t3)" = 4 ] && ! grep -q 'nobody\|refused' <<< "$now"
+}
 # each WORDS: every connection of the client is with the one that it began with.
 each() {
   local said
@@ -379,6 +386,7 @@ Y
   boot one/t3 NetworkInterface/t3 host-2 External
   for n in t1 t2 t3; do serves one/$n; done
   until_ok 60 "the targets do not get healthy" healthy 3
+  until_ok 30 "the targets are healthy, and new connections do not get to all of them" all_three
   is_ready True || fail "the load balancer is not ready"
 
   # The client of host-2 and that of host-1 have the same addresses and use the same ports.
@@ -419,6 +427,7 @@ $before"
   # shellcheck disable=SC2015 # fail does not come back
   grep -q 't2=t2' <<< "$now" && ! grep -q 't2=nobody' <<< "$now" || fail "the target is back on its host, and what it sends does not get through: $now"
   each ask "it sent first, and then the client"
+  until_ok 30 "the targets are healthy, and new connections do not get to all of them" all_three
   now=$(whom 21000)
   [ "$now" = "$before" ] || fail "after the moves the hosts choose
 $now
@@ -451,6 +460,7 @@ balancer-back() {
     serves one/$n
   done
   until_ok 60 "the targets do not come back" healthy 3
+  until_ok 30 "the targets are healthy, and new connections do not get to all of them" all_three
   now=$(whom 21000)
   [ "$now" = "$(cat /run/balancer.whom)" ] || fail "the targets are back, and the client gets
 $now
