@@ -33,8 +33,22 @@ func TestPublicPort(t *testing.T) {
 	} {
 		s := ovnlocal.State{Hosts: c.hosts, VPCs: map[types.UID]ovnlocal.VPC{
 			"v": {VPCStateSpec: v1alpha1.VPCStateSpec{NAT: c.nat, MTU: 1422}}, "w": {VPCStateSpec: v1alpha1.VPCStateSpec{MTU: 1300}}}}
-		if got := publicPort("h", s); got != c.want {
+		if got := publicPort("h", s, nil); got != c.want {
 			t.Errorf("%s: %+v, not %+v", c.name, got, c.want)
+		}
+		// With an address of its own, one interface is enough, whatever its VPC is.
+		v := s.VPCs["v"]
+		v.Endpoints = map[string]v1alpha1.EndpointSpec{"i": {}}
+		s.VPCs["v"] = v
+		want := c.want
+		if c.nat != v1alpha1.NATDedicated {
+			want = is
+		}
+		if got := publicPort("h", s, map[types.UID]bool{"i": true}); got != want {
+			t.Errorf("%s, and an interface has an address of its own: %+v, not %+v", c.name, got, want)
+		}
+		if got := publicPort("h", s, map[types.UID]bool{"j": true}); got != c.want {
+			t.Errorf("%s, and an interface of a VPC that is not here has one: %+v, not %+v", c.name, got, c.want)
 		}
 	}
 }

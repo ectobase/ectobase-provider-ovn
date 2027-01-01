@@ -16,6 +16,7 @@ import (
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
@@ -67,7 +68,7 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	for _, m := range want.Mappings {
 		piece := r != nil && slices.ContainsFunc(r.Ports.open(), func(x piece) bool {
 			l, ok := x.lease()
-			return ok && l.Block == m.Block && l.Rests == m.Rests && slices.Contains(want.Dedicated, m.VPC)
+			return ok && l.Block == m.Block && l.Rests == m.Rests && (m.Whole() || slices.Contains(want.Dedicated, m.VPC)) && m.In == (m.Whole() && x.State == v1alpha1.PieceOpen)
 		})
 		if !piece && (r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
 			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests
@@ -174,6 +175,8 @@ type waysHost struct {
 	says      *v1alpha1.HostPortsSpec
 	hosts     map[string]v1alpha1.TunnelHostSpec
 	between   func() // while the agent waits for OVN
+	// comes are the VMs that are about to come with a live move.
+	comes map[string]bool
 }
 
 type vmOfWays struct {
@@ -214,10 +217,17 @@ func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
 			want.VPCs[vm.vpc] = v
 		}
 		i, _, _ := strings.Cut(id, "#")
-		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: &v1alpha1.Place{Host: "c.h", Attachment: id}}
+		at := &v1alpha1.Place{Host: "c.h", Attachment: id}
+		if h.comes[id] {
+			at = &v1alpha1.Place{Host: "a.h", Attachment: "there"}
+			next := h.rec.clone()
+			next.Attachments[id] = attachment{Context: ovncontext.Context{Interface: ovncontext.Numbered{UID: types.UID("i-" + i)}}, Moved: true}
+			must(h.t, h.commitLocked(next))
+		}
+		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: at}
 		want.Taps[id] = "tap-" + id
 	}
-	want.Public.Host = publicPort("c.h", want)
+	want.Public.Host = publicPort("c.h", want, ownersOf(h.says, h.rec.Ports))
 	if w := h.beginWays(h.t.Context(), &want, h.says); w != nil {
 		if h.between != nil {
 			h.between()
@@ -487,7 +497,7 @@ func TestIsolatedVPC(t *testing.T) {
 	// One that this agent does not know is no way out either.
 	want := ovnlocal.State{VPCs: map[types.UID]ovnlocal.VPC{"v": {VPCStateSpec: v1alpha1.VPCStateSpec{NAT: "Later"},
 		Endpoints: map[string]v1alpha1.EndpointSpec{"i": {VPC: "v", Place: &v1alpha1.Place{Host: "c.h", Attachment: "a"}}}}}, Taps: map[string]string{"a": "tap-a"}}
-	if all := h.leavers(want); len(all) > 0 {
+	if all := h.leavers(want, nil); len(all) > 0 {
 		t.Errorf("%+v gets out", all[0])
 	}
 }

@@ -647,7 +647,7 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 			want.VPCs[uid] = v
 		}
 	}
-	want.Public.Host = publicPort(n.cfg.Host, want)
+	want.Public.Host = publicPort(n.cfg.Host, want, ownersOf(s.ports, n.rec.Ports))
 	if n.cfg.Forwarder != nil {
 		want.Public.Forwarder = n.cfg.Forwarder()
 	}

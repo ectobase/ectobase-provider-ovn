@@ -49,6 +49,9 @@ func TestFollowPorts(t *testing.T) {
 	larger.First, larger.Ports = 1024, 128
 	others.Endpoint = "j"
 	again.Giving = 8
+	all := x
+	all.First, all.Ports = 0, dataplane.AllPorts
+	rests := is(all, v1alpha1.PieceResting)
 	here := map[types.UID]string{"i": "one"}
 	for what, c := range map[string]struct {
 		has      *ports
@@ -65,6 +68,10 @@ func TestFollowPorts(t *testing.T) {
 		"one that has to close":                       {has: had(of(x)), here: here, says: []v1alpha1.HostPiece{is(x, v1alpha1.PieceClosing)}, closed: []v1alpha1.HostPiece{x}},
 		"one that has to close, and was never open":   {has: had(), here: here, says: []v1alpha1.HostPiece{is(x, v1alpha1.PieceClosing)}, closed: []v1alpha1.HostPiece{x}},
 		"a new one that rests":                        {has: had(), here: here, says: []v1alpha1.HostPiece{is(x, v1alpha1.PieceResting)}},
+		"a whole one that rests":                      {has: had(), here: here, says: []v1alpha1.HostPiece{rests}, open: []piece{of(rests)}},
+		"a whole one that does not rest any more":     {has: had(of(rests)), here: here, says: []v1alpha1.HostPiece{all}, open: []piece{of(all)}},
+		"a whole one that goes":                       {has: had(of(rests)), here: here},
+		"restored: a whole one that rests":            {has: had(), here: here, restored: true, says: []v1alpha1.HostPiece{rests}},
 		"one that is not named any more":              {has: had(of(x)), here: here},
 		"the same ports with another giving":          {has: had(of(x)), here: here, says: []v1alpha1.HostPiece{again}, open: []piece{of(again)}},
 		"the same ports, and more":                    {has: had(of(x)), here: here, says: []v1alpha1.HostPiece{larger}, closed: []v1alpha1.HostPiece{larger}},
@@ -83,12 +90,13 @@ func TestFollowPorts(t *testing.T) {
 		"restored: one that has to close":             {has: had(of(x)), here: here, restored: true, says: []v1alpha1.HostPiece{is(x, v1alpha1.PieceClosing)}, closed: []v1alpha1.HostPiece{x}},
 		"restored: one that is of before its restart": {here: here, restored: true, says: []v1alpha1.HostPiece{x}, closed: []v1alpha1.HostPiece{x}},
 	} {
-		got := c.has.follow(&v1alpha1.HostPortsSpec{Restored: c.restored, Pieces: c.says}, c.here)
+		here := func(x v1alpha1.HostPiece) (string, bool) { return c.here[x.Endpoint], false }
+		got := c.has.follow(&v1alpha1.HostPortsSpec{Restored: c.restored, Pieces: c.says}, here)
 		if want := (&ports{Open: c.open, Closed: closedOf(c.closed...)}); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v, not %+v", what, got, want)
 		}
 		// Said once more, it changes nothing.
-		if more := got.follow(&v1alpha1.HostPortsSpec{Restored: c.restored, Pieces: c.says}, c.here); !reflect.DeepEqual(got, more) {
+		if more := got.follow(&v1alpha1.HostPortsSpec{Restored: c.restored, Pieces: c.says}, here); !reflect.DeepEqual(got, more) {
 			t.Errorf("%s: the second time it is %+v, not %+v", what, more, got)
 		}
 		// What is open before and after never closes in between.
