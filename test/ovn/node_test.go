@@ -157,7 +157,12 @@ func newProvider(t *testing.T, flags ...string) *provider {
 			&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: name}},
 			&v1alpha1.HostState{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostStateSpec{VPCs: []types.UID{theVPC, otherNetwork.vpc}}})
 		p.rename(h, name)
-		t.Cleanup(func() { p.rename(h, h) })
+		t.Cleanup(func() {
+			p.rename(h, h)
+			if left := left(h); left != "" { // said here, and not by the next test that looks
+				t.Errorf("left on %s:\n%s", h, left)
+			}
+		})
 		run, state := "/run/lab/hosts/"+h, filepath.Join(p.dir, h)
 		a := &agent{p: p, host: h, name: name, sock: filepath.Join(state, "s"), flags: []string{
 			"--host=" + name, "--tunnel-address=" + at, p.server[0], p.server[1],
@@ -278,7 +283,7 @@ func (a *agent) clean() {
 			}
 		}
 	}
-	for _, table := range []string{"Logical_Switch", "Logical_Router", "DHCP_Options"} {
+	for _, table := range []string{"Logical_Switch", "Logical_Router", "DHCP_Options", "Port_Group"} {
 		output("lab", "on", a.host, "ovn-nbctl", "--all", "destroy", table)
 	}
 }

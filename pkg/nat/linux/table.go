@@ -107,6 +107,11 @@ func (m vm) own() *nat.Mapping {
 	return nil
 }
 
+// turned: its new connections go by ports of an address behind the forwarders.
+func (m vm) turned() bool {
+	return m.own() == nil && slices.ContainsFunc(m.blocks, func(b nat.Mapping) bool { return b.Public && !b.Rests })
+}
+
 // chain is the name of the one that translates for it.
 func (m vm) chain() string {
 	return fmt.Sprintf("vpc%d-%s", m.VPC, strings.ReplaceAll(m.Inner.String(), ":", "_"))
@@ -259,6 +264,16 @@ func (t *Translator) table(want nat.State) *table {
 		v4     bool
 		l3, to string
 	}{{true, "ip", "4"}, {false, "ip6", "6"}}
+	// A VPC that goes over from the one way to the other has both for a while, and so may a VM of it. What is new goes by the way of the VM, and what it has open by that of the
+	// connection (also UDP without an answer, which is not established): turned are the VMs whose way is by the forwarders, and edges and ours the addresses of each way.
+	between := func(f func(nat.Mapping) bool) []nat.Mapping {
+		return slices.DeleteFunc(slices.Clone(want.Mappings), func(m nat.Mapping) bool { return !slices.Contains(mixed, m.VPC) || m.Whole() || !f(m) })
+	}
+	edges, ours := between(func(m nat.Mapping) bool { return m.Public }), between(func(m nat.Mapping) bool { return !m.Public })
+	if len(edges) == 0 {
+		ours = nil
+	}
+	turned := slices.DeleteFunc(slices.Clone(vms), func(m vm) bool { return !slices.Contains(mixed, m.VPC) || !m.turned() })
 	var rest []vm // those that only keep what they have open
 	for _, m := range vms {
 		if m.ports() == 0 {
@@ -288,6 +303,19 @@ func (t *Translator) table(want nat.State) *table {
 		}))
 		if len(owners) > 0 {
 			set("owners"+n, "ifname . "+kind, joined(family(owners, func(m vm) netip.Addr { return m.Inner }, v4), at))
+		}
+		if len(edges) > 0 {
+			of := func(all []nat.Mapping) string {
+				var addresses []netip.Addr
+				for _, m := range family(all, func(m nat.Mapping) netip.Addr { return m.Address }, v4) {
+					addresses = append(addresses, m.Address)
+				}
+				slices.SortFunc(addresses, netip.Addr.Compare)
+				return joined(slices.Compact(addresses), netip.Addr.String)
+			}
+			set("turned"+n, "ifname . "+kind, joined(family(turned, func(m vm) netip.Addr { return m.Inner }, v4), at))
+			set("edges"+n, kind, of(edges))
+			set("ours"+n, kind, of(ours))
 		}
 		// Who opens many connections (busy). It is there for two looks of the agent.
 		p("\tset busy%s { type mark . %s; flags dynamic, timeout; timeout 1s; size 65536; }", n, kind)
@@ -329,6 +357,14 @@ func (t *Translator) table(want nat.State) *table {
 	}
 	if len(mixed) > 0 {
 		p("\t\tct reply zone >= %d meta mark set iifname map { %s }", ovnlocal.FirstZone, strings.Join(devices(mixed, edgeOf), ", "))
+	}
+	if len(edges) > 0 {
+		to := func(mark func(int) uint32) string { return strings.Join(devices(mixed, mark), ", ") }
+		for _, f := range both {
+			p("\t\tiifname . %s saddr @turned%s meta mark set iifname map { %s }", f.l3, f.to, to(edgeOf))
+			p("\t\tct status confirmed ct reply %s daddr @edges%s meta mark set iifname map { %s }", f.l3, f.to, to(edgeOf))
+			p("\t\tct status confirmed ct reply %s daddr @ours%s meta mark set iifname map { %s }", f.l3, f.to, to(markOf))
+		}
 	}
 	if hasPublic {
 		// A forwarder may have an old table, and then this is for a connection that nobody has here. Only the looks of the forwarders, and the answers
@@ -484,7 +520,7 @@ func (t *Translator) table(want nat.State) *table {
 		}
 		s.Reset()
 		// It sees only the first packet of each connection.
-		if ports := m.ports(); m.own() == nil && (ports < t.MaxPorts || slices.Contains(dedicated, m.VPC)) { // of dedicated NAT, only the provider knows the most
+		if ports := m.ports(); m.own() == nil && (ports < t.MaxPorts || slices.Contains(dedicated, m.VPC) || m.turned()) { // of a public address, only the provider knows the most
 			rate, burst := busyAt(ports)
 			p("\t\tlimit rate over %d/second burst %d packets update @busy%s { meta mark . %s saddr }", rate, burst, n, l3)
 		}
@@ -518,11 +554,11 @@ func (t *Translator) table(want nat.State) *table {
 	return r
 }
 
-// byForwarders are the VPCs with something that goes by the forwarders: all of it, or only the VMs with a whole address.
+// byForwarders are the VPCs with something that goes by the forwarders: all of it, or only some VMs.
 func byForwarders(want nat.State) []int {
 	_, all := kinds(want)
 	for _, m := range want.Mappings {
-		if m.Whole() && !slices.Contains(all, m.VPC) {
+		if (m.Whole() || m.Public) && !slices.Contains(all, m.VPC) {
 			all = append(all, m.VPC)
 		}
 	}

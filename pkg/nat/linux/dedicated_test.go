@@ -163,6 +163,79 @@ func TestTableWhole(t *testing.T) {
 	}
 }
 
+// A VPC that goes over from the address of the host to public ones. The VM a has a public piece, and its block of the host rests. With b it is the other way round, and c has
+// only a block. Another VPC leaves by the host as ever.
+func TestTableTurned(t *testing.T) {
+	tr := &Translator{Config: nat.Config{Interface: "bond0", MaxPorts: 64}}
+	a, b, c := netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("10.0.0.6"), netip.MustParseAddr("10.0.0.7")
+	host, public := netip.MustParseAddr("203.0.113.1"), netip.MustParseAddr("198.51.100.1")
+	at := func(a netip.Addr, first uint16) nat.Block {
+		return nat.Block{Address: a, First: first, Last: first + 63}
+	}
+	state := nat.State{VPCs: []int{1, 2}, Public: nat.Public{Device: "pub0"}, Mappings: []nat.Mapping{
+		{VPC: 1, Inner: a, Block: at(host, 40000), Rests: true}, {VPC: 1, Inner: a, Block: at(public, 1024), Public: true},
+		{VPC: 1, Inner: b, Block: at(host, 40064)}, {VPC: 1, Inner: b, Block: at(public, 2048), Public: true, Rests: true},
+		{VPC: 1, Inner: c, Block: at(host, 40128)}, {VPC: 2, Inner: a, Block: at(host, 40192)}}}
+	got := tr.table(state).whole()
+	for name, lines := range map[string][]string{
+		"marks": {
+			`meta mark set iifname map { "ovnout1" : 0x5ec00001, "ovnout2" : 0x5ec00002 }`,
+			`iifname . ip saddr @turned4 meta mark set iifname map { "ovnout1" : 0x5ec10001 }`,
+			`ct status confirmed ct reply ip daddr @edges4 meta mark set iifname map { "ovnout1" : 0x5ec10001 }`,
+			`ct status confirmed ct reply ip daddr @ours4 meta mark set iifname map { "ovnout1" : 0x5ec00001 }`,
+			`iifname "pub0" meta mark set 0`,
+			`iifname "pub0" ct direction reply ct state established,related meta mark set ct original zone map { 64512 : 0x5ec10001 }`,
+			`iifname "pub0" accept`,
+			`iifname != "ovnout*" ct direction reply meta mark set ct original zone map { 64512 : 0x5ec00001, 64513 : 0x5ec00002 }`,
+		},
+		"forward":       {`meta mark { 0x5ec10001 } oifname != "pub0" goto refuse`, `meta mark != { 0x5ec10001 } oifname != "bond0" goto refuse`},
+		"vpc1-10.0.0.5": {`limit rate over 1/second burst 16 packets update @busy4 { meta mark . ip saddr }`, `meta l4proto @protocols snat ip to 198.51.100.1:1024-1087`},
+		"vpc1-10.0.0.6": {`meta l4proto @protocols snat ip to 203.0.113.1:40064-40127`},
+		"vpc1-10.0.0.7": {`meta l4proto @protocols snat ip to 203.0.113.1:40128-40191`},
+		"vpc2-10.0.0.5": {`meta l4proto @protocols snat ip to 203.0.113.1:40192-40255`},
+	} {
+		have, last := chainOf(t, got, name), -1
+		for _, l := range lines {
+			i := slices.Index(have, l)
+			if i <= last { // in this order
+				t.Errorf("the chain %s lacks: %s\n%s", name, l, strings.Join(have, "\n"))
+			}
+			last = i
+		}
+		if n := strings.Count(strings.Join(have, "\n"), "snat"); name != "marks" && name != "forward" && n != 1 {
+			t.Errorf("the chain %s has %d ways out:\n%s", name, n, strings.Join(have, "\n"))
+		}
+	}
+	for _, l := range []string{
+		`set turned4 { type ifname . ipv4_addr; elements = { "ovnout1" . 10.0.0.5 }; }`, `set turned6 { type ifname . ipv6_addr; }`,
+		`set edges4 { type ipv4_addr; elements = { 198.51.100.1 }; }`, `set ours4 { type ipv4_addr; elements = { 203.0.113.1 }; }`,
+	} {
+		if !strings.Contains(got, "\t"+l+"\n") {
+			t.Errorf("the table lacks: %s\n%s", l, got)
+		}
+	}
+	alone := state
+	alone.Mappings = []nat.Mapping{state.Mappings[4], state.Mappings[5]}
+	for _, s := range []string{"turned", "edges", "ours4", "confirmed"} {
+		if strings.Contains(tr.table(alone).whole(), s) {
+			t.Errorf("a host where no VPC goes over has %s", s)
+		}
+	}
+
+	rules := rulesOf(state, "bond0")
+	for _, r := range []struct {
+		from  string
+		mark  uint32
+		table int
+	}{{"bond0", markOf(1), int(markOf(1))}, {"pub0", edgeOf(1), int(markOf(1))}, {"ovnout1", edgeOf(1), forwarders}, {"bond0", markOf(2), int(markOf(2))}} {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(rules)), func(h *netlink.Rule) bool {
+			return h.Priority == toVM && h.IifName == r.from && h.Mark == r.mark && h.Table == r.table
+		}) {
+			t.Errorf("there is no rule %+v", r)
+		}
+	}
+}
+
 // The policy routes of both kinds.
 func TestRulesDedicated(t *testing.T) {
 	shared := rulesOf(nat.State{VPCs: []int{1}}, "bond0")

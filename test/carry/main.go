@@ -18,7 +18,7 @@
 //	carry named ADDRESS PORT FIRST N NAME   sends NAME from N UDP ports each second. NAME has to be all that comes back
 //	carry names                       says how many answers named got, and which others than its own
 //	carry beat ADDRESS PORT           sends a UDP packet every 10 ms, from one port
-//	carry new ADDRESS PORT LISTEN     sends one every 50 ms, each from another port, and hears at the port LISTEN what beat sends
+//	carry new ADDRESS PORT LISTEN [MS]  sends one every 50 ms, or MS, each from another port, and hears at the port LISTEN what beat sends
 //	carry gap                         has new end, and say for how long it heard nothing from beat, and for how long nobody answered
 //	carry flood ADDRESS PORT SECONDS RATE  sends so many UDP packets a second, from random addresses of 198.18.0.0/15
 //
@@ -140,7 +140,9 @@ func run(args []string) error {
 	case word == "beat" && len(args) == 3:
 		return beats(args[1], number(2))
 	case word == "new" && len(args) == 4:
-		return fresh(args[1], number(2), number(3))
+		return fresh(args[1], number(2), number(3), between)
+	case word == "new" && len(args) == 5:
+		return fresh(args[1], number(2), number(3), time.Duration(number(4))*time.Millisecond)
 	case word == "flood" && len(args) == 5:
 		return flood(args[1], number(2), time.Duration(number(3))*time.Second, number(4))
 	case (word == "gap" || word == "freeze" || word == "ask" || word == "push" || word == "heard" || word == "names") && len(args) == 1:
@@ -381,7 +383,7 @@ func beats(address string, port int) error {
 
 // fresh has somebody new ask all the time. A port comes again only after 500 s: until then the machines on the way may take it for the same.
 // Two of these can run at once, one with an even port to hear at, and one with an odd one.
-func fresh(address string, port, at int) error {
+func fresh(address string, port, at int, every time.Duration) error {
 	const ports = 10000
 	first := 10000 + at%2*ports
 	var mu sync.Mutex
@@ -423,7 +425,7 @@ func fresh(address string, port, at int) error {
 					q.answered = err == nil
 				}()
 			}
-			time.Sleep(time.Until(q.at.Add(between)))
+			time.Sleep(time.Until(q.at.Add(every)))
 		}
 	}()
 	return listen(control, func(_ string, out io.Writer) bool {

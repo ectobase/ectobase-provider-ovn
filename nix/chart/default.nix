@@ -186,7 +186,7 @@ rec {
 
   # The machines of make test-forwarders. Each has one network to the hosts, where the tunnels are, and one to the router (10.3.0.0/24
   # and fd03::/64). The router is the outside too: its address 203.0.113.200 and 2001:db8:5::200 answers, on port 7000 with who asks, on
-  # 7001 also late, and on 80 with a large file.
+  # 7001 also late, and on 80 with a large file. It has that in the network in which the hosts get out, so it is the same for both ways.
   #
   #   edge1   a node of the Kubernetes, with the chart
   #   edge2   a router with Podman, edge3 one with Docker: deploy/router
@@ -209,14 +209,11 @@ rec {
   router = { ... }: {
     virtualisation = {
       memorySize = 384;
-      vlans = [ 3 ];
+      vlans = [ 3 2 ];
     };
     networking = {
       interfaces.eth1 = transit 254;
-      interfaces.lo = {
-        ipv4.addresses = [ { address = "203.0.113.200"; prefixLength = 32; } ];
-        ipv6.addresses = [ { address = "2001:db8:5::200"; prefixLength = 128; } ];
-      };
+      interfaces.eth2 = public 200;
       firewall.enable = false;
     };
     boot.kernel.sysctl = {

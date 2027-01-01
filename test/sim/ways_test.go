@@ -37,7 +37,7 @@ func natConfig(blocks int) nat.Config {
 		StartPorts: 64, MaxPorts: 256, VMsPerHost: 4, Wait: 20 * time.Second, Idle: 15 * time.Second}
 }
 
-// behind is how long OVN may have the old way out of a VPC while a VM already leaves by new pieces: the host opens those first, so that the VM does not wait for OVN.
+// behind is how long a host may need until the translator and OVN have the same way out of a VPC: it opens new ports before OVN knows of the change, so that the VM does not wait for it.
 // Each pass of the agent fails now and then here, and the next one comes some seconds later.
 const behind = 20 * time.Second
 
@@ -51,9 +51,7 @@ type ways struct {
 
 	applied bool
 	rules   []nat.Mapping
-	pieces  map[int]bool          // the VPCs that never leave by the addresses of the host
-	turned  map[types.UID]bool    // the VPCs of which OVN knows that as well
-	ahead   map[string]time.Time  // since when a VM leaves by pieces and OVN does not know it yet
+	ahead   map[string]time.Time  // since when new connections of a VM go by public ports and OVN has the host as the way out
 	to      []nat.Forwarder       // where those go
 	open    map[nat.Block]traffic // the connections by a block
 
@@ -67,6 +65,8 @@ type traffic struct {
 	who  string
 	n    int
 	from nat.From
+	// public: by one of a public address, and not of the host: porttest.Net knows who may have that.
+	public bool
 }
 
 type use struct {
@@ -74,12 +74,9 @@ type use struct {
 	at  time.Time
 }
 
-// byForwarder says whether a block of a VPC is of a public address, and not of the host: porttest.Net knows who may have that.
-func (k *ways) byForwarder(vpc int, b nat.Block) bool { return k.pieces[vpc] || b.Whole() }
-
 func newWays(h *host, n int) *ways {
 	return &ways{h: h, outside: []netip.Addr{netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", n)), netip.MustParseAddr(fmt.Sprintf("2001:db8::%d", n))},
-		open: map[nat.Block]traffic{}, last: map[nat.Block]use{}, turned: map[types.UID]bool{}}
+		open: map[nat.Block]traffic{}, last: map[nat.Block]use{}}
 }
 
 // offLocked: the host lost its power.
@@ -112,11 +109,6 @@ func (k *ways) talkLocked() (wrong []string) {
 	by := map[nat.Block]string{}
 	ahead := map[string]time.Time{}
 	for uid, vpc := range k.h.sees.VPCs {
-		if !k.pieces[vpc.WayOut] {
-			delete(k.turned, uid)
-		} else if vpc.NAT == dataplanev1alpha1.NATDedicated {
-			k.turned[uid] = true
-		}
 		for name, e := range vpc.Endpoints {
 			if k.h.open[name] == "" {
 				continue
@@ -126,6 +118,8 @@ func (k *ways) talkLocked() (wrong []string) {
 				if len(rules) == 0 {
 					continue
 				}
+				// Once it has ports of a public address, nothing new goes by the host.
+				turned := slices.ContainsFunc(rules, func(m nat.Mapping) bool { return m.Public && !m.Rests })
 				// While it has an address of its own, every new connection goes by that.
 				if i := slices.IndexFunc(rules, func(m nat.Mapping) bool { return m.Whole() }); i >= 0 {
 					for j := range rules {
@@ -158,13 +152,19 @@ func (k *ways) talkLocked() (wrong []string) {
 						continue
 					}
 					// With an address of its own it gets out of any VPC.
-					if is := map[bool]dataplanev1alpha1.NATType{true: dataplanev1alpha1.NATDedicated, false: dataplanev1alpha1.NATShared}[k.pieces[m.VPC]]; !m.Whole() && vpc.NAT != is {
-						// Only on the way from the host to pieces, and only by ports that nobody else had just now. What leaves the other way, or gets no way out, is closed first.
+					if !m.Whole() && vpc.NAT == "" {
+						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and its VPC has no way out", k.h.name, name, b))
+					}
+					if turned && !m.Public && !m.Rests {
+						wrong = append(wrong, fmt.Sprintf("%s: new connections of %s go by %s of the host, and it has public ports", k.h.name, name, b))
+					}
+					if m.Public && !m.Rests && !m.Whole() && vpc.NAT == dataplanev1alpha1.NATShared {
+						// Only while it changes, and only by ports that nobody else had just now.
 						if ahead[name] = k.ahead[name]; ahead[name].IsZero() {
 							ahead[name] = time.Now()
 						}
-						if vpc.NAT != dataplanev1alpha1.NATShared || k.turned[uid] || k.othersLocked(name, b) || time.Since(ahead[name]) > behind {
-							wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and the way out of its VPC is %q", k.h.name, name, b, vpc.NAT))
+						if k.othersLocked(name, b) || time.Since(ahead[name]) > behind {
+							wrong = append(wrong, fmt.Sprintf("%s: new connections of %s go by %s, and the way out of its VPC is %q", k.h.name, name, b, vpc.NAT))
 						}
 					}
 					if other := by[b]; other != "" {
@@ -174,14 +174,14 @@ func (k *ways) talkLocked() (wrong []string) {
 					if open.n > 0 && open.who != name {
 						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and connections of %s are open", k.h.name, name, b, open.who))
 					}
-					if was := k.last[b]; was.who != "" && !k.byForwarder(m.VPC, b) && time.Since(was.at) < natConfig(fewBlocks).Wait {
+					if was := k.last[b]; was.who != "" && !m.Public && time.Since(was.at) < natConfig(fewBlocks).Wait {
 						if was.who != name {
 							wrong = append(wrong, fmt.Sprintf("%s: %s has %s %s after %s", k.h.name, name, b, time.Since(was.at), was.who))
 						} else if open.n == 0 {
 							k.back++
 						}
 					}
-					k.open[b], k.last[b] = traffic{name, n, m.From()}, use{name, time.Now()}
+					k.open[b], k.last[b] = traffic{name, n, m.From(), m.Public}, use{name, time.Now()}
 				}
 			}
 		}
@@ -270,10 +270,7 @@ func (k *ways) Apply(ctx context.Context, want nat.State) error {
 		blocks[m.Block] = true
 	}
 	x.mu.Lock()
-	k.applied, k.rules, k.to, k.pieces = true, slices.Clone(want.Mappings), want.Public.Forwarders, map[int]bool{}
-	for _, vpc := range want.Dedicated {
-		k.pieces[vpc] = true
-	}
+	k.applied, k.rules, k.to = true, slices.Clone(want.Mappings), want.Public.Forwarders
 	x.mu.Unlock()
 	select {
 	case <-ctx.Done():

@@ -23,6 +23,8 @@
 #   own-before, own-again   host-2 is cut off, and not without power: one/own starts again on host-1, with its addresses
 #   own-back    host-2 is back, and the addresses stay where they are
 #   own-end     everything is as before
+#   shared      both customers have shared NAT, by the hosts. The operator turns on the pool for it, and off again. All open connections go on,
+#               and it says for how long new ones had no answer
 #   before-lost, lost, back, deleted   host-2 has no power: its VM starts again on host-1. Then it is back, and then it is deleted
 
 # shellcheck source=nix/chart/guests.sh
@@ -56,7 +58,7 @@ start() {
 apiVersion: ovn.ectobase.dev/v1alpha1
 kind: AddressPool
 metadata: {name: internet}
-spec: {ranges: [198.51.100.0/24, "2001:db8:f::/120"], namespaces: {}}
+spec: {ranges: [198.51.100.0/25, "2001:db8:f::/120"], namespaces: {}}
 X
 }
 
@@ -100,17 +102,19 @@ X
 # public TENANT 4|6
 public() { kubectl -n "$1" get "ipaddresses.ovn.ectobase.dev/out-$2" -o jsonpath='{.status.address}'; }
 
-# seen VM: by which addresses and ports the outside sees 4 connections and 4 packets of the VM, for each family.
+# seen VM [PORT]: by which addresses and ports the outside sees 4 connections and 4 packets of the VM, for each family. They are from this port and the next ones.
 seen() {
   local at
-  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 20000 4 2> /dev/null"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
+  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 ${2:-20000} 4 2> /dev/null"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
 }
-# gets_out VM: all of them are answered, and come from the addresses of its VPC.
-gets_out() {
+# leaves_by VM IPV4 IPV6 [PORT]: all of them are answered, and come from these addresses.
+leaves_by() {
   local all
-  all=$(seen "$1")
-  [ "$(grep -c "^$(public "${1%/*}" 4):" <<< "$all")" = 8 ] && [ "$(grep -cF "[$(public "${1%/*}" 6)]:" <<< "$all")" = 8 ]
+  all=$(seen "$1" "${4:-}")
+  [ "$(grep -c "^$2:" <<< "$all")" = 8 ] && [ "$(grep -cF "[$3]:" <<< "$all")" = 8 ]
 }
+# gets_out VM: by the addresses of its VPC.
+gets_out() { leaves_by "$1" "$(public "${1%/*}" 4)" "$(public "${1%/*}" 6)"; }
 isolated() { [ "$(seen "$1" | sort -u)" = nobody ]; }
 
 open() {
@@ -319,11 +323,7 @@ X
 own_open() { kubectl -n "${1%/*}" wait "networkinterfaces.ovn.ectobase.dev/${1#*/}" --for=condition=PublicAddresses --timeout=30s; }
 own_address() { kubectl -n "${1%/*}" get "ipaddresses.ovn.ectobase.dev/own-$2" -o jsonpath='{.status.address}'; }
 # leaves_by_own VM: all that it sends to the outside comes from its own addresses.
-leaves_by_own() {
-  local all
-  all=$(seen "$1")
-  [ "$(grep -c "^$(own_address "$1" 4):" <<< "$all")" = 8 ] && [ "$(grep -cF "[$(own_address "$1" 6)]:" <<< "$all")" = 8 ]
-}
+leaves_by_own() { leaves_by "$1" "$(own_address "$1" 4)" "$(own_address "$1" 6)"; }
 # own_set_up VM [NAME]: what each run of it needs. It answers with its name.
 own_set_up() {
   guest "$1" "(/carry serve 7000 ${2:-${1#*/}} > /tmp/serve.log 2>&1) &"
@@ -390,6 +390,106 @@ own-end() {
     gone $vm
     kubectl -n "${vm%/*}" delete "networkinterfaces.ovn.ectobase.dev/${vm#*/}" ipaddresses.ovn.ectobase.dev/own-4 ipaddresses.ovn.ectobase.dev/own-6 securitygroups.ovn.ectobase.dev/seven --timeout=60s
   done
+}
+
+# The pool for shared NAT has one address of each family, so both customers share it.
+in_pool=(198.51.100.128 2001:db8:f::100)
+# What the VM sent from the same port a moment ago is open, and would go on by the old way. So each look has ports of its own.
+port=26000
+by_pool() {
+  port=$((port + 4))
+  leaves_by "$1" "${in_pool[@]}" $port
+}
+by_host() {
+  local v4 v6
+  port=$((port + 4))
+  read -r v4 v6 < <(sed -n "s/^$(object "$1" | jq -r .status.host) //p" /etc/ways)
+  leaves_by "$1" "$v4" "$v6" $port
+}
+# all_by pool|host: all new connections of all VMs leave by that, from soon on.
+all_by() {
+  local vm
+  for vm in one/web one/app two/other; do until_ok 60 "$vm does not leave by the $1" "by_$1" "$vm"; done
+  for _ in 1 2 3; do
+    for vm in one/web one/app two/other; do "by_$1" "$vm" || fail "$vm left by the $1, and then some of its new connections did not"; done
+  done
+  say "all new connections are by the $1"
+}
+# shared_from POOL: as the operator does it. An empty one is none.
+shared_from() { helm upgrade ovn "$CHART" -n ectobase-ovn-system --reuse-values --set "nat.shared.pool=$1" --wait --timeout 3m > /dev/null; }
+# ask_all_the_time: one/web and one/app open something new every 250 ms, by IPv4 and by IPv6. Each counts as a connection for 30 s, so they take
+# 120 ports at a time. With the 50 ms of carry it would be 600, and this would measure how fast a VM gets more ports.
+ask_all_the_time() {
+  local vm at
+  for vm in one/web:0 one/app:1; do
+    at=${vm#*:} vm=${vm%:*}
+    guest "$vm" "(CARRY=/tmp/new /carry new ${outside[$at]} 7000 7102 250 > /tmp/new.log 2>&1) &"
+  done
+  sleep 45 # they have all the ports that they need for that, so what is missing later is for the change
+}
+# Milliseconds without an answer that are allowed. The old way stays until the new one is there, so there is no gap by design. The first run had 250, which is one question.
+without=2000
+# without_answer WHEN: for how long the new ones of the two had none. It ends them.
+without_answer() {
+  local vm says
+  for vm in one/web one/app; do
+    says=$(guest "$vm" "CARRY=/tmp/new /carry gap")
+    [[ $says =~ lost\ ([0-9]+)\ .*of\ ([0-9]+)\ none\ ([0-9]+) ]] || fail "$1, $vm says: $says"
+    say "$1, new connections of $vm had no answer for ${BASH_REMATCH[1]} ms at most: ${BASH_REMATCH[3]} of ${BASH_REMATCH[2]}"
+    [ "${BASH_REMATCH[1]}" -le "$without" ] || fail "$1, $vm had no way out for new connections for ${BASH_REMATCH[1]} ms"
+  done
+}
+pool_works() { [ "$(guest "$1" "CARRY=/tmp/pool /carry ask" | tr " " "\n" | awk -F= 'NF == 2 && $1 == $2' | wc -l)" = 20 ]; }
+
+shared() {
+  local tenant vm at
+  [ "$(object one/app | jq -r .status.host)" = host-2 ] || fail "one/app is not on host-2 any more: this has to be before the part own"
+  for tenant in one two; do
+    kubectl -n $tenant delete natgateways.ovn.ectobase.dev/internet --timeout=60s
+    kubectl -n $tenant apply -f - <<'X'
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata: {name: internet}
+spec: {vpcRef: {name: vpc}, type: Shared}
+X
+  done
+  all_by host
+  connect
+  kubectl apply -f - <<X
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: AddressPool
+metadata: {name: shared-nat}
+spec: {ranges: [${in_pool[0]}/32, "${in_pool[1]}/128"]}
+X
+
+  ask_all_the_time
+  shared_from shared-nat
+  all_by pool
+  without_answer "when the pool was turned on"
+  go-on
+  for vm in one/web:0 one/app:1; do
+    at=${vm#*:} vm=${vm%:*}
+    guest "$vm" "(CARRY=/tmp/pool /carry open ${outside[$at]} 7000 25000 20 > /tmp/pool.log 2>&1) &"
+    until_ok 20 "the connections of $vm by the pool do not work" pool_works "$vm"
+  done
+
+  ask_all_the_time
+  shared_from ""
+  all_by host
+  without_answer "when the pool was turned off"
+  go-on
+  for vm in one/web one/app; do until_ok 30 "a connection of $vm by the pool is gone" pool_works "$vm"; done
+  say "what was open by the pool goes on too"
+
+  # Once nobody has a connection by them, the addresses go back. Else the pool would stay.
+  for vm in one/web one/app; do guest "$vm" "kill \$(ps | awk '/carry open/ && !/awk/ {print \$1}')"; done
+  kubectl delete addresspools.ovn.ectobase.dev/shared-nat --timeout=400s
+  say "nobody has a port of the pool any more"
+  for tenant in one two; do
+    kubectl -n $tenant delete natgateways.ovn.ectobase.dev/internet --timeout=60s
+    dedicated $tenant
+  done
+  new-ones
 }
 
 # silent TENANT: how many ports of its addresses are on hosts that nobody hears of.

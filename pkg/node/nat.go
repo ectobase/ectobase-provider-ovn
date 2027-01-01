@@ -172,9 +172,9 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		return err
 	}
 	r, p := n.held()
-	next := p.arrived(w.here()) // without a word of the provider, the host keeps what it has
+	next := p.arrived(w.here(p)) // without a word of the provider, the host keeps what it has
 	if says != nil {
-		next = p.follow(says, w.here())
+		next = p.follow(says, w.here(p))
 	}
 	w.own = next.owns()
 	if !w.on && r == nil { // it never was
@@ -240,9 +240,10 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 	for _, l := range w.leavers {
 		mine[l.attachment] = l
 	}
+	// Those of a VPC that leaves by public addresses now stay as well: they rest once there is a piece (turn), and go when they are empty (grow).
 	stays := func(l nat.Lease) bool {
 		of := mine[l.Attachment]
-		if of == nil || of.dedicated || of.isolated || of.coming || !w.shared || !slices.Contains(w.host.Own, l.Address) {
+		if of == nil || of.isolated || of.coming || !w.shared || !slices.Contains(w.host.Own, l.Address) {
 			return false
 		}
 		a, has := of.address(l.Address.Is4())
@@ -273,6 +274,7 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		}
 		n.firstBlocks(r, w)
 	}
+	n.turn(r, next, w)
 	n.wake(r, next, w)
 	for _, l := range w.leavers {
 		if next.has(l) {
@@ -290,12 +292,30 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 	return err
 }
 
-// wake has the blocks of a side take new connections again that all rest: it had a whole address, and has it no more.
+// turn has the blocks of the host rest of each side that has a piece of a public address: from now on its new connections go by that, and never by the host again.
+func (n *Node) turn(r *nat.Record, p *ports, w *ways) {
+	pieces, by := p.bySide(), w.byPieces()
+	r.Rest(func(l nat.Lease) bool {
+		return l.Rests || by[l.Attachment] && len(pieces[side{l.Attachment, l.Address.Is4()}]) > 0
+	})
+}
+
+// byPieces are the attachments that leave by pieces of public addresses. The others may still have some, if they did before.
+func (w *ways) byPieces() map[string]bool {
+	all := map[string]bool{}
+	for _, l := range w.leavers {
+		all[l.attachment] = l.dedicated
+	}
+	return all
+}
+
+// wake has the blocks of a side take new connections again that all rest: it had a whole address, or it leaves by the host again.
 func (n *Node) wake(r *nat.Record, p *ports, w *ways) {
-	for _, sides := range []map[side][]nat.Lease{bySide(r), p.bySide()} {
+	by := w.byPieces()
+	for pieces, sides := range map[bool]map[side][]nat.Lease{false: bySide(r), true: p.bySide()} {
 		for s, has := range sides {
-			if !w.own[s] && !slices.ContainsFunc(has, func(l nat.Lease) bool { return !l.Rests }) {
-				n.rest(r, p, s, nil)
+			if !w.own[s] && by[s.attachment] == pieces && !slices.ContainsFunc(has, func(l nat.Lease) bool { return !l.Rests }) {
+				n.rest(r, p, has, nil)
 			}
 		}
 	}
@@ -343,13 +363,13 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 	for _, l := range w.leavers {
 		of[l.attachment] = l
 	}
-	has := map[int]bool{} // and whether it never leaves by the host
+	has := map[int]bool{} // and whether nothing of it leaves by the host
 	// An address of a VPC has one VM. If the provider ever gives it to two, only the first one counts: with blocks of both for one
 	// address, the connections of each would be wrong for the other.
 	whose := map[nat.From]string{}
 	// Nor does an address that is whole have two. The provider never says so, and what comes from outside would have to go to one of them.
 	twice := map[netip.Addr]bool{}
-	add := func(l nat.Lease, in bool) {
+	add := func(l nat.Lease, public, in bool) {
 		i := of[l.Attachment]
 		if i == nil || r.Numbers[i.vpc] == 0 {
 			return
@@ -361,19 +381,21 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 				return
 			}
 			twice[l.Address] = l.Whole()
-			has[vpc], whose[from] = i.dedicated || i.isolated, l.Attachment
-			s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: l.Rests, Share: n.shares[l.Block], In: in})
+			never, seen := has[vpc]
+			has[vpc], whose[from] = (i.dedicated || i.isolated) && (never || !seen) && public, l.Attachment
+			rests := l.Rests || public && !l.Whole() && !i.dedicated // the last connections of before
+			s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: rests, Share: n.shares[l.Block], Public: public, In: in})
 		}
 	}
 	for _, l := range r.Taken() {
-		add(l, false)
+		add(l, false, false)
 	}
 	// Whole ones first: if they are two, or there are ports of the same address, the first one counts.
 	slices.SortStableFunc(open, func(a, b piece) int { return cmp.Compare(b.Ports, a.Ports) })
 	for _, p := range open {
 		// A VM with an address of the host keeps its pieces, and does not get out while the host has that address.
 		if l, ok := p.lease(); ok && !w.hosts(of[l.Attachment], l.Address.Is4()) {
-			add(l, l.Whole() && !p.Coming)
+			add(l, true, l.Whole() && !p.Coming)
 		}
 	}
 	s.VPCs = slices.Sorted(maps.Keys(has))
@@ -500,6 +522,8 @@ func (n *Node) sayWays(r *nat.Record, p *ports, w *ways) (says *v1alpha1.WayOutS
 			return "" // nobody knows what the host has
 		case w.hosts(l, v4):
 			return v1alpha1.WayOutHostAddress
+		case l.dedicated && !w.own[s] && slices.ContainsFunc(has[s], func(l nat.Lease) bool { return !l.Rests }):
+			return n.looked[s].lacks // it has no piece yet, and goes on by the host until then
 		case byForwarder && !v4 && !w.host.Forwards6:
 			return v1alpha1.WayOutNotOffered
 		case byForwarder && len(w.forwarders) == 0:

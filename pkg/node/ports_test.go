@@ -465,6 +465,104 @@ func TestBothKinds(t *testing.T) {
 	only.translated("another one later", again)
 }
 
+// A VPC goes over from the address of the host to public ones, and back, while its VM has connections. Each of these goes on by what it has, and what is new goes the new way.
+func TestTurned(t *testing.T) {
+	h := newWaysHost(t)
+	h.gateways()
+	h.starts("1", "v")
+	h.has("1")
+	host, x := h.rules[0].Block, pieceOf(1024, 1, "i-1")
+	l, _ := piece{HostPiece: x}.lease()
+	is := func(what string, open nat.Block, rests ...nat.Block) {
+		t.Helper()
+		if len(h.rules) != 1+len(rests) {
+			t.Errorf("%s: %+v are translated", what, h.rules)
+		}
+		for _, m := range h.rules {
+			if m.Public != (m.Block == l.Block) || m.Rests != (m.Block != open) || m.Rests && !slices.Contains(rests, m.Block) {
+				t.Errorf("%s: %+v is translated", what, m)
+			}
+		}
+		if only := open == l.Block && len(rests) == 0; only != (len(h.wants.Dedicated) > 0) {
+			t.Errorf("%s: of VPCs that never leave by the host the translator hears %v", what, h.wants.Dedicated)
+		}
+		if h.kernel.connect(h.from("1"), 9); h.open[len(h.open)-1].by != open {
+			t.Errorf("%s: a new connection goes by %s", what, h.open[len(h.open)-1].by)
+		}
+		h.open = h.open[:len(h.open)-1]
+	}
+	turn := func(public bool, all ...v1alpha1.HostPiece) (v1alpha1.WayOutStatus, ovnlocal.State) {
+		h.dedicated = map[types.UID]bool{"v": public}
+		h.gives(all...)
+		h.pass()
+		h.look(true, time.Now())
+		return h.pass()
+	}
+	lacks := func(what string, says v1alpha1.WayOutStatus, want ...v1alpha1.WayOutReason) {
+		t.Helper()
+		var got []v1alpha1.WayOutReason
+		for _, w := range says.Without {
+			got = append(got, w.Reason)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the host says that it lacks a way out: %v", what, got)
+		}
+	}
+
+	h.opens("1", 7, 1)
+	says, _ := turn(true)
+	is("it has no piece yet, and goes on", host)
+	lacks("it has no piece yet, and goes on", says)
+	turn(true, x)
+	is("it has a piece", l.Block, host)
+	h.restart()
+	turn(true, x)
+	is("the agent started again", l.Block, host)
+	h.opens("1", 8, 1)
+	hosts := h.hosts
+	h.hosts = map[string]v1alpha1.TunnelHostSpec{"c.h": {Number: 2}}
+	says, _ = turn(true, x)
+	is("nothing new goes by the host if all forwarders are gone", l.Block, host)
+	lacks("all forwarders are gone", says, v1alpha1.WayOutNoForwarder)
+	h.hosts = hosts
+
+	_, want := turn(false, resting(x))
+	is("it leaves by the host again", host, l.Block)
+	if want.Public.Host.Number == 0 {
+		t.Error("its last connections by the forwarders have no way")
+	}
+	turn(true, x)
+	is("and by the piece again", l.Block, host)
+	h.open = slices.DeleteFunc(h.open, func(c conn) bool { return c.by == host })
+	turn(true, x)
+	is("the last connection by the host is over", l.Block)
+	turn(false, x) // the provider did not say yet that it rests
+	is("it has a block of the host at once", h.rules[0].Block, l.Block)
+	h.open = nil
+	says, want = turn(false, resting(x))
+	h.closes("the last connection by the piece is over", x)
+	if len(h.rules) != 1 || h.rules[0].Public || want.Public.Host.Number != 0 {
+		t.Errorf("%+v are translated, and the port to the forwarders is %+v", h.rules, want.Public.Host)
+	}
+	lacks("it is as before", says)
+	turn(false, resting(x), pieceOf(2048, 2, "i-1"))
+	if len(h.rules) != 1 {
+		t.Errorf("who leaves by the host gets a piece: %+v", h.rules)
+	}
+	h.closes("one that it never had", x)
+
+	// A VM that starts gets nothing of the host any more, whatever the provider has.
+	delete(h.vms, "1")
+	h.starts("1#2", "v")
+	says, _ = turn(true)
+	if len(h.rules) != 0 {
+		t.Errorf("without a piece a new VM has %+v", h.rules)
+	}
+	lacks("a new one without a piece", says, v1alpha1.WayOutNoBlock)
+}
+
+func resting(x v1alpha1.HostPiece) v1alpha1.HostPiece { return is(x, v1alpha1.PieceResting) }
+
 // What the metrics and the HostState say of the forwarders.
 func TestForwarderMetrics(t *testing.T) {
 	h := dedicatedHost(t)
