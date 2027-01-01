@@ -37,11 +37,13 @@ import (
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/pkitest"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovncontext"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // central is where the API server runs in the lab.
@@ -56,6 +58,11 @@ type provider struct {
 	client client.Client
 	agents map[string]*agent  // of each host of the lab
 	of     map[string]network // by attachment
+	// programs are etcd and the API server, with their flags: restart begins both again.
+	programs [2]*exec.Cmd
+	flags    [2][]string
+	edges    *pkitest.CA // of the certificates of forwarders
+	server   []string    // the flags for every client of the API server
 }
 
 // daemon starts a program that ends with the test.
@@ -113,22 +120,22 @@ func newProvider(t *testing.T, flags ...string) *provider {
 		t.Skip("needs two hosts")
 	}
 	p := &provider{t: t, dir: t.TempDir(), agents: map[string]*agent{}, of: map[string]network{}}
-	write := func(name string, b []byte) string {
-		f := filepath.Join(p.dir, name)
-		must(t, os.WriteFile(f, b, 0o600))
-		return f
-	}
+	write := p.write
+	p.edges = pkitest.New(t, "edges")
 	own, cell := pkitest.New(t, "own"), pkitest.New(t, "cell")
 	serving := own.Issue(t, "ectobase-ovn-apiserver")
 	const etcd = "http://127.0.0.1:2379"
-	daemon(t, "etcd", "--data-dir="+filepath.Join(p.dir, "etcd"), "--log-level=error", "--watch-progress-notify-interval=5s", "--listen-client-urls="+etcd, "--advertise-client-urls="+etcd)
-	daemon(t, "ectobase-ovn-apiserver", "--etcd-servers="+etcd, "--bind-address="+central, "--secure-port=6443", "--cert-dir="+p.dir,
-		"--tls-cert-file="+write("serving.pem", serving.Cert), "--tls-private-key-file="+write("serving.key", serving.Key),
-		"--controller-ca-file="+write("own.pem", own.PEM),
-		"--central-kubeconfig="+write("central", []byte(`{apiVersion: v1, kind: Config, clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}], contexts: [{name: c, context: {cluster: c}}], current-context: c}`)))
+	p.flags[0] = []string{"--data-dir=" + filepath.Join(p.dir, "etcd"), "--log-level=error", "--watch-progress-notify-interval=5s", "--listen-client-urls=" + etcd, "--advertise-client-urls=" + etcd}
+	p.flags[1] = []string{"--etcd-servers=" + etcd, "--bind-address=" + central, "--secure-port=6443", "--cert-dir=" + p.dir,
+		"--tls-cert-file=" + write("serving.pem", serving.Cert), "--tls-private-key-file=" + write("serving.key", serving.Key),
+		"--controller-ca-file=" + write("own.pem", own.PEM), "--forwarder-ca-file=" + write("edges.pem", p.edges.PEM),
+		"--central-kubeconfig=" + write("central", []byte(`{apiVersion: v1, kind: Config, clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}], contexts: [{name: c, context: {cluster: c}}], current-context: c}`))}
+	p.start()
+
+	p.server = []string{"--server=https://" + central + ":6443", "--server-ca-file=" + filepath.Join(p.dir, "own.pem")}
 
 	scheme := kruntime.NewScheme()
-	must(t, errors.Join(v1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)))
+	must(t, errors.Join(v1alpha1.AddToScheme(scheme), ovnv1alpha1.AddToScheme(scheme), recordv1alpha1.AddToScheme(scheme)))
 	me := own.Issue(t, "ectobase-ovn-controller")
 	eventually(t, "the API server", func() (err error) {
 		// A new client each time: one remembers which kinds there are.
@@ -152,7 +159,7 @@ func newProvider(t *testing.T, flags ...string) *provider {
 		t.Cleanup(func() { p.rename(h, h) })
 		run, state := "/run/lab/hosts/"+h, filepath.Join(p.dir, h)
 		a := &agent{p: p, host: h, name: name, sock: filepath.Join(state, "s"), flags: []string{
-			"--host=" + name, "--tunnel-address=" + at, "--server=https://" + central + ":6443", "--server-ca-file=" + write("own.pem", own.PEM),
+			"--host=" + name, "--tunnel-address=" + at, p.server[0], p.server[1],
 			"--cert-file=" + write(h+".pem", pair.Cert), "--key-file=" + write(h+".key", pair.Key),
 			"--northbound=unix:" + run + "/nb.sock", "--southbound=unix:" + run + "/sb.sock", "--openvswitch=unix:" + run + "/db.sock", "--openvswitch-run-dir=" + run,
 			"--endpoint=unix://" + filepath.Join(state, "s"), "--state-dir=" + state, "--renew-interval=500ms", "--ovn-timeout=3s", "--filled-file=" + filepath.Join(state, "filled"),
@@ -177,6 +184,28 @@ func newProvider(t *testing.T, flags ...string) *provider {
 func (n network) state() *v1alpha1.VPCState {
 	return &v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(n.vpc)}, Spec: v1alpha1.VPCStateSpec{Number: n.number, MTU: 1400, NAT: v1alpha1.NATShared,
 		Subnets: []v1alpha1.SubnetState{{UID: n.subnet, Number: n.number + 1, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"}}}}
+}
+
+func (p *provider) write(name string, b []byte) string {
+	f := filepath.Join(p.dir, name)
+	must(p.t, os.WriteFile(f, b, 0o600))
+	return f
+}
+
+// start starts etcd and the API server.
+func (p *provider) start() {
+	p.t.Helper()
+	for i, name := range []string{"etcd", "ectobase-ovn-apiserver"} {
+		p.programs[i] = daemon(p.t, name, p.flags[i]...)
+	}
+}
+
+// stop kills both.
+func (p *provider) stop() {
+	for _, c := range p.programs {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	}
 }
 
 func (p *provider) networkOf(attachment string) network {
@@ -220,6 +249,9 @@ func (a *agent) start() {
 
 // kill ends it at once, wherever it is.
 func (a *agent) kill() {
+	if a.cmd == nil {
+		return // it did not start yet
+	}
 	_ = a.cmd.Process.Kill()
 	_ = a.cmd.Wait()
 }
@@ -232,13 +264,15 @@ func (a *agent) clean() {
 		output("ip", "-n", a.host, "link", "del", tap)
 	}
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-nat")
+	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-forwarder")
+	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "netdev", "ectobase-forwarder")
 	for _, port := range a.ports() {
-		if strings.HasPrefix(port, nat.PortPrefix) {
+		if strings.HasPrefix(port, nat.PortPrefix) || port == ovnlocal.PublicHost || port == ovnlocal.PublicForwarder {
 			output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-port", "br-int", port)
 		}
 	}
 	for _, family := range []string{"-4", "-6"} {
-		for _, pref := range []string{"90", "91", "92", "93"} {
+		for _, pref := range []string{"90", "91", "92", "93", "94"} {
 			for exec.Command("ip", "-n", a.host, family, "rule", "del", "pref", pref).Run() == nil {
 			}
 		}

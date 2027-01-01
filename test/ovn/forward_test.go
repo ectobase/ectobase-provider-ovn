@@ -86,25 +86,35 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 	return w
 }
 
+// hostTable is the routing table of a host for what goes to forwarders.
+const hostTable = "77"
+
 // sends gives a host the public addresses itself, as if its VMs were behind them, and has it send what is from there to a forwarder.
 func sends(t *testing.T, host string, port int32) {
-	const table = "77"
 	for _, a := range []netip.Addr{public4, public6} {
 		family, bits := "-4", "/32"
 		if a.Is6() {
 			family, bits = "-6", "/128"
 		}
 		run(t, "ip", "-n", host, "addr", "add", a.String()+bits, "dev", "lo")
-		run(t, "ip", "-n", host, family, "rule", "add", "from", a.String(), "table", table, "pref", table)
-		run(t, "ip", "-n", host, family, "route", "add", "default", "via", "inet6", dataplane.PublicAddress(port).String(), "dev", "pub0", "table", table)
-		// The number says the MAC, so a host does not have to ask for it.
-		run(t, "ip", "-n", host, "neigh", "replace", dataplane.PublicAddress(port).String(), "lladdr", dataplane.PublicMAC(port), "dev", "pub0", "nud", "permanent")
+		run(t, "ip", "-n", host, family, "rule", "add", "from", a.String(), "table", hostTable, "pref", hostTable)
 		t.Cleanup(func() {
 			output("ip", "-n", host, "addr", "del", a.String()+bits, "dev", "lo")
-			output("ip", "-n", host, family, "rule", "del", "pref", table)
-			output("ip", "-n", host, family, "route", "flush", "table", table)
+			output("ip", "-n", host, family, "rule", "del", "pref", hostTable)
+			output("ip", "-n", host, family, "route", "flush", "table", hostTable)
 		})
 	}
+	viaForwarder(t, host, port)
+}
+
+// viaForwarder makes the routes of a host to a forwarder.
+func viaForwarder(t *testing.T, host string, port int32) {
+	to := dataplane.PublicAddress(port).String()
+	for _, family := range []string{"-4", "-6"} {
+		run(t, "ip", "-n", host, family, "route", "replace", "default", "via", "inet6", to, "dev", "pub0", "table", hostTable)
+	}
+	// The number says the MAC, so a host does not have to ask for it. From its own forwarder it would get no answer.
+	run(t, "ip", "-n", host, "neigh", "replace", to, "lladdr", dataplane.PublicMAC(port), "dev", "pub0", "nud", "permanent")
 }
 
 // routes has the outside send the public addresses to a forwarder.
@@ -378,22 +388,29 @@ func TestHostAndForwarder(t *testing.T) {
 	t.Cleanup(func() { output("ip", "netns", "exec", w.host, "nft", "delete table netdev test") })
 	by := func(edge string) { // the VM sends by this one
 		for _, f := range []string{"-4", "-6"} {
-			output("ip", "-n", w.host, f, "rule", "del", "pref", "77")
-			run(t, "ip", "-n", w.host, f, "rule", "add", "iif", nat.Port(1), "table", "77", "pref", "77")
-			run(t, "ip", "-n", w.host, f, "route", "replace", "default", "via", "inet6", dataplane.PublicAddress(portOf[edge]).String(), "dev", "pub0", "table", "77")
+			output("ip", "-n", w.host, f, "rule", "del", "pref", hostTable)
+			run(t, "ip", "-n", w.host, f, "rule", "add", "iif", nat.Port(1), "table", hostTable, "pref", hostTable)
 		}
-		// The host knows the MAC, and does not have to ask: it would get no answer from its own forwarder.
-		run(t, "ip", "-n", w.host, "neigh", "replace", dataplane.PublicAddress(portOf[edge]).String(), "lladdr", dataplane.PublicMAC(portOf[edge]), "dev", "pub0", "nud", "permanent")
+		viaForwarder(t, w.host, portOf[edge])
 	}
 	t.Cleanup(func() {
 		for _, f := range []string{"-4", "-6"} {
-			output("ip", "-n", w.host, f, "rule", "del", "pref", "77")
-			output("ip", "-n", w.host, f, "route", "flush", "table", "77")
+			output("ip", "-n", w.host, f, "rule", "del", "pref", hostTable)
+			output("ip", "-n", w.host, f, "route", "flush", "table", hostTable)
 		}
 	})
 	for w.edge = range w.linux {
 		w.write(w.table())
 		w.announce(true)
+		// With only one host, each forwarder has to hear from that one, also the one on the same machine.
+		eventually(t, w.edge+" looks at the host", func() error {
+			return in(w.edge, func() error {
+				ctx, cancel := timeout(t, 400*time.Millisecond)
+				defer cancel()
+				_, err := w.linux[w.edge].Hosts(ctx, []int32{w.number})
+				return err
+			})
+		})
 	}
 	for _, out := range []string{"h1", "h2"} {
 		for _, back := range []string{"h1", "h2"} {

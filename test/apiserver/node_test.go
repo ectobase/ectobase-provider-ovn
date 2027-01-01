@@ -115,6 +115,8 @@ func (f *fakeOVN) Filled(context.Context) error { return nil }
 
 func (f *fakeOVN) Settled(context.Context) error { return nil }
 
+func (f *fakeOVN) Answers(context.Context) error { return nil }
+
 func (f *fakeOVN) Unlimited(context.Context) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

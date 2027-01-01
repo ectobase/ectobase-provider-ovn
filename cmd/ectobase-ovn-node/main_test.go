@@ -6,6 +6,7 @@ package main
 import (
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,6 +52,33 @@ func TestNATFlags(t *testing.T) {
 	for _, wrong := range []string{"--nat-ports=40000", "--nat-ports=5-4", "--nat-ports=1-70000", "--nat-start-ports=100", "--nat-start-ports=32", "--nat-max-ports=1000", "--nat-max-ports=65536", "--nat-allow-private=8.8.8.0/24", "--nat-allow-private=127.0.0.0/8", "--nat-address-ranges=x"} {
 		if o, err := parse(append(required, "--nat-interface=bond0", wrong)); err == nil {
 			t.Errorf("%s is taken as %+v", wrong, o.nat)
+		}
+	}
+}
+
+// A machine is a host, a forwarder, or both.
+func TestRoles(t *testing.T) {
+	server := []string{"--server=https://ovn", "--server-ca-file=ca"}
+	host := []string{"--host=cell-a.host-1", "--tunnel-address=10.0.0.1", "--cert-file=cert", "--key-file=key"}
+	forwarder := []string{"--forwarder=edge-1", "--forwarder-cert-file=fcert", "--forwarder-key-file=fkey"}
+	for name, c := range map[string]struct {
+		flags  []string
+		system string // the name that OVN has, or "": it is refused
+	}{
+		"a host":                         {host, "cell-a.host-1"},
+		"a forwarder":                    {forwarder, "edge-1"},
+		"both":                           {slices.Concat(host, forwarder), "cell-a.host-1"},
+		"none":                           {nil, ""},
+		"a forwarder with a dot":         {append(slices.Clone(forwarder), "--forwarder=a.b"), ""},
+		"a forwarder without its key":    {forwarder[:2], ""},
+		"a host with a forwarder's cert": {slices.Concat(host[:2], forwarder), ""},
+	} {
+		o, err := parse(slices.Concat(server, c.flags))
+		switch {
+		case err != nil && c.system != "":
+			t.Errorf("%s: %v", name, err)
+		case err == nil && o.ovn.Host != c.system:
+			t.Errorf("%s: OVN is that of %q, not %q", name, o.ovn.Host, c.system)
 		}
 	}
 }

@@ -44,6 +44,7 @@ type Local interface {
 	Unlimited(ctx context.Context) (string, error)
 	Close(ctx context.Context, attachment, tap string) error
 	Health(ctx context.Context) ([]v1alpha1.Checked, error)
+	Answers(ctx context.Context) error
 }
 
 // Taps are the agent's taps. Their names begin with TapPrefix.
@@ -91,6 +92,8 @@ type Config struct {
 	// Patience is how long OVN and Open vSwitch have to follow a change. After that the host says that
 	// it is not ready, and tries again.
 	Patience time.Duration
+	// Forwarder says which port edge0 has, if this machine is a forwarder too. nil: it is none.
+	Forwarder func() ovnlocal.PublicPort
 	// BootID names this boot of the host. Default: the kernel's.
 	BootID func() (string, error)
 	Log    logr.Logger
@@ -472,6 +475,12 @@ func (n *Node) compare() {
 	n.taps++
 }
 
+// Again has everything looked at now. The forwarder of this machine calls it when its port changed.
+func (n *Node) Again() {
+	n.compare()
+	n.work.ring()
+}
+
 // repeat calls f after each ring, and when it is due: every so often, and a second after an error. Rings do not put that
 // off: core repeats its calls, and each of them rings, also if nothing changed.
 func repeat(ctx context.Context, b bell, every time.Duration, f func(due bool) error) {
@@ -614,6 +623,9 @@ func (n *Node) wantLocked(s *seen) (want ovnlocal.State, taps uint64, done bool,
 		}
 	}
 	want.Public.Host = publicPort(n.cfg.Host, want)
+	if n.cfg.Forwarder != nil {
+		want.Public.Forwarder = n.cfg.Forwarder()
+	}
 	for id, a := range n.rec.Attachments {
 		// The order may be here before the agent began with it, and an Endpoint that still names the
 		// attachment comes from another watch.

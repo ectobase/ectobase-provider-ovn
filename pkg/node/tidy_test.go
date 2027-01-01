@@ -37,6 +37,7 @@ func (noOVN) Settled(context.Context) error                      { return nil }
 func (noOVN) Unlimited(context.Context) (string, error)          { return "", nil }
 func (noOVN) Close(context.Context, string, string) error        { return nil }
 func (noOVN) Health(context.Context) ([]v1alpha1.Checked, error) { return nil, nil }
+func (noOVN) Answers(context.Context) error                      { return nil }
 func (o noOVN) Ensure(name string, _ int32) error                { o.taps[name] = true; return nil }
 func (o noOVN) Delete(name string) error                         { delete(o.taps, name); return nil }
 func (o noOVN) List() ([]string, error)                          { return slices.Collect(maps.Keys(o.taps)), nil }

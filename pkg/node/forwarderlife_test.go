@@ -1,0 +1,195 @@
+// Copyright ectobase contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
+	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
+)
+
+// edgeStore is an API with a Forwarder, one host, and one piece of it that begins at first.
+type edgeStore struct {
+	client.WithWatch
+	mu      sync.Mutex
+	life    string
+	object  bool
+	first   int32
+	version int
+	ports   []*watch.FakeWatcher
+}
+
+func (s *edgeStore) Get(_ context.Context, _ client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch o := o.(type) {
+	case *recordv1alpha1.History:
+		o.Spec = recordv1alpha1.HistorySpec{ID: s.life, Served: true}
+	case *ovnv1alpha1.Forwarder:
+		if !s.object {
+			return apierrors.NewNotFound(ovnv1alpha1.SchemeGroupVersion.WithResource("forwarders").GroupResource(), "edge")
+		}
+		o.Name = "edge"
+	}
+	return nil
+}
+
+func (s *edgeStore) hostPorts() *v1alpha1.HostPorts {
+	return &v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: "a.h", ResourceVersion: fmt.Sprint(s.version)},
+		Spec: v1alpha1.HostPortsSpec{Pieces: []v1alpha1.HostPiece{{Address: "192.0.2.1", First: s.first, Ports: 64}}}}
+}
+
+func (s *edgeStore) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list.SetResourceVersion(fmt.Sprint(s.version))
+	switch l := list.(type) {
+	case *v1alpha1.TunnelHostList:
+		l.Items = []v1alpha1.TunnelHost{{ObjectMeta: metav1.ObjectMeta{Name: "a.h"}, Spec: v1alpha1.TunnelHostSpec{Number: 2}},
+			{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: v1alpha1.TunnelHostSpec{Forwarder: "edge", ForwarderNumber: 3, ForwarderMTU: 1400}}}
+	case *v1alpha1.HostPortsList:
+		l.Items = []v1alpha1.HostPorts{*s.hostPorts()}
+	}
+	return nil
+}
+
+func (s *edgeStore) Watch(_ context.Context, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
+	if o := (&client.ListOptions{}).ApplyOptions(opts); o.Raw != nil && o.Raw.SendInitialEvents != nil {
+		return nil, apierrors.NewInvalid(v1alpha1.SchemeGroupVersion.WithKind("ListOptions").GroupKind(), "", nil) // so it lists
+	}
+	w := watch.NewFakeWithChanSize(10, false)
+	if _, is := list.(*v1alpha1.HostPortsList); is {
+		s.mu.Lock()
+		s.ports = append(s.ports, w)
+		s.mu.Unlock()
+	}
+	return w, nil
+}
+
+// fakeEdge writes down what it is told.
+type fakeEdge struct {
+	Edge
+	did []string
+}
+
+func (e *fakeEdge) Found(context.Context) (forward.Found, error) { return forward.Found{}, nil }
+
+func (e *fakeEdge) Write(_ context.Context, t *forward.Table) (bool, error) {
+	s := t.History
+	for g := range t.Grains {
+		s += fmt.Sprintf(" %s:%d", g.Address, g.First)
+	}
+	if len(e.did) > 0 && e.did[len(e.did)-1] == s {
+		return false, nil
+	}
+	e.did = append(e.did, s)
+	return true, nil
+}
+
+func (e *fakeEdge) Announce(_ context.Context, ready bool, _ []netip.Prefix) error {
+	e.did = append(e.did, fmt.Sprintf("announce %v", ready))
+	return nil
+}
+
+func (e *fakeEdge) Remove(context.Context) error {
+	e.did = append(e.did, "remove")
+	return nil
+}
+
+// A table is never of two lives of the store, and one that nobody waits for passes nothing on.
+func TestForwarderLives(t *testing.T) {
+	s, e := &edgeStore{life: "one", object: true, first: 1024, version: 900}, &fakeEdge{}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", API: s, Ask: s, Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func() {
+		t.Helper()
+		if err := f.bring(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	did := func(want ...string) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); len(e.did) < len(want) && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			pass()
+		}
+		if got := strings.Join(e.did, ", "); got != strings.Join(want, ", ") {
+			t.Fatalf("it did %s, not %s", got, strings.Join(want, ", "))
+		}
+		e.did = nil
+	}
+	ask := func() {
+		t.Helper()
+		if err := f.ask(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	did() // it knows nothing yet
+	ask()
+	did("one 192.0.2.1:1024")
+
+	// The store is restored. A watch already has something from after that, and the agent did not ask again yet.
+	s.mu.Lock()
+	s.life, s.first, s.version = "two", 2048, 1000
+	changes := f.feeds.changes.Load()
+	for _, w := range s.ports {
+		w.Modify(s.hostPorts())
+	}
+	s.mu.Unlock()
+	for end := time.Now().Add(10 * time.Second); f.feeds.changes.Load() == changes; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the change does not come")
+		}
+	}
+	pass()
+	did("two 192.0.2.1:2048")
+	if f.applied.History != "two" {
+		t.Errorf("it says that it goes by %+v", f.applied)
+	}
+
+	// And once more, now without its object.
+	s.mu.Lock()
+	s.life, s.object = "three", false
+	s.mu.Unlock()
+	ask()
+	pass()
+	did("two", "announce false", "remove")
+	pass()
+	did()
+
+	// Deleted in the same life: it tells everybody, and its table stays for a while.
+	s.mu.Lock()
+	s.object = true
+	s.mu.Unlock()
+	ask()
+	did("three 192.0.2.1:2048")
+	s.mu.Lock()
+	s.object = false
+	s.mu.Unlock()
+	ask()
+	pass()
+	did("announce false")
+	f.mu.Lock()
+	f.k.gone = f.k.gone.Add(-drainFor)
+	f.mu.Unlock()
+	pass()
+	did("three", "announce false", "remove")
+}

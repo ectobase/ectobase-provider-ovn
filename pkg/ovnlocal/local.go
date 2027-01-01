@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -241,6 +242,22 @@ func (l *Local) Settled(ctx context.Context) error {
 	}
 	// A database that began empty meanwhile confirms anything.
 	return l.unchanged(ctx)
+}
+
+// Answers fails if Open vSwitch or ovn-controller does not answer, or the latter has no database.
+func (l *Local) Answers(ctx context.Context) error {
+	if _, err := control(ctx, l.RunDir, "ovs-vswitchd", "version"); err != nil {
+		return fmt.Errorf("ovs-vswitchd does not answer: %w", err)
+	}
+	// ovn-controller has its socket where that of its database is.
+	says, err := control(ctx, filepath.Dir(strings.TrimPrefix(l.Southbound, "unix:")), "ovn-controller", "connection-status")
+	if err == nil && strings.TrimSpace(says) != "connected" {
+		err = errors.New(strings.TrimSpace(says))
+	}
+	if err != nil {
+		return fmt.Errorf("ovn-controller does not answer: %w", err)
+	}
+	return nil
 }
 
 // bumpOVN raises the counter that northd follows.

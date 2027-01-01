@@ -608,6 +608,7 @@ func (x *wire) shared(a, b *host, name, name2, mine, theirs string) {
 	}
 }
 
+func (h *host) Answers(context.Context) error             { return nil }
 func (h *host) Filled(context.Context) error              { return nil }
 func (h *host) Settled(context.Context) error             { return nil }
 func (h *host) Unlimited(context.Context) (string, error) { return "", nil }

@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
@@ -38,6 +39,8 @@ type follower struct {
 	api  client.WithWatch
 	// changed is called after each change, orders after each one of the own HostState.
 	changed, orders func()
+	// quick: it asks a server that does not answer again within 2 seconds, and not only after up to a minute.
+	quick bool
 	// changes counts what changed in the copies.
 	changes atomic.Uint64
 
@@ -48,11 +51,17 @@ type follower struct {
 	vpcs       map[types.UID][4]*feed // VPCState, Endpoints, GroupStates and BalancerStates
 }
 
-// Mapper knows the kinds that a host reads, so that the agent starts without asking the API server.
+// Mapper knows the kinds that a host or a forwarder reads, so that the agent starts without asking the API server.
 func Mapper() meta.RESTMapper {
 	m := meta.NewDefaultRESTMapper(nil)
 	for _, k := range []string{"HostState", "TunnelHost", "VPCState", "Endpoint", "GroupState", "BalancerState"} {
 		m.Add(v1alpha1.SchemeGroupVersion.WithKind(k), meta.RESTScopeRoot)
+	}
+	// Its plural is the same, which the mapper does not guess.
+	ports := v1alpha1.SchemeGroupVersion.WithResource("hostports")
+	m.AddSpecific(v1alpha1.SchemeGroupVersion.WithKind("HostPorts"), ports, ports, meta.RESTScopeRoot)
+	for _, k := range []string{"Forwarder", "AddressPool"} {
+		m.Add(ovnv1alpha1.SchemeGroupVersion.WithKind(k), meta.RESTScopeRoot)
 	}
 	m.Add(recordv1alpha1.SchemeGroupVersion.WithKind("History"), meta.RESTScopeRoot)
 	return m
@@ -150,6 +159,9 @@ func (f *follower) feed(ctx context.Context, what string, one client.Object, lis
 	opts := cache.ReflectorOptions{Name: what}
 	if anew {
 		opts.Backoff = HistoryBackoff()
+	}
+	if f.quick {
+		opts.Backoff = &backoff.Backoff{Duration: 500 * time.Millisecond, Cap: 2 * time.Second, Steps: 10, Factor: 2, Jitter: 0.2}
 	}
 	read := func() copied {
 		ctx, end := context.WithCancel(ctx)

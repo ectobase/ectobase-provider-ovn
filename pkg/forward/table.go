@@ -64,7 +64,7 @@ type script struct{ strings.Builder }
 func (s *script) elements(verb, set string, all []string) {
 	slices.Sort(all)
 	for some := range slices.Chunk(all, 10000) {
-		fmt.Fprintf(s, "%s element %s { %s }\n", verb, set, strings.Join(some, ", "))
+		_, _ = fmt.Fprintf(s, "%s element %s { %s }\n", verb, set, strings.Join(some, ", "))
 	}
 }
 
@@ -122,7 +122,7 @@ func (t *Table) since(old *Table, answers bool) string {
 	}
 	if whole || !slices.Equal(old.Public, t.Public) {
 		if !whole {
-			fmt.Fprintf(s, "flush set %s\nflush set %s\n", inet+"public4", inet+"public6")
+			_, _ = fmt.Fprintf(s, "flush set %s\nflush set %s\n", inet+"public4", inet+"public6")
 		}
 		var v4, v6 []string
 		for _, p := range t.Public {
