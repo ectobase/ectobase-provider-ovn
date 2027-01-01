@@ -191,6 +191,55 @@ func (c *Claims) Take(ctx context.Context, scope, owner, object, wanted string, 
 	if mine != nil {
 		return mine.Spec.Value, nil
 	}
+	return c.another(ctx, scope, owner, object, r)
+}
+
+// Another gives an owner one more free value of r, whatever it has. Such an owner gives its values back by itself (GiveBack).
+func (c *Claims) Another(ctx context.Context, scope, owner, object string, r Range) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.another(ctx, scope, owner, object, r)
+}
+
+// Of are the values of a scope that an owner has.
+func (c *Claims) Of(ctx context.Context, scope, owner string) (values []string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	its, err := c.list(ctx, func(o *recordv1alpha1.Claim) bool { return o.Spec.Scope == scope && o.Spec.Owner == owner }, client.MatchingFields{byOwner: scope + "/" + owner})
+	for _, o := range its {
+		if o.Spec.FreedAt == nil {
+			values = append(values, o.Spec.Value)
+		}
+	}
+	slices.Sort(values)
+	return values, err
+}
+
+// Has says whether an owner has a value, by what is stored now.
+func (c *Claims) Has(ctx context.Context, scope, owner, value string) (bool, error) {
+	o := &recordv1alpha1.Claim{}
+	if err := c.cfg.Live.Get(ctx, client.ObjectKey{Name: record.ClaimName(scope, value)}, o); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	c.seen(o)
+	return o.Spec.FreedAt == nil && o.Spec.Owner == owner, nil
+}
+
+// GiveBack gives back a value that an owner has. It goes later, with Collect.
+func (c *Claims) GiveBack(ctx context.Context, scope, owner, value string) error {
+	o := &recordv1alpha1.Claim{}
+	if err := c.cfg.Live.Get(ctx, client.ObjectKey{Name: record.ClaimName(scope, value)}, o); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	c.seen(o)
+	if o.Spec.FreedAt != nil || o.Spec.Owner != owner {
+		return nil
+	}
+	return c.free(ctx, o)
+}
+
+// another finds a free value and claims it. mu is held.
+func (c *Claims) another(ctx context.Context, scope, owner, object string, r Range) (string, error) {
 	taken, err := c.list(ctx, func(o *recordv1alpha1.Claim) bool { return o.Spec.Scope == scope }, client.MatchingFields{ByScope: scope})
 	if err != nil {
 		return "", err
