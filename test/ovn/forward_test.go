@@ -82,7 +82,7 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 	on(t, w.host, "sysctl", "-qw", "net.ipv4.conf.pub0.rp_filter=2", "net.ipv4.tcp_max_tw_buckets=0")
 	for _, ns := range []string{w.host, edges[0], outNS} { // each error counts here
 		run(t, "ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv4.icmp_ratelimit=0", "net.ipv6.icmp.ratelimit=0",
-			"net.ipv4.fwmark_reflect=1", "net.ipv6.fwmark_reflect=1") // the NAT of a host sets these for the whole machine, and a machine may be both
+			"net.ipv4.fwmark_reflect=0", "net.ipv6.fwmark_reflect=0", inboundIs+"=0") // as on a router
 	}
 	return w
 }
@@ -244,6 +244,20 @@ func TestForwarder(t *testing.T) {
 		t.Errorf("the forwarder's kernel tracks connections: %s before, %s now", before, after)
 	}
 
+	t.Run("the NAT of a host starts on the same machine", func(t *testing.T) {
+		inbound := func() string { return strings.TrimSpace(on(t, w.edge, "sysctl", "-n", inboundIs)) }
+		if got := inbound(); got != "0" {
+			t.Errorf("a router has no NAT of ours, and %s is %s now", inboundIs, got)
+		}
+		on(t, w.edge, "sysctl", "-qw", "net.ipv4.fwmark_reflect=1", "net.ipv6.fwmark_reflect=1")
+		w.write(w.table(grains(77, 2048, public4, public6))) // the agent does it every second
+		if got := inbound(); got != "1" {
+			t.Errorf("%s is %s", inboundIs, got)
+		}
+		tooLarge(t, server4, public4)
+		tooLarge(t, server6, public6)
+	})
+
 	t.Run("what it drops", func(t *testing.T) {
 		dropped := w.dropped()
 		expect := func(what, reason string, f func()) {
@@ -371,6 +385,17 @@ func TestForwarder(t *testing.T) {
 			t.Errorf("killed, and not ready: its own routes stay:\n%s", got)
 		}
 	})
+}
+
+const inboundIs = "net.ipv4.icmp_errors_use_inbound_ifaddr"
+
+// tooLarge has the outside send a packet that does not fit into the tunnel. It has to hear that.
+func tooLarge(t *testing.T, from, to netip.Addr) {
+	t.Helper()
+	output("ip", "-n", outNS, map[bool]string{true: "-4", false: "-6"}[to.Is4()], "route", "flush", "cache") // it may know the MTU already
+	if out, _ := pingFrom(outNS, from, to, 1072, "-M", "do", "-s", "1440"); !strings.Contains(out, "mtu") || !strings.Contains(out, strconv.Itoa(edgeMTU)) {
+		t.Errorf("a packet that is too large: %s", out)
+	}
 }
 
 // sendRaw sends a packet of another protocol.
@@ -561,11 +586,8 @@ func (w *forwarderWorld) exchange(t *testing.T) {
 			if err := refused(outNS, netip.AddrPortFrom(c.server, 0), netip.AddrPortFrom(c.mine, 1071)); err != nil {
 				t.Errorf("an error of the host: %v", err)
 			}
-			output("ip", "-n", outNS, map[bool]string{true: "-4", false: "-6"}[c.mine.Is4()], "route", "flush", "cache") // it learned the MTU by the fragments
 			// The forwarder itself says that a packet is too large for the tunnel, and that one was on the way for too long.
-			if out, _ := pingFrom(outNS, c.server, c.mine, 1072, "-M", "do", "-s", "1440"); !strings.Contains(out, "mtu") || !strings.Contains(out, strconv.Itoa(edgeMTU)) {
-				t.Errorf("a packet that is too large: %s", out)
-			}
+			tooLarge(t, c.server, c.mine)
 			if out, _ := pingFrom(w.host, c.mine, c.server, 1073, "-t", "1"); !strings.Contains(strings.ToLower(out), "time") || !strings.Contains(strings.ToLower(out), "exceeded") {
 				t.Errorf("an old packet: %s", out)
 			}
@@ -588,6 +610,7 @@ func TestForwarderVRF(t *testing.T) {
 		run(t, "ip", "-n", w.edge, f.family, "route", "add", "default", "via", f.via, "dev", "wan0", "table", "100")
 	}
 	w.linux[w.edge].VRF = "public"
+	on(t, w.edge, "sysctl", "-qw", "net.ipv4.fwmark_reflect=1", "net.ipv6.fwmark_reflect=1") // as on a host of ectobase
 	w.write(w.table())
 	w.announce(true)
 	if got := output("sh", "-c", "(ip -n h2 route show table 100; ip -n h2 -6 route show table 100) | grep -c 'dev edge0 proto 94'"); strings.TrimSpace(got) != "2" {

@@ -6,7 +6,8 @@
 //
 // What it makes is its own, and it changes nothing of others: two tables of nftables, the device edge0, rules of policy routing with the
 // preference 94, the routing table Mark, and routes with the protocol Protocol. Whoever announces these
-// to the outside is somebody else. The one thing for the whole machine is net.ipv4.icmp_errors_use_inbound_ifaddr.
+// to the outside is somebody else. The one thing for the whole machine is
+// net.ipv4.icmp_errors_use_inbound_ifaddr, and only where fwmark_reflect is on.
 package forward
 
 import (
@@ -270,11 +271,15 @@ var families = []int{netlink.FAMILY_V4, netlink.FAMILY_V6}
 
 // setUp gives edge0 its address and its routes, and takes it up.
 func (l *Linux) setUp(link netlink.Link) error {
+	// This is for the whole machine, so only where it is needed: with fwmark_reflect, which the NAT of a host turns on, the kernel chooses the address of an error
+	// while that has the mark for a host. It then takes that of any interface, and the outside may not accept it. Now it takes the one at which the packet came in.
+	if l.is("ipv4/fwmark_reflect", "1") {
+		if err := l.set("ipv4/icmp_errors_use_inbound_ifaddr", "1"); err != nil {
+			return err
+		}
+	}
 	name, at := link.Attrs().Name, link.Attrs().Index
 	for _, s := range [][2]string{
-		// For the whole machine: an error has the address at which the packet came in. Else the kernel looks for one that fits the way to the host, and takes that of
-		// any other interface, which the outside may not accept.
-		{"ipv4/icmp_errors_use_inbound_ifaddr", "1"},
 		// An address of a VM may have no route here, or one to the outside. 2 also holds if rp_filter is on for all interfaces.
 		{"ipv4/conf/" + name + "/rp_filter", "2"}, {"ipv4/conf/" + name + "/forwarding", "1"}, {"ipv4/conf/" + name + "/accept_redirects", "0"},
 		{"ipv6/conf/" + name + "/addr_gen_mode", "1"}, {"ipv6/conf/" + name + "/accept_ra", "0"}, {"ipv6/conf/" + name + "/autoconf", "0"}, {"ipv6/conf/" + name + "/accept_redirects", "0"},
