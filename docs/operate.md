@@ -504,10 +504,13 @@ Change nothing there, and delete the files when you are done.
 1. Delete the Machines with an interface here, then the VPCs, subnets, interfaces and addresses, and last the pools. Only the controller can let go of them.
 2. Uninstall the release in each cell, then in central.
 3. Delete what no uninstall does, because every grant names it: `kubectl --context central delete networkplugin ovn.ectobase.dev`. Then the class.
-4. On each host, the database and the switches stay:
+4. On each host, and on each forwarder, the database, the switches and the tables of nftables stay, as VMs go on while an agent is updated:
 
     ```sh
     rm -r /var/lib/ectobase-ovn /var/lib/openvswitch
+    for t in inet/ectobase-tunnels inet/ectobase-nat inet/ectobase-forwarder netdev/ectobase-forwarder; do
+      nft delete table ${t%/*} ${t#*/} 2>/dev/null
+    done
     ```
 
-    The devices go with a restart of the host.
+    The devices go with a restart of the host. So do the tables, if it has no `nft`.

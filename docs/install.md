@@ -26,6 +26,7 @@ You need central and a cell, [installed with cert-manager](https://ectobase.dev/
 
 - **The kernel modules `openvswitch`, `geneve` and `tun`.** The chart loads them if they are not there. It was tried on NixOS only, whose modules
   are elsewhere: set `node.modulesPath: /run/booted-system/kernel-modules/lib/modules` and `node.hostNixStore: true`.
+- **nftables in the kernel.** The kernel loads what it needs by itself. If it may not, load `nf_tables`, `nft_ct` and `nft_fib_inet`. Without them the VMs go on, and the message in the host's `HostState` says so.
 - **No other Open vSwitch.** The provider brings its own, and keeps its database in `/var/lib/openvswitch`.
 - **A DHCP client and a network manager that leave `ovn-*`, `ovnout*`, `ovs-system`, `br-int` and `genev_sys_*` alone.** `ovn-*` are the network
   devices of the VMs: a DHCP client on one asks the VM for an address. For dhcpcd that is
@@ -38,6 +39,9 @@ You need central and a cell, [installed with cert-manager](https://ectobase.dev/
 | each host | each other host, also of other cells | UDP 6081 | the traffic of the VMs, in Geneve |
 | each host | the provider's API server | TCP 30643, or yours | what its VMs need |
 | the controller | the API of central and of each cell | theirs | grants and fences |
+
+**The tunnels are not in the kernel's table of connections.** Geneve sends each connection of a VM from another port, so each would take two places more there, one for each direction. The table `inet ectobase-tunnels` of nftables prevents that, on every host. Your firewall needs nothing else because of it:
+both directions go to port 6081, so no packet counts as the answer to another one, and the port has to be open by its number anyway.
 
 **MTU:** Geneve adds 58 bytes to each packet over IPv4, and 78 over IPv6. With 1500 between the hosts, VMs get 1422, which fits both. If your
 network has more, set `controller.flags.mtu` before you make the first VPC.

@@ -282,6 +282,8 @@ table inet $T {
 		ip6 daddr :: udp dport 0 tproxy ip6 to :1
 	}
 	chain first { type filter hook prerouting priority raw; policy accept;
+		# The tunnels have another port for each connection in them, so each would take two places of the kernel's table.
+		udp dport 6081 fib daddr type local notrack
 		iifname $EDGE goto from_host
 		# This machine may be a host too. What comes for a VM of it, and what a VM sends, is the translator's, also if it goes to a public address.
 		iifname { $HOST, $WAYS } accept
@@ -290,6 +292,7 @@ table inet $T {
 	}
 	# What this machine itself says about a packet, for example that it is too large.
 	chain own { type route hook output priority raw; policy accept;
+		udp dport 6081 notrack
 		ip daddr @public4 goto from_outside
 		ip6 daddr @public6 goto from_outside
 		# An error about a packet from outside has the mark of that packet if fwmark_reflect is on, and would go to the host. The NAT of a host turns it on.

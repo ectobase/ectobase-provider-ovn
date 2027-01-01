@@ -204,10 +204,11 @@ type connects = func(context.Context) (node.Local, error)
 
 // hostConfig is for the agent of a host, by the flags.
 func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Logger) node.Config {
+	tunnels := &node.Tunnels{}
 	return node.Config{
 		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
 		Connect:     connect,
-		Table:       func() error { return node.ConnectionTable(o.sysctl) },
+		Table:       func() error { return errors.Join(node.ConnectionTable(o.sysctl), tunnels.Forget()) },
 		Connections: func() (int, int, error) { return node.Connections(o.sysctl) },
 		Filled:      o.filled,
 		NAT:         o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},

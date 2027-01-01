@@ -350,7 +350,7 @@ func TestSwitchedOff(t *testing.T) {
 		if slices.ContainsFunc(a.ports(), func(p string) bool { return strings.HasPrefix(p, nat.PortPrefix) }) {
 			left += " a port"
 		}
-		if left = strings.TrimSpace(left); left != "" {
+		if left = strings.TrimSpace(left); left != "table inet ectobase-tunnels" { // that one is for every host
 			return errors.New(left)
 		}
 		return nil

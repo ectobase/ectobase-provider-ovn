@@ -91,7 +91,13 @@ func TestForwarderBesideOthers(t *testing.T) {
 		_, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1)
 		return err
 	})
-	w.besideOthers(t, w.exchange)
+	w.besideOthers(t, func(t *testing.T) {
+		output("ip", "netns", "exec", w.edge, "conntrack", "-F")
+		w.exchange(t)
+		if all := output("ip", "netns", "exec", w.edge, "conntrack", "-L", "-p", "udp"); strings.Contains(all, "dport=6081 ") {
+			t.Errorf("the tunnels are in the table of connections:\n%.600s", all)
+		}
+	})
 }
 
 // A packet for the ports of one host comes to another one that has ports of the same address, as it could if somebody changed the number of the host at a forwarder. Nobody gets it, also if
