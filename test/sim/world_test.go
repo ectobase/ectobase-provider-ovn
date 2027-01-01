@@ -8,6 +8,7 @@ package sim_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -64,6 +65,7 @@ type world struct {
 	wire        *wire
 	dropped     *dropped
 	networks    atomic.Int32
+	public      *edge // if it is set, the networks of core's scenarios have dedicated NAT, and no shared one
 }
 
 // start starts the simulator and the provider, with this many replicas of the controller, and flags for each.
@@ -185,6 +187,24 @@ func (p *program) start() error {
 	go func() { _ = cmd.Wait(); close(ended) }()
 	p.cmd, p.ended = cmd, ended
 	return nil
+}
+
+func (p *program) signal(s os.Signal) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cmd.Process.Signal(s)
+}
+
+// over says whether it ended by itself.
+func (p *program) over() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-p.ended:
+		return nil
+	default:
+		return errors.New("it runs")
+	}
 }
 
 func (p *program) kill() {
@@ -354,7 +374,14 @@ const notATarget = "not-a-target"
 // network is that of a namespace of core's scenarios. Every second one is isolated.
 func (w *world) network(ctx context.Context, _ *sim.Env, namespace string) (computev1alpha1.NetworkAttachmentSource, error) {
 	if w.networks.Add(1)%2 == 1 {
-		if err := w.open(ctx, namespace); err != nil {
+		open := w.open
+		if w.public != nil {
+			open = func(ctx context.Context, namespace string) error {
+				_, err := w.public.open(ctx, namespace, 1)
+				return err
+			}
+		}
+		if err := open(ctx, namespace); err != nil {
 			return computev1alpha1.NetworkAttachmentSource{}, err
 		}
 	}

@@ -47,6 +47,8 @@ type ways struct {
 
 	applied bool
 	rules   []nat.Mapping
+	pieces  map[int]bool          // the VPCs that leave by pieces of public addresses: porttest.Net knows who may have these
+	to      []nat.Forwarder       // where those go
 	open    map[nat.Block]traffic // the connections by a block
 
 	last   map[nat.Block]use
@@ -74,7 +76,7 @@ func newWays(h *host, n int) *ways {
 // offLocked: the host lost its power.
 func (k *ways) offLocked() {
 	k.endLocked(func(nat.Block) bool { return true })
-	k.applied, k.rules = false, nil
+	k.applied, k.rules, k.to = false, nil, nil
 }
 
 func (k *ways) endLocked(ends func(nat.Block) bool) {
@@ -134,8 +136,8 @@ func (k *ways) talkLocked() (wrong []string) {
 					if n == 0 {
 						continue
 					}
-					if vpc.NAT != dataplanev1alpha1.NATShared {
-						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and its VPC is isolated", k.h.name, name, b))
+					if is := map[bool]dataplanev1alpha1.NATType{true: dataplanev1alpha1.NATDedicated, false: dataplanev1alpha1.NATShared}[k.pieces[m.VPC]]; vpc.NAT != is {
+						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and the way out of its VPC is %q", k.h.name, name, b, vpc.NAT))
 					}
 					if other := by[b]; other != "" {
 						wrong = append(wrong, fmt.Sprintf("%s: %s and %s both have %s", k.h.name, name, other, b))
@@ -144,7 +146,7 @@ func (k *ways) talkLocked() (wrong []string) {
 					if open.n > 0 && open.who != name {
 						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and connections of %s are open", k.h.name, name, b, open.who))
 					}
-					if was := k.last[b]; was.who != "" && time.Since(was.at) < natConfig(fewBlocks).Wait {
+					if was := k.last[b]; was.who != "" && !k.pieces[m.VPC] && time.Since(was.at) < natConfig(fewBlocks).Wait {
 						if was.who != name {
 							wrong = append(wrong, fmt.Sprintf("%s: %s has %s %s after %s", k.h.name, name, b, time.Since(was.at), was.who))
 						} else if open.n == 0 {
@@ -203,7 +205,7 @@ func (x *wire) traffic(ctx context.Context) {
 }
 
 func (k *ways) Host(context.Context) (nat.Host, error) {
-	return nat.Host{Out: k.outside, Own: append([]netip.Addr{netip.MustParseAddr(k.h.cfg.TunnelAddress)}, k.outside...)}, nil
+	return nat.Host{Out: k.outside, Own: append([]netip.Addr{netip.MustParseAddr(k.h.cfg.TunnelAddress)}, k.outside...), Forwards6: true, ByPort: true}, nil
 }
 
 func (k *ways) Found(context.Context) (blocks []nat.Block, before bool, err error) {
@@ -229,7 +231,10 @@ func (k *ways) Apply(ctx context.Context, want nat.State) error {
 		blocks[m.Block] = true
 	}
 	x.mu.Lock()
-	k.applied, k.rules = true, slices.Clone(want.Mappings)
+	k.applied, k.rules, k.to, k.pieces = true, slices.Clone(want.Mappings), want.Public.Forwarders, map[int]bool{}
+	for _, vpc := range want.Dedicated {
+		k.pieces[vpc] = true
+	}
 	x.mu.Unlock()
 	select {
 	case <-ctx.Done():

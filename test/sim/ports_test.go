@@ -5,20 +5,26 @@ package sim_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math/rand/v2"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1alpha1 "github.com/ectobase/ectobase/api/compute/v1alpha1"
@@ -29,17 +35,18 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/porttest"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/controller"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 )
 
 // portsWait is how long nobody else gets ports that were closed in this test, instead of 10 minutes, and late is how late an answer may come.
 const portsWait, late = 12 * time.Second, 10 * time.Second
 
 // edge has what dedicated NAT needs beside the simulator: forwarders with certificates of their own CA, and an outside that answers.
-// The agents do not know of it yet, so the hosts of porttest open and close the pieces, when the agent applies something and in
-// between while it runs.
 type edge struct {
-	*fleet
+	w          *world
 	net        *porttest.Net
+	hosts      map[*host]*porttest.Host // what each has in its kernel and its OVN
 	forwarders map[string]*forwarder
 }
 
@@ -48,22 +55,9 @@ type forwarder struct {
 	cut atomic.Bool
 }
 
-// mapper has the kinds that hosts and forwarders read.
-func mapper() meta.RESTMapper {
-	m := meta.NewDefaultRESTMapper(nil)
-	for _, k := range []string{"HostState", "TunnelHost", "HostPorts"} {
-		plural := map[string]string{"HostState": "hoststates", "TunnelHost": "tunnelhosts", "HostPorts": "hostports"}[k]
-		gv := dataplanev1alpha1.SchemeGroupVersion
-		m.AddSpecific(gv.WithKind(k), gv.WithResource(plural), gv.WithResource(plural), meta.RESTScopeRoot)
-	}
-	m.AddSpecific(recordv1alpha1.SchemeGroupVersion.WithKind("History"), recordv1alpha1.SchemeGroupVersion.WithResource("histories"), recordv1alpha1.SchemeGroupVersion.WithResource("history"), meta.RESTScopeRoot)
-	m.AddSpecific(ovnv1alpha1.SchemeGroupVersion.WithKind("Forwarder"), ovnv1alpha1.SchemeGroupVersion.WithResource("forwarders"), ovnv1alpha1.SchemeGroupVersion.WithResource("forwarder"), meta.RESTScopeRoot)
-	return m
-}
-
-func (w *world) withEdge(prefix string, names ...string) *edge {
+func (w *world) withEdge(names ...string) *edge {
 	w.t.Helper()
-	e := &edge{fleet: w.fleet(prefix), net: porttest.New(late), forwarders: map[string]*forwarder{}}
+	e := &edge{w: w, net: porttest.New(late), hosts: map[*host]*porttest.Host{}, forwarders: map[string]*forwarder{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
 	w.t.Cleanup(func() {
@@ -74,26 +68,13 @@ func (w *world) withEdge(prefix string, names ...string) *edge {
 		}
 	})
 	for _, h := range w.wire.all() {
-		// With the certificate of the host, and cut off when it is.
-		cfg := rest.CopyConfig(h.rest)
-		api, err := client.New(cfg, client.Options{Scheme: controller.Scheme(), Mapper: mapper()})
-		w.ok(err)
-		h.kill()
-		h.api, h.ports = api, e.net.Host(h.name, h.cfg.TunnelAddress)
-		w.ok(h.run())
-		all.Go(func() {
-			every(ctx, 50*time.Millisecond, func() {
-				if h.runs() {
-					_ = h.stepPorts(ctx)
-				}
-			})
-		})
+		e.hosts[h] = e.net.Host(h.name, h.cfg.TunnelAddress)
 	}
 	for i, name := range names {
 		address := fmt.Sprintf("192.0.2.%d", 200+i)
 		w.ok(w.central.Create(w.t.Context(), &ovnv1alpha1.Forwarder{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: ovnv1alpha1.ForwarderSpec{Address: address}}))
 		cert := w.edge.Issue(w.t, "forwarder:"+name)
-		api, err := client.New(&rest.Config{Host: w.apiURL(), QPS: -1, TLSClientConfig: rest.TLSClientConfig{CAData: w.own.PEM, CertData: cert.Cert, KeyData: cert.Key}}, client.Options{Scheme: controller.Scheme(), Mapper: mapper()})
+		api, err := client.New(&rest.Config{Host: w.apiURL(), QPS: -1, TLSClientConfig: rest.TLSClientConfig{CAData: w.own.PEM, CertData: cert.Cert, KeyData: cert.Key}}, client.Options{Scheme: controller.Scheme(), Mapper: node.Mapper()})
 		w.ok(err)
 		f := &forwarder{Forwarder: e.net.Forwarder(name, address)}
 		e.forwarders[name] = f
@@ -105,50 +86,99 @@ func (w *world) withEdge(prefix string, names ...string) *edge {
 			})
 		})
 	}
-	all.Go(func() { every(ctx, 50*time.Millisecond, func() { e.net.Talk(time.Now()) }) })
+	all.Go(func() { every(ctx, 50*time.Millisecond, func() { e.look(); e.net.Talk(time.Now()) }) })
 	return e
 }
 
-// stepPorts is one look of the host at its ports.
-func (h *host) stepPorts(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	here := map[types.UID]bool{}
-	h.wire.mu.Lock()
-	for name := range h.open {
-		here[types.UID(name)] = true
+// look takes over what the hosts have now.
+func (e *edge) look() {
+	for h, n := range e.hosts {
+		h.wire.mu.Lock()
+		number, known, pieces := h.publicLocked()
+		h.wire.mu.Unlock()
+		n.Has(number, known, pieces)
 	}
-	h.wire.mu.Unlock()
-	return h.ports.Step(ctx, h.api, here)
 }
 
-// runs says whether the agent does.
-func (h *host) runs() bool {
-	h.power.Lock()
-	defer h.power.Unlock()
-	return h.stop != nil
+// publicLocked is what a host has of dedicated NAT: its number, the forwarders, and the pieces that a VM sends by or has connections of.
+func (h *host) publicLocked() (number int32, known map[string]int32, pieces []dataplanev1alpha1.HostPiece) {
+	known, number = map[string]int32{}, h.sees.Public.Host.Number
+	for _, th := range h.sees.Hosts {
+		if th.ForwarderNumber != 0 && len(th.DroppedFor) == 0 {
+			known[th.Address] = th.ForwarderNumber
+		}
+	}
+	who := map[nat.Block]string{}
+	for uid, vpc := range h.sees.VPCs {
+		for name, e := range vpc.Endpoints {
+			for _, a := range e.Addresses {
+				for _, m := range h.ways.rulesLocked(uid, netip.MustParseAddr(a)) {
+					if h.open[name] != "" && h.ways.pieces[m.VPC] {
+						who[m.Block] = name
+					}
+				}
+			}
+		}
+	}
+	for b, t := range h.ways.open {
+		if h.ways.pieces[t.from.VPC] {
+			who[b] = t.who
+		}
+	}
+	for b, name := range who {
+		pieces = append(pieces, dataplanev1alpha1.HostPiece{Address: b.Address.String(), First: int32(b.First), Ports: int32(b.Size()), Endpoint: types.UID(name)}) //nolint:gosec // few
+	}
+	return number, known, pieces
 }
 
-// dedicated gives the network its way out by so many addresses.
-func (e *edge) dedicated(addresses int) *ovnv1alpha1.NATGateway {
-	e.w.t.Helper()
-	g := gateway(e.ns.Name)
-	g.Name, g.Spec.Type = "dedicated", ovnv1alpha1.NATGatewayDedicated
-	for i := range addresses {
-		name := fmt.Sprintf("out-%d", i)
-		e.w.reserve(e.ns, name, "")
-		g.Spec.Addresses = append(g.Spec.Addresses, name)
+// pieces are those that the agent of a host has on record as open.
+func (h *host) pieces(t *testing.T) []dataplanev1alpha1.HostPiece {
+	t.Helper()
+	var r struct {
+		Ports struct{ Open []dataplanev1alpha1.HostPiece }
 	}
-	e.w.ok(e.w.central.Create(e.w.t.Context(), g))
-	return g
+	b, err := os.ReadFile(filepath.Join(h.state, "node.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Ports.Open
+}
+
+// open gives the VPC of a namespace its way out by so many addresses of IPv4, and one of IPv6.
+func (e *edge) open(ctx context.Context, namespace string, addresses int) (*ovnv1alpha1.NATGateway, error) {
+	g := gateway(namespace)
+	g.Spec.Type = ovnv1alpha1.NATGatewayDedicated
+	for i := range addresses + 1 {
+		a := &ovnv1alpha1.IPAddress{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: fmt.Sprintf("out-%d", i)},
+			Spec: ovnv1alpha1.IPAddressSpec{PoolRef: ovnv1alpha1.LocalReference{Name: "internet"}, Family: ovnv1alpha1.IPv4}}
+		if i == addresses {
+			a.Spec.Family = ovnv1alpha1.IPv6
+		}
+		if err := within(ctx, time.Minute, "reserving a public address", func(ctx context.Context) error { return client.IgnoreAlreadyExists(e.w.central.Create(ctx, a)) }); err != nil {
+			return nil, err
+		}
+		g.Spec.Addresses = append(g.Spec.Addresses, a.Name)
+	}
+	return g, within(ctx, time.Minute, "making the NATGateway", func(ctx context.Context) error { return client.IgnoreAlreadyExists(e.w.central.Create(ctx, g)) })
+}
+
+// pool is where all public addresses come from.
+func (w *world) pool() *ovnv1alpha1.AddressPool {
+	w.t.Helper()
+	p := &ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{"198.51.100.0/24", "2001:db8:f::/120"}, Namespaces: &metav1.LabelSelector{}}}
+	w.ok(w.central.Create(w.t.Context(), p))
+	return p
 }
 
 // out waits until these VMs get out by the hosts where they run, and nothing on record contradicts itself.
-func (e *edge) out(names ...string) {
+func (e *edge) out(f *fleet, names ...string) {
 	e.w.t.Helper()
 	e.w.until(fmt.Sprintf("%v get out", names), func(ctx context.Context) error {
 		for _, name := range names {
-			m := e.machines[name]
+			m := f.machines[name]
 			if err := e.w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
 				return err
 			}
@@ -161,8 +191,17 @@ func (e *edge) out(names ...string) {
 			if at < 0 {
 				return fmt.Errorf("%s runs nowhere", name)
 			}
-			if !e.net.Passes(hosts[at].ports, nic.Status.ID, true) {
-				return fmt.Errorf("%s does not get out by %s, which has %+v", name, m.Status.Host, hosts[at].ports.Held())
+			e.look()
+			e.w.wire.mu.Lock()
+			to := len(hosts[at].ways.to)
+			e.w.wire.mu.Unlock()
+			if to == 0 {
+				return fmt.Errorf("%s has no route to a forwarder", m.Status.Host)
+			}
+			for _, v4 := range []bool{true, false} {
+				if n := e.hosts[hosts[at]]; !e.net.Passes(n, nic.Status.ID, v4) {
+					return fmt.Errorf("%s does not get out by %s, with IPv4 %v, which has %+v", name, m.Status.Host, v4, n.Held())
+				}
 			}
 		}
 		return porttest.Check(ctx, e.w.ours)
@@ -223,36 +262,35 @@ func (e *edge) watchRestore() *restored {
 func TestDedicated(t *testing.T) {
 	// Three hosts in a cell, each with room for 4 VMs: so the VMs of a drained one fit on the others, wherever the six started.
 	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{HostsPerCell: 3}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
-	pool := &ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{"198.51.100.0/28"}, Namespaces: &metav1.LabelSelector{}}}
-	w.ok(w.central.Create(t.Context(), pool))
-	e := w.withEdge("ports-", "e1", "e2", "deaf")
-	g := e.dedicated(2)
+	pool, e, f := w.pool(), w.withEdge("e1", "e2", "deaf"), w.fleet("ports-")
+	g, err := e.open(t.Context(), f.ns.Name, 2)
+	w.ok(err)
 	names := []string{"one", "two", "three", "four", "five", "six"}
-	e.start(names...)
-	e.connected(names...)
-	e.out(names...)
+	f.start(names...)
+	f.connected(names...)
+	e.out(f, names...)
 	e.forwarders["deaf"].cut.Store(true)
 
 	// Normal operation, while something of us dies every few seconds.
 	calm := w.unrest()
 	for _, name := range []string{"one", "two"} {
-		w.wire.hungry(e, name, true)
+		w.wire.hungry(f, name)
 	}
 	for began := time.Now(); ; {
-		e.moves("one")
-		e.again("two")
-		e.moveOffline("three")
+		f.moves("one")
+		f.again("two")
+		f.moveOffline("three")
 		if time.Since(began) > time.Minute { // if little dies, all of that is over in a few seconds
 			break
 		}
 	}
-	e.gone(e.machines["six"])
-	delete(e.machines, "six")
+	f.gone(f.machines["six"])
+	delete(f.machines, "six")
 	names = names[:5]
-	e.start("seven")
+	f.start("seven")
 	names = append(names, "seven")
-	e.connected(names...)
-	e.out(names...)
+	f.connected(names...)
+	e.out(f, names...)
 	died := calm()
 	if t.Logf("something died %d times", died); died < 5 {
 		t.Error("so this shows little")
@@ -270,18 +308,18 @@ func TestDedicated(t *testing.T) {
 	})
 
 	// A host that is lost keeps its ports for as long as nobody hears of it, and goes on with them.
-	lost := e.hostOf("four")
+	lost := f.hostOf("four")
 	w.ok(lost.sim.Pause(t.Context()))
 	lost.apart.Store(true)
 	w.until("another host has the VM of the one that is lost", func(ctx context.Context) error {
-		m := e.machines["four"]
+		m := f.machines["four"]
 		if err := w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil || m.Status.Host == lost.sim.Name() || m.Status.State != computev1alpha1.MachineStateRunning {
 			return fmt.Errorf("it is %s on %s: %w", m.Status.State, m.Status.Host, err)
 		}
 		return nil
 	})
-	e.out("four")
-	held := lost.ports.Held()
+	e.out(f, "four")
+	held := lost.pieces(t)
 	time.Sleep(portsWait + 2*time.Second)
 	all, err := e.records(t.Context())
 	w.ok(err)
@@ -315,15 +353,15 @@ func TestDedicated(t *testing.T) {
 			w.ok(lost.sim.Resume(t.Context()))
 			lost.apart.Store(false)
 			w.until("each host may get a VM", w.wire.ready)
-			e.connected(names...)
-			e.out(names...)
+			f.connected(names...)
+			e.out(f, names...)
 		}
 		backup := w.backup()
 		w.apiReady()
 		extra := fmt.Sprintf("extra%d", i)
-		e.start(extra)
-		e.connected(extra)
-		e.out(extra)
+		f.start(extra)
+		f.connected(extra)
+		e.out(f, extra)
 		if away != "" {
 			e.forwarders[away].cut.Store(true)
 		}
@@ -337,9 +375,8 @@ func TestDedicated(t *testing.T) {
 		<-times.done
 		e.net.Late(late) // an answer for the new one that comes later than this is the accepted case
 		first := fmt.Sprintf("after%d", i)
-		e.start(first)
-		e.connected(first)
-		e.out(first)
+		f.start(first)
+		e.out(f, first) // before others reach it, which takes longer after a restore
 		at := func(what string) time.Duration {
 			return times.first[what].Sub(began).Round(100 * time.Millisecond)
 		}
@@ -348,34 +385,26 @@ func TestDedicated(t *testing.T) {
 		}
 		t.Logf("restore %d: the API server was back after %v, the first host was told its ports after %v, the hosts with contact had closed after %v, and a new VM got out after %v, with a forwarder away: %v",
 			i, at("life"), at("told"), at("closed"), time.Since(began).Round(100*time.Millisecond), away != "")
-		e.connected(names...)
-		e.out(append(slices.Clone(names), first)...)
-		e.gone(e.machines[extra])
-		e.gone(e.machines[first])
-		delete(e.machines, extra)
-		delete(e.machines, first)
+		f.connected(append(slices.Clone(names), first)...)
+		e.out(f, append(slices.Clone(names), first)...)
+		f.gone(f.machines[extra])
+		f.gone(f.machines[first])
+		delete(f.machines, extra)
+		delete(f.machines, first)
 		if away != "" {
 			e.forwarders[away].cut.Store(false)
 		}
 	}
 
-	for _, m := range e.machines {
-		e.gone(m)
+	for _, m := range f.machines {
+		f.gone(m)
 	}
-	e.w.until("all ports are free", func(ctx context.Context) error {
-		all, err := e.records(ctx)
-		for _, r := range all {
-			if len(r.Pieces) > 0 {
-				return fmt.Errorf("%+v", r)
-			}
-		}
-		return err
-	})
-	e.gone(g)
-	e.machines = nil
-	e.end()
+	e.free()
+	f.gone(g)
+	f.machines = nil
+	f.end()
 	for name := range e.forwarders {
-		e.gone(&ovnv1alpha1.Forwarder{ObjectMeta: metav1.ObjectMeta{Name: name}})
+		f.gone(&ovnv1alpha1.Forwarder{ObjectMeta: metav1.ObjectMeta{Name: name}})
 	}
 	w.until("nobody knows a forwarder any more", func(ctx context.Context) error {
 		l := &dataplanev1alpha1.TunnelHostList{}
@@ -389,7 +418,7 @@ func TestDedicated(t *testing.T) {
 		}
 		return nil
 	})
-	e.gone(pool)
+	f.gone(pool)
 }
 
 // TestRestoreTimes measures how long the hosts with contact need after a restore to close what the backup does not give them. The controller waits
@@ -401,13 +430,14 @@ func TestRestoreTimes(t *testing.T) {
 		t.Skip("OVN_RESTORES is not set")
 	}
 	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
-	w.ok(w.central.Create(t.Context(), &ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{"198.51.100.0/28"}, Namespaces: &metav1.LabelSelector{}}}))
-	e := w.withEdge("times-", "e1", "e2")
-	e.dedicated(1)
+	w.pool()
+	e, f := w.withEdge("e1", "e2"), w.fleet("times-")
+	_, err = e.open(t.Context(), f.ns.Name, 1)
+	w.ok(err)
 	names := []string{"one", "two", "three"}
-	e.start(names...)
-	e.connected(names...)
-	e.out(names...)
+	f.start(names...)
+	f.connected(names...)
+	e.out(f, names...)
 	nothing := func() {}
 	cut := w.wire.all()[0]
 	for range rounds {
@@ -439,16 +469,102 @@ func TestRestoreTimes(t *testing.T) {
 				all = append(all, fmt.Sprintf("%s %v", h.name, times.first[h.name].Sub(times.first["told"]).Round(100*time.Millisecond)))
 			}
 			t.Logf("%s: after the first host was told its ports, they had closed after: %s", c.name, strings.Join(all, ", "))
-			e.connected(names...)
-			e.out(names...)
+			f.connected(names...)
+			e.out(f, names...)
 		}
 	}
 }
 
 // hungry has a VM need more ports all the time, wherever it is.
-func (x *wire) hungry(e *edge, name string, needs bool) {
-	id := e.w.interfaceOf(e.machines[name]).Status.ID
-	for _, h := range x.all() {
-		h.ports.Hungry(id, needs)
+func (x *wire) hungry(f *fleet, name string) {
+	id := string(x.w.interfaceOf(f.machines[name]).Status.ID)
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.needs[id] = 100_000
+}
+
+// TestDedicatedScenarios are those of core's scenarios in which VMs leave their hosts, and hosts leave too. Half of their VPCs have dedicated NAT, and
+// something of the provider dies every few seconds.
+func TestDedicatedScenarios(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		names []string
+		o     sim.Options
+	}{
+		{"hosts", []string{"silent-host", "host-loss", "host-return", "host-reboot", "two-tenants", "cells-live", "cell-loss"}, sim.Options{}},
+		{"hosts that are deleted", []string{"silent-host-by-address", "remove-host"}, sim.Options{BlockByAddress: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			names := chosen(t, c.names)
+			w := startWith(t, "../../internal/porttest/apiserver", c.o, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+			w.pool()
+			w.public = w.withEdge("e1", "e2")
+			calm := w.unrest()
+			w.run(t, names)
+			t.Logf("something died %d times", calm())
+			w.public.free()
+		})
 	}
+}
+
+// TestDedicatedLeaders: a controller stands still in the middle of its work, until another one leads. Then it goes on with what it was about to write, and
+// does not know yet that it leads no more.
+func TestDedicatedLeaders(t *testing.T) {
+	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{HostsPerCell: 2}, 1, "--nat-wait="+portsWait.String())
+	w.pool()
+	e, f := w.withEdge("e1", "e2"), w.fleet("leaders-")
+	_, err := e.open(t.Context(), f.ns.Name, 1)
+	w.ok(err)
+	w.controllers = append(w.controllers, w.controller(1, "--nat-wait="+portsWait.String()))
+	f.start("one", "two")
+	f.connected("one", "two")
+	e.out(f, "one", "two")
+	w.wire.hungry(f, "one")
+	lease := func() (holder string) {
+		t.Helper()
+		l := &coordinationv1.Lease{}
+		w.ok(w.ours.Get(t.Context(), client.ObjectKey{Namespace: controller.DefaultNamespace, Name: controller.LeaderElectionID}, l))
+		return ptr.Deref(l.Spec.HolderIdentity, "")
+	}
+	for i := range 6 {
+		old, was := w.controllers[i%2], lease()
+		name := fmt.Sprint("new", i)
+		f.start(name)
+		w.ok(w.central.Delete(t.Context(), f.machines["two"]))
+		time.Sleep(rand.N(3 * time.Second))
+		w.ok(old.signal(syscall.SIGSTOP))
+		w.until("another one leads", func(context.Context) error {
+			if now := lease(); now == was || now == "" {
+				return fmt.Errorf("%q leads", now)
+			}
+			return nil
+		})
+		time.Sleep(rand.N(5 * time.Second))
+		w.ok(old.signal(syscall.SIGCONT))
+		f.connected("one", name)
+		e.out(f, "one", name)
+		f.gone(f.machines["two"])
+		f.machines["two"] = f.machines[name]
+		delete(f.machines, name)
+		w.until("the old one learns it, and ends", func(context.Context) error { return old.over() })
+		old.kill()
+		w.ok(old.start())
+	}
+	f.end()
+	e.free()
+}
+
+// free waits until nobody has a public port any more.
+func (e *edge) free() {
+	e.w.t.Helper()
+	e.w.until("all ports are free", func(ctx context.Context) error {
+		all, err := e.records(ctx)
+		for _, r := range all {
+			if len(r.Pieces) > 0 {
+				return fmt.Errorf("%+v", r)
+			}
+		}
+		return err
+	})
 }
