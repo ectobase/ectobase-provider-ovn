@@ -104,9 +104,9 @@ forwarder_ca() { # for before_central
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -keyout $pki/ca.key -subj "/CN=forwarders" -out $pki/ca.crt 2> /dev/null
   kubectl -n ectobase-providers create secret generic forwarders --from-file=ca.crt=$pki/ca.crt
 }
-forwarder_issuer() { # for before_cell
-  kubectl -n "$ns" create secret tls forwarders --cert=$pki/ca.crt --key=$pki/ca.key
-  kubectl -n "$ns" apply -f - <<'X'
+forwarder_issuer() { # NAMESPACE
+  kubectl -n "$1" create secret tls forwarders --cert=$pki/ca.crt --key=$pki/ca.key
+  kubectl -n "$1" apply -f - <<'X'
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata: {name: forwarders}

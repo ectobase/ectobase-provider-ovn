@@ -126,7 +126,7 @@ node:
   image: ectobase-ovn-node
   ovnImage: ectobase-ovn-ovn
   openvswitchImage: ectobase-ovn-openvswitch
-  # The name of the cell: cell.name of core's chart.
+  # The name of the cell: cell.name of core's chart. Required with hosts. Forwarders belong to no cell.
   cell: ""
   # The hosts, as in cell.hosts of core's chart. tunnelAddress is where the other hosts send the packets
   # of the VMs to. Default: the IP of the node.

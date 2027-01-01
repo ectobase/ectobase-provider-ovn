@@ -322,11 +322,39 @@ node:
 ```
 
 - `name` is that of the `Forwarder`. Without `tunnelAddress` it is the IP of the node, and has to be `spec.address`.
-- **If that Kubernetes has no host of ectobase**, install a release there as for [the hosts of a cell](#hosts), but without `node.hosts`. The chart still asks for `node.cell`. Any name will do, as forwarders do not use it.
+- **The Kubernetes may have nothing else of ectobase**: [install a release there](#forwarder-alone).
 - **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then.
 - `vrf` names the VRF with the way to the outside, if it is not in the main table.
 - `flags` has those of `node.flags` that differ on this machine.
 - Without cert-manager, fill the Secret `<release>-forwarder-<name>-tls` with `tls.crt` and `tls.key`.
+
+#### In a Kubernetes that has nothing else of ectobase { #forwarder-alone }
+
+Write `ovn-edge.yaml`. It names neither a cell nor hosts:
+
+```yaml
+server: https://<address>:30643   # the same as in central
+apiserver: {enabled: false}
+etcd: {enabled: false}
+controller: {enabled: false}
+certManager: {enabled: true}
+node:
+  enabled: true
+  forwarderIssuer: ovn-forwarders
+  forwarders:
+    - {name: edge-1, node: worker-9, tunnelAddress: 10.0.0.21}
+```
+
+The agent has to know the CA of the provider's API server. In a cell core puts it there, and here you do. Make the Issuer in this namespace too, before the last command:
+
+```sh
+kubectl --context central -n ectobase-providers get secret ovn-apiserver-tls -o go-template='{{index .data "ca.crt" | base64decode}}' > provider-ca.crt
+kubectl --context edge create namespace ovn-forwarders
+kubectl --context edge -n ovn-forwarders create configmap ectobase-central-trust --from-file=provider-ca.crt
+helm --kube-context edge install ovn deploy/helm/ectobase-provider-ovn -n ovn-forwarders -f ovn-edge.yaml --wait
+```
+
+If that Kubernetes restricts pods by [Pod Security](https://kubernetes.io/docs/concepts/security/pod-security-admission/), the namespace needs the level `privileged`. These pods use the network of the machine.
 
 ### On a router, with containers { #forwarder-router }
 

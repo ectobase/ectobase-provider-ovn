@@ -1,7 +1,8 @@
 {{- if .Values.node.enabled }}
 {{- $v := .Values.node }}
 {{- $server := include "ovn.server" . }}
-{{- $cell := required "node.cell is required: the name of the cell" $v.cell }}
+{{- /* Forwarders belong to no cell. */}}
+{{- if and $v.hosts (not $v.cell) }}{{ fail "node.cell is required with node.hosts: the name of the cell" }}{{ end }}
 {{- $state := required "node.flags.state-dir is required" (get $v.flags "state-dir") }}
 {{- $nodes := list }}{{- $names := list }}
 {{- $machines := list }}
@@ -24,7 +25,7 @@
 {{- end }}
 {{- if or (ne (len $edges) (len (uniq $edges))) (ne (len $at) (len (uniq $at))) }}{{ fail "two of node.forwarders have the same name or the same node" }}{{ end }}
 {{- $nodes = concat $nodes $at | uniq }}
-{{- if not $machines }}{{ fail "node.hosts is required with node.enabled: the cell's hosts, as in core's cell.hosts" }}{{ end }}
+{{- if not $machines }}{{ fail "node.hosts or node.forwarders is required with node.enabled: the cell's hosts, as in core's cell.hosts, or machines that are only forwarders" }}{{ end }}
 # Open vSwitch. It is apart from OVN and the agent: they can restart while it forwards the packets.
 apiVersion: apps/v1
 kind: DaemonSet
@@ -123,7 +124,7 @@ spec:
         {{- end }}
 {{- range $h := $machines }}
 {{- $f := $h.forwarder }}
-{{- $id := ternary (printf "%s.%s" $cell $h.name) $h.name $h.host }}
+{{- $id := ternary (printf "%s.%s" $v.cell $h.name) $h.name $h.host }}
 {{- $component := ternary "node" "forwarder" $h.host }}
 {{- $who := printf "ectobase.dev/ovn-%s: %s" (ternary "host" "forwarder" $h.host) $h.name }}
 {{- $secret := printf "%s-forwarder-%s-tls" $.Release.Name ($f | default dict).name }}
