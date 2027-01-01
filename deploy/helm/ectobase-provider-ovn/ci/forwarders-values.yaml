@@ -1,0 +1,13 @@
+# Forwarders in a Kubernetes that has nothing else of ectobase: no cell, and no hosts.
+image: {tag: e2e}
+server: https://172.18.0.2:30643
+certManager: {enabled: true}
+apiserver: {enabled: false}
+etcd: {enabled: false}
+controller: {enabled: false}
+node:
+  enabled: true
+  forwarders:
+    - {name: edge-1, node: kind-worker}
+    - {name: edge-2, node: kind-worker2, tunnelAddress: "fd00:18::4"}
+  forwarderIssuer: forwarders

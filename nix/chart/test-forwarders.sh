@@ -5,7 +5,7 @@
 # make test-forwarders: VPCs with public addresses of their own. Two hosts, three forwarders and a router, each with a kernel of its own.
 # test-forwarders.py runs it with one word after the other, and takes the power from machines in between:
 #
-#   start       as in make test-hosts, and edge-1 from the chart. The other forwarders are machines without Kubernetes
+#   start       as in make test-hosts, and edge-1 from the chart, by a release that knows of no cell. The other forwarders are machines without Kubernetes
 #   open        two customers get public addresses. Their VMs get out by these, and by no others
 #   way         what a VM sends and gets is whole, and goes by each forwarder. Nobody outside reaches it first
 #   connect     VMs on both hosts open connections by IPv4 and IPv6, which stay
@@ -36,7 +36,7 @@ wait=40 # seconds until somebody else gets ports that were closed, in place of t
 outside=(203.0.113.200 2001:db8:5::200)
 
 before_central() { forwarder_ca; }
-before_cell() { forwarder_issuer; }
+
 # issued NAME: a certificate for a forwarder outside of Kubernetes.
 issued() {
   mkdir -p "$pki/$1"
@@ -45,15 +45,25 @@ issued() {
   kubectl -n ectobase-providers get secret ovn-apiserver-tls -o go-template='{{index .data "ca.crt" | base64decode}}' > "$pki/$1/provider-ca.crt"
 }
 
+# edge_1: as in a Kubernetes that has nothing else of ectobase. Its namespace has only what docs/install.md puts there.
+edge_1() {
+  kubectl create namespace ectobase-edge
+  kubectl -n ectobase-edge create configmap ectobase-central-trust --from-file="$pki/edge-2/provider-ca.crt"
+  forwarder_issuer ectobase-edge
+  ovn ectobase-edge --set apiserver.enabled=false --set etcd.enabled=false --set controller.enabled=false \
+    --set node.enabled=true --set-json "node.$on_hosts" --set-json 'node.forwarders=[{"name":"edge-1","node":"edge1"}]' "${forwarders_in_cell[@]}" \
+    --set node.modulesPath=/run/booted-system/kernel-modules/lib/modules --set node.hostNixStore=true
+}
+
 start() {
   # The etcd keeps its data on this machine, as `restore` puts an older one there.
   for_central=("${forwarders_in_central[@]}" --set "controller.flags.nat-wait=${wait}s" --set etcd.persistence.enabled=true)
-  for_cell=("${forwarders_in_cell[@]}" --set-json 'node.forwarders=[{"name":"edge-1","node":"edge1"}]'
-    --set-string node.flags.metrics-bind-address=:9464)
+  for_cell=(--set-string node.flags.metrics-bind-address=:9464)
   up
   echo "https://$ip:30643" > $pki/server
   issued edge-2
   issued edge-3
+  edge_1
   kubectl apply -f - <<'X'
 apiVersion: ovn.ectobase.dev/v1alpha1
 kind: AddressPool

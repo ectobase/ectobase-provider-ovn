@@ -101,7 +101,7 @@ def away():
 
 def why():
     """What the agent of edge-1 logged when it left or came back: it names the look that failed."""
-    return kube.execute("kubectl -n ectobase-cell-a logs deployment/ovn-forwarder-edge-1 -c node | grep 'whether it is ready' | tail -n 6")[1]
+    return kube.execute("kubectl -n ectobase-edge logs deployment/ovn-forwarder-edge-1 -c node | grep 'whether it is ready' | tail -n 6")[1]
 
 
 def loss(minutes):

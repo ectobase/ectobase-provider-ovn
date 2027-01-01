@@ -10,7 +10,7 @@ source "$(dirname "$0")/install.sh"
 
 for_central=("${forwarders_in_central[@]}")
 before_central() { forwarder_ca; }
-before_cell() { forwarder_issuer; }
+before_cell() { forwarder_issuer "$ns"; }
 install_central 1
 kubectl create namespace tenant
 kubectl apply -f - <<X
