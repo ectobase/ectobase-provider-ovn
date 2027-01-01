@@ -239,10 +239,14 @@ type pair struct {
 func connected(t *testing.T, ns string, from netip.AddrPort, server string, to netip.AddrPort) (c, s net.Conn) {
 	t.Helper()
 	var l net.Listener
-	must(t, in(server, func() (err error) { l, err = net.Listen("tcp", fmt.Sprintf(":%d", to.Port())); return err }))
+	// Without the questions of Go whether the other side is there, an idle connection is idle.
+	must(t, in(server, func() (err error) {
+		l, err = (&net.ListenConfig{KeepAlive: -1}).Listen(t.Context(), "tcp", fmt.Sprintf(":%d", to.Port()))
+		return err
+	}))
 	defer func() { _ = l.Close() }()
 	must(t, in(ns, func() (err error) {
-		d := net.Dialer{Timeout: 3 * time.Second}
+		d := net.Dialer{Timeout: 3 * time.Second, KeepAlive: -1}
 		if from.Addr().IsValid() {
 			d.LocalAddr = net.TCPAddrFromAddrPort(from)
 		}
@@ -290,18 +294,33 @@ func hears(from, to net.Conn, limit time.Duration) error {
 	return err
 }
 
-// goOn checks both directions of each. In one half of them the VM speaks first, and in the other the outside does.
-func (p *pairs) goOn(what string) {
+// goOn checks both directions of each. In one half of them the VM speaks first, and in the other the outside does. It returns how long the slowest of each half
+// took until both had heard the other.
+func (p *pairs) goOn(what string) (vm, out time.Duration) {
 	p.w.t.Helper()
+	began, took := time.Now(), make([]time.Duration, len(p.all))
+	var all sync.WaitGroup
 	for i, c := range p.all {
-		first, second := c.vm, c.out
-		if i%2 == 1 {
-			first, second = c.out, c.vm
-		}
-		if err := errors.Join(hears(first, second, 15*time.Second), hears(second, first, 15*time.Second)); err != nil {
-			p.w.t.Errorf("%s: %s: %v", what, c.name, err)
+		all.Go(func() {
+			first, second := c.vm, c.out
+			if i%2 == 1 {
+				first, second = c.out, c.vm
+			}
+			if err := errors.Join(hears(first, second, 15*time.Second), hears(second, first, 15*time.Second)); err != nil {
+				p.w.t.Errorf("%s: %s: %v", what, c.name, err)
+			}
+			took[i] = time.Since(began)
+		})
+	}
+	all.Wait()
+	for i, d := range took {
+		if i%2 == 0 {
+			vm = max(vm, d)
+		} else {
+			out = max(out, d)
 		}
 	}
+	return vm.Round(time.Millisecond), out.Round(time.Millisecond)
 }
 
 // ended checks that nothing gets through any more.
@@ -473,9 +492,9 @@ func TestOwnAddress(t *testing.T) {
 		if n, _ := come(); n != 2 {
 			t.Errorf("the group allows all, and the VM gets %d packets, not 2", n)
 		}
-		send(6081) // for tunnels, and the host lets nobody into one
-		if n, _ := come(); n != 0 {
-			t.Errorf("the VM gets %d packets for the port of tunnels", n)
+		send(6081) // a tunnel of the VM is its own
+		if n, _ := come(); n != 2 {
+			t.Errorf("the group allows all, and the VM gets %d packets for a tunnel, not 2", n)
 		}
 		only := []v1alpha1.PortRange{{Protocol: "UDP", Port: callPort}}
 		old := w.pairs(w.x, ownOfX, true)
@@ -590,11 +609,16 @@ func TestOwnAddress(t *testing.T) {
 		w.does("it has it again", w.x, ownOfX)
 	})
 
-	t.Run("one that rests", func(t *testing.T) {
+	t.Run("one that rests", func(t *testing.T) { // the forwarders send nobody here by it, but the VM goes on
 		in, out := w.pairs(w.x, ownOfX, true), w.pairs(w.x, ownOfX, false)
 		w.has(slices.Concat(pieces(1024), ownOfX.pieces("x", 17, v1alpha1.PieceResting))...)
 		w.settled(w.host)
-		w.comesToNobody("it rests", ownOfX.v4, ownOfX.v6)
+		eventually(t, "the forwarder sends nobody any more", func() error {
+			if _, who, err := callsOwn(t, "udp", server4, netip.AddrPortFrom(ownOfX.v4, callPort)); err == nil {
+				return fmt.Errorf("the outside hears %s", who)
+			}
+			return nil
+		})
 		w.has(slices.Concat(pieces(1024), ownOfX.pieces("x", 17, v1alpha1.PieceOpen))...)
 		w.gets(w.x, ownOfX)
 		in.goOn("it rested")
@@ -641,11 +665,14 @@ func TestOwnAddressMoves(t *testing.T) {
 
 	giving := int64(10)
 	from, was := one, int64(7)
-	for i, to := range []*agent{two, one, two} {
+	for i, to := range []*agent{two, one, two, one} {
 		id := fmt.Sprintf("x-%d", i+1)
 		switches, _ := w.x.comesTo(to, "x", id, 11)
 		has(to, ownOfX.pieces("x", giving, v1alpha1.PieceResting)...)
 		w.settled(to)
+		if to == one {
+			w.comesToNobody("it is about to come", ownOfX.v4, ownOfX.v6)
+		}
 		check("before the switch")
 		answers := w.stream(w.x, server4)
 		eventually(t, "it gets out", func() error {
@@ -655,7 +682,7 @@ func TestOwnAddressMoves(t *testing.T) {
 			return nil
 		})
 		began := time.Now()
-		if i == 0 { // the host may hear of the address first, or of the place
+		if i%2 == 0 { // the host may hear of the address first, or of the place
 			has(to, ownOfX.pieces("x", giving, v1alpha1.PieceOpen)...)
 			switches()
 		} else {
@@ -663,10 +690,16 @@ func TestOwnAddressMoves(t *testing.T) {
 			has(to, ownOfX.pieces("x", giving, v1alpha1.PieceOpen)...)
 		}
 		has(from, ownOfX.pieces("x", was, v1alpha1.PieceClosing)...)
-		for _, p := range slices.Concat(all, others) {
+		one := &pairs{w: w}
+		for _, p := range all {
+			one.all = append(one.all, p.all...)
+		}
+		vm, out := one.goOn(fmt.Sprintf("after switch %d", i+1))
+		for _, p := range others {
 			p.goOn(fmt.Sprintf("after switch %d", i+1))
 		}
-		t.Logf("all %d connections have answered %s after switch %d", len(all)*len(all[0].all)+len(others)*len(others[0].all), time.Since(began).Round(10*time.Millisecond), i+1)
+		t.Logf("switch %d, the host hears of the %s first: all %d connections have answered. If the VM speaks first, after %s, and if the outside does, after %s",
+			i+1, map[bool]string{true: "address", false: "place"}[i%2 == 0], len(one.all), vm, out)
 		t.Logf("a stream from the VM had no answer for %s", answers.gap(began).Round(time.Millisecond))
 		w.settled(to)
 		w.settled(from)
@@ -787,4 +820,150 @@ func TestAttackOnOwnAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Connections are idle on both sides while their VM moves. Then a line goes through each, and one side ends it, and the other side hears of that.
+//
+// Without the line it does not: for Linux, a FIN or RST is no beginning of a connection, so it is invalid, and OVN drops it before it comes to the host. That is so
+// for all connections after a live move, and not only for those by a public address.
+func TestOwnAddressEndsAfterMove(t *testing.T) {
+	w := newOwnWorld(t, true)
+	one, two := w.agents["h1"], w.agents["h2"]
+	one.has(ownOfX.pieces("x", 7, v1alpha1.PieceOpen)...)
+	w.gets(w.x, ownOfX)
+	type way struct {
+		who   string
+		reset bool
+	}
+	ways := []way{{"the VM", false}, {"the VM", true}, {"the outside", false}, {"the outside", true}}
+	idle := map[way][]*pairs{}
+	for _, by := range ways {
+		idle[by] = []*pairs{w.pairs(w.x, ownOfX, true), w.pairs(w.x, ownOfX, false)}
+	}
+	switches, _ := w.x.comesTo(two, "x", "x-1", 11)
+	two.has(ownOfX.pieces("x", 8, v1alpha1.PieceResting)...)
+	w.settled(two)
+	two.has(ownOfX.pieces("x", 8, v1alpha1.PieceOpen)...)
+	switches()
+	one.has(ownOfX.pieces("x", 7, v1alpha1.PieceClosing)...)
+	w.settled(two)
+	w.settled(one)
+	one.has()
+	w.does("after the move", w.x, ownOfX)
+	for _, all := range idle {
+		for _, p := range all {
+			p.goOn("after the move")
+		}
+	}
+
+	ends := func(to net.Conn, want error) error {
+		_ = to.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := to.Read(make([]byte, 10)); !errors.Is(err, want) {
+			return fmt.Errorf("the other side reads: %w", err)
+		}
+		return nil
+	}
+	for _, by := range ways {
+		for i, name := range []string{"it was called", "it called"} {
+			var all sync.WaitGroup
+			var heard atomic.Int32
+			for _, c := range idle[by][i].all {
+				first, second := c.vm.(*net.TCPConn), c.out.(*net.TCPConn)
+				if by.who == "the outside" {
+					first, second = second, first
+				}
+				all.Go(func() {
+					var err error
+					if by.reset {
+						_ = first.SetLinger(0)
+						_ = first.Close()
+						err = ends(second, syscall.ECONNRESET)
+					} else {
+						_ = first.CloseWrite()
+						if err = ends(second, io.EOF); err == nil {
+							_ = second.CloseWrite()
+							err = ends(first, io.EOF)
+						}
+					}
+					if err == nil {
+						heard.Add(1)
+					}
+				})
+			}
+			all.Wait()
+			if n := len(idle[by][i].all); int(heard.Load()) < n {
+				t.Errorf("%s ends its connections, with a reset: %v, and %s: the other side hears of %d of %d", by.who, by.reset, name, heard.Load(), n)
+			}
+		}
+	}
+}
+
+// Of a VM in a VPC with shared NAT, only IPv4 has an address of its own. Its IPv6 still leaves by the host, and so does all of another VM of that VPC. Then the
+// VPC is isolated, and nothing is left but that address.
+func TestOwnAddressOfOneFamily(t *testing.T) {
+	w := &ownWorld{edgeWorld: newEdgeWorld(t, false, natFlags(8, time.Second)...)}
+	w.dump()
+	w.x = w.host.guest(otherNetwork, "x", 11)
+	y := w.host.guest(otherNetwork, "y", 12)
+	w.allows(otherNetwork, v1alpha1.GroupRule{Prefix: "0.0.0.0/0"}, v1alpha1.GroupRule{Prefix: "::/0"})
+	w.joins(w.x, "open")
+	w.joins(y, "open")
+	serveIn(t, w.x.ns, callPort, " "+w.x.ns)
+	serveIn(t, y.ns, callPort, " "+y.ns)
+	w.says(true)
+	for _, g := range []*vm{w.e, w.x, y} {
+		g.getsOut()
+	}
+	w.has(append(pieces(1024), ownOfX.pieces("x", 7, v1alpha1.PieceOpen)[0])...)
+	eventually(t, "x has its address", func() error {
+		_, _, err := callsOwn(t, "udp", server4, netip.AddrPortFrom(ownOfX.v4, callPort))
+		return err
+	})
+	w.settled(w.host)
+
+	const body = "from whom?"
+	count := sniff(t, "h1", "pub0", body)
+	// asks sends something from a VM to both families, and returns as whom the outside sees it.
+	asks := func(g *vm) (as [2]string) {
+		for i, to := range []netip.Addr{server4, server6} {
+			w.out.forget()
+			_, err := g.socket(":0").WriteToUDPAddrPort([]byte(body), netip.AddrPortFrom(to, 1003))
+			must(t, err)
+			time.Sleep(200 * time.Millisecond)
+			as[i] = "nobody"
+			if seen := w.out.seen(func(p packet) bool { return p.to == netip.AddrPortFrom(to, 1003) }); len(seen) > 0 {
+				as[i] = seen[0].from.Addr().String()
+			}
+		}
+		return as
+	}
+	host4, host6 := publicOf("h1", true).String(), publicOf("h1", false).String()
+	check := func(what string, g *vm, want [2]string, byForwarder int) {
+		t.Helper()
+		count()
+		if got := asks(g); got != want {
+			t.Errorf("%s: %s leaves as %v, not %v", what, g.ns, got, want)
+		}
+		if _, went := count(); went != byForwarder {
+			t.Errorf("%s: %d packets of %s leave by the forwarders, not %d", what, went, g.ns, byForwarder)
+		}
+	}
+	check("shared NAT", w.x, [2]string{ownOfX.v4.String(), host6}, 1)
+	check("shared NAT", y, [2]string{host4, host6}, 0)
+	check("shared NAT of another VPC", w.e, [2]string{public4.String(), public6.String()}, 2)
+	if got := w.x.asks(server6); !strings.HasPrefix(got, "["+host6+"]:") {
+		t.Errorf("x asks with IPv6 as %q", got)
+	}
+	w.comesToNobody("shared NAT", ownOfX.v6, w.x.v4, w.x.v6, y.v4, y.v6)
+
+	w.way(otherNetwork, "")
+	w.settled(w.host)
+	check("isolated", w.x, [2]string{ownOfX.v4.String(), "nobody"}, 1)
+	check("isolated", y, [2]string{"nobody", "nobody"}, 0)
+	w.comesToNobody("isolated", ownOfX.v6, w.x.v4, w.x.v6, y.v4, y.v6)
+	w.way(otherNetwork, v1alpha1.NATShared)
+	w.settled(w.host)
+	y.getsOut()
+	check("shared NAT again", w.x, [2]string{ownOfX.v4.String(), host6}, 1)
+	check("shared NAT again", y, [2]string{host4, host6}, 0)
 }
