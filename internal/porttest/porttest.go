@@ -319,13 +319,13 @@ func (h *Host) knows(f *Forwarder) bool {
 
 // Step is one look at the state, before the host says that it has applied it. here are the VMs that are on the network at the host. An error
 // is that it has not, also if there is no HostPorts for it.
-func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]bool) error {
+func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]bool) (int64, error) {
 	s, all := &dataplanev1alpha1.HostPorts{}, &dataplanev1alpha1.TunnelHostList{}
 	if err := c.Get(ctx, client.ObjectKey{Name: h.Name}, s); err != nil {
-		return err
+		return 0, err
 	}
 	if err := c.List(ctx, all); err != nil {
-		return err
+		return 0, err
 	}
 	h.n.mu.Lock()
 	h.apply(s, all.Items, here)
@@ -333,9 +333,9 @@ func (h *Host) Step(ctx context.Context, c client.Client, here map[types.UID]boo
 	s.Status = dataplanev1alpha1.HostPortsStatus{Needs: h.needs(), Closed: slices.Clone(h.closed)}
 	h.n.mu.Unlock()
 	if fmt.Sprint(*was) == fmt.Sprint(s.Status) {
-		return nil
+		return s.Generation, nil
 	}
-	return client.IgnoreNotFound(c.Status().Update(ctx, s))
+	return s.Generation, client.IgnoreNotFound(c.Status().Update(ctx, s))
 }
 
 func (h *Host) apply(s *dataplanev1alpha1.HostPorts, all []dataplanev1alpha1.TunnelHost, here map[types.UID]bool) {

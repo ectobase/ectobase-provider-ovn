@@ -1494,6 +1494,13 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 							Ref:         ref(v1alpha1.Version{}.OpenAPIModelName()),
 						},
 					},
+					"ports": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports is the generation of its HostPorts that is in effect. Applied comes to that up to a minute later: it waits until the host has heard how far all else is that it reads.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
 					"ready": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Ready: the host can take a VM.",

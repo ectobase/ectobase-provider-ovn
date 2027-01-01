@@ -152,9 +152,8 @@ func (p *pass) readHosts(ctx context.Context) (open []int64, err error) {
 			return nil, err
 		}
 		p.says[host] = ports.Status
-		// What a host applied is in its kernel, and so are its HostPorts of then.
-		if a := hs.Status.Applied; ports.Name == "" || ports.Spec.Restored || a == nil ||
-			!(dataplane.Version{History: p.n.tables.life, ResourceVersion: ports.ResourceVersion}).ReachedBy(&dataplane.Version{History: a.History, ResourceVersion: a.ResourceVersion}) {
+		// Without a word of this life of the store, it is what the host had in the one before.
+		if a := hs.Status.Applied; ports.Name == "" || ports.Spec.Restored || a == nil || a.History != p.n.tables.life || hs.Status.Ports != ports.Generation {
 			continue
 		}
 		for _, x := range pieces {

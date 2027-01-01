@@ -476,6 +476,10 @@ type HostStateStatus struct {
 	// the kernel too. Its HostPorts count: what they do not name is closed by then.
 	// +optional
 	Applied *Version `json:"applied,omitempty"`
+	// Ports is the generation of its HostPorts that is in effect. Applied comes to that up to a minute later: it waits until the host has heard
+	// how far all else is that it reads.
+	// +optional
+	Ports int64 `json:"ports,omitempty"`
 	// Ready: the host can take a VM.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
