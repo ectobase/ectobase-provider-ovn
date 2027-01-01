@@ -1,0 +1,136 @@
+table ip6 kube-proxy {
+	comment "rules for kube-proxy"
+	set hairpin-connections {
+		type ipv6_addr . ipv6_addr . inet_proto . inet_service
+		comment "service hairpin connections"
+		elements = { fd44::5 . fd44::5 . tcp . 8080 }
+	}
+
+	set cluster-ips {
+		type ipv6_addr
+		comment "Active ClusterIPs"
+		elements = { fd96::f0ba,
+			     fd96::fb3e }
+	}
+
+	set nodeport-ips {
+		type ipv6_addr
+		comment "IPs that accept NodePort traffic"
+		elements = { fd05::1 }
+	}
+
+	map no-endpoint-services {
+		type ipv6_addr . inet_proto . inet_service : verdict
+		comment "vmap to drop or reject packets to services with no endpoints"
+		elements = { fd96::f0ba . tcp . 81 comment "default/none:a" : goto reject-chain }
+	}
+
+	map no-endpoint-nodeports {
+		type inet_proto . inet_service : verdict
+		comment "vmap to drop or reject packets to service nodeports with no endpoints"
+		elements = { tcp . 30081 comment "default/none:a" : goto reject-chain }
+	}
+
+	map firewall-ips {
+		type ipv6_addr . inet_proto . inet_service : verdict
+		comment "destinations that are subject to LoadBalancerSourceRanges"
+	}
+
+	map service-ips {
+		type ipv6_addr . inet_proto . inet_service : verdict
+		comment "ClusterIP, ExternalIP and LoadBalancer IP traffic"
+		elements = { 2001:db8:99::9 . tcp . 80 : goto external-H3CJDWFG-default/web/tcp/a,
+			     fd96::fb3e . tcp . 80 : goto service-H3CJDWFG-default/web/tcp/a }
+	}
+
+	map service-nodeports {
+		type inet_proto . inet_service : verdict
+		comment "NodePort traffic"
+		elements = { tcp . 30080 : goto external-H3CJDWFG-default/web/tcp/a }
+	}
+
+	chain filter-prerouting-pre-dnat {
+		type filter hook prerouting priority dstnat - 10; policy accept;
+		ct state new jump firewall-check
+	}
+
+	chain filter-output-pre-dnat {
+		type filter hook output priority dstnat - 10; policy accept;
+		ct state new jump firewall-check
+	}
+
+	chain filter-input {
+		type filter hook input priority filter; policy accept;
+		ct state new jump nodeport-endpoints-check
+		ct state new jump service-endpoints-check
+	}
+
+	chain filter-forward {
+		type filter hook forward priority filter; policy accept;
+		ct state new jump service-endpoints-check
+		ct state new jump cluster-ips-check
+	}
+
+	chain filter-output {
+		type filter hook output priority filter; policy accept;
+		ct state new jump service-endpoints-check
+		ct state new jump cluster-ips-check
+	}
+
+	chain nat-prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		jump services
+	}
+
+	chain nat-output {
+		type nat hook output priority dstnat; policy accept;
+		jump services
+	}
+
+	chain nat-postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		jump masquerading
+	}
+
+	chain nodeport-endpoints-check {
+		ip6 daddr @nodeport-ips meta l4proto . th dport vmap @no-endpoint-nodeports
+	}
+
+	chain service-endpoints-check {
+		ip6 daddr . meta l4proto . th dport vmap @no-endpoint-services
+	}
+
+	chain firewall-check {
+		ip6 daddr . meta l4proto . th dport vmap @firewall-ips
+	}
+
+	chain services {
+		ip6 daddr @cluster-ips ip6 saddr != fd44::/56 meta mark set meta mark | 0x00004000 comment "masquerade clusterIP traffic from outside cluster"
+		ip6 daddr . meta l4proto . th dport vmap @service-ips
+		ip6 daddr @nodeport-ips meta l4proto . th dport vmap @service-nodeports
+	}
+
+	chain masquerading {
+		meta mark & 0x00004000 != 0x00000000 meta mark set meta mark ^ 0x00004000 masquerade fully-random
+		ct status dnat ip6 saddr . ip6 daddr . meta l4proto . th dport @hairpin-connections masquerade fully-random
+	}
+
+	chain cluster-ips-check {
+		ip6 daddr @cluster-ips reject comment "Reject traffic to invalid ports of ClusterIPs"
+		ip6 daddr fd96::/112 drop comment "Drop traffic to unallocated ClusterIPs"
+	}
+
+	chain reject-chain {
+		comment "helper for @no-endpoint-services / @no-endpoint-nodeports"
+		reject
+	}
+
+	chain service-H3CJDWFG-default/web/tcp/a {
+		meta l4proto tcp dnat to [fd44::5]:8080
+	}
+
+	chain external-H3CJDWFG-default/web/tcp/a {
+		meta mark set meta mark | 0x00004000 comment "masquerade"
+		goto service-H3CJDWFG-default/web/tcp/a
+	}
+}

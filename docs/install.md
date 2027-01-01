@@ -268,6 +268,8 @@ A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a 
 **A forwarder:**
 
 - **Linux with the modules** `openvswitch`, `geneve`, `nf_tables` and `nft_tproxy`. On a node the chart loads them, if it may.
+- **These are the agent's:** the marks from `0x5f000000` to `0x5fffffff`, the routing table `0x5f000000`, the rules of policy routing with the preference 94, and routes with the protocol 94. The rules of others see the mark `0x5f000000` at the packets that the
+  forwarder passes on to hosts. What they do with the other 24 bits of it changes nothing, so kube-proxy, Calico and Cilium may use theirs. Nothing of this has a connection in the kernel, so kube-proxy does not masquerade it.
 - **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent says if it is off, and changes nothing.
 - **A default route for each family** that the pools have, in the main table or in a VRF. The next routers of this route are those that it looks at. It may be static, or come from BGP.
 - **UDP port 6081** open from and to all hosts, and a way to the provider's API server.

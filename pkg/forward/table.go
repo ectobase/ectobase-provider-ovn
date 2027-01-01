@@ -34,8 +34,9 @@ type Grain struct {
 
 const tableName = "ectobase-forwarder"
 
-// Mark and the number of a host mark what goes to that host. The routing table that sends it to edge0 has the number Mark.
-const Mark, markMask = 0x5f000000, 0xffff8000
+// Mark marks what goes to edge0, and the routing table that sends it there has this number. Others see that mark, and may use the bits of it that are not in markMask: so it
+// says nothing about the host. Only once all of their rules are over, the mark becomes Mark and the number of the host.
+const Mark, markMask = 0x5f000000, 0xff000000
 
 func markOf(host int32) uint32 { return Mark | uint32(host) } //nolint:gosec // up to dataplane.LastPort
 
@@ -197,6 +198,7 @@ table netdev $T {
 	# All goes to one neighbour, and gets the MAC of its host here. Open vSwitch would take the mark for its own.
 	chain last { type filter hook egress device $EDGE priority filter; policy accept;
 		ether daddr $NOBODY ether daddr set meta mark map @mac
+		ether daddr $NOBODY drop
 		meta mark set 0
 	}
 }
@@ -250,8 +252,19 @@ table inet $T {
 		ip daddr @public4 goto from_outside
 		ip6 daddr @public6 goto from_outside
 	}
+	# It goes to edge0. Which host gets it, and whether any, is for the chain who.
 	chain from_outside {
 		notrack
+		meta mark set $MARK
+		accept
+	}
+	# After all others, as they use bits of the mark too: Calico sets one of them in all that this machine passes on, and Cilium some in what it says itself. Another number would be
+	# another host, or none.
+	chain who { type filter hook postrouting priority 1000; policy accept;
+		oifname != $EDGE accept
+		meta mark & $MASK == $MARK goto find
+	}
+	chain find {
 		meta mark set 0
 		jump port_from_outside
 		meta mark 0 counter name unsupported drop
