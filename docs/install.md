@@ -367,6 +367,8 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 - **A VM never leaves by the address of its host because the pool is full or a forwarder is away.** It has no way out then, and its interface and the `NATGateway` say why.
 - **Let the pool select no namespaces.** If it does, customers and shared NAT take from the same one. That is safe, but it is full sooner.
 - **Look at [how full it is](operate.md#pools)**, as no customer can add an address here.
+- **Turning it on or off while VMs run ends their open connections**, for all VMs that leave by a `NATGateway` of type `Shared`. New ones go the new way as soon as the VM has ports there: within seconds, but not while the pool is full or all forwarders are
+  away. So first check that the [forwarders](#forwarders) are `Ready`, and before you turn it off, that `nat.enabled` is on in the cells. If you only name another pool, what is open goes on by the old addresses.
 
 ## Settings { #settings }
 
