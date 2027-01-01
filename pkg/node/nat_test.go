@@ -20,8 +20,8 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
-// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk, and that no connection of a VM
-// that is there ends.
+// kernel is a Translator without a kernel. It checks that all it is told is in the record on the disk, that nothing it still translates is
+// closed there, and that no connection of a VM that is there ends.
 type kernel struct {
 	t      *testing.T
 	dir    string
@@ -76,6 +76,7 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 			k.t.Errorf("%+v is translated, and the record on the disk does not have it", m)
 		}
 	}
+	k.notClosed(r)
 	if k.fails != nil {
 		return k.fails
 	}
@@ -102,6 +103,23 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 		return !by
 	})
 	return nil
+}
+
+// notClosed: what the record says is closed, others may get, so none of it is translated any more.
+func (k *kernel) notClosed(r *record) {
+	k.t.Helper()
+	if r == nil || r.Ports == nil {
+		return
+	}
+	for _, m := range k.rules {
+		is := func(address string, first int32) bool {
+			return address == m.Address.String() && first == int32(m.First)
+		}
+		if slices.ContainsFunc(r.Ports.Closed, func(x v1alpha1.ClosedPiece) bool { return is(x.Address, x.First) }) &&
+			!slices.ContainsFunc(r.Ports.Open, func(x piece) bool { return is(x.Address, x.First) }) {
+			k.t.Errorf("the record on the disk says that %s is closed, and it is translated", m.Block)
+		}
+	}
 }
 
 // connect opens a connection as nftables would: the first free port of one of the blocks that take new ones. False: there is none.

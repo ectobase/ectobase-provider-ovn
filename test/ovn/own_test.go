@@ -604,6 +604,7 @@ func TestOwnAddress(t *testing.T) {
 		w.settled(w.host)
 		others.ended("the address is taken, and there is another way out")
 		w.e.leavesBy(1024)
+		w.comesToNobody("the VPC goes on without it", ownOfE.v4, ownOfE.v6)
 		w.has(slices.Concat(pieces(1024), ownOfX.pieces("x", 17, v1alpha1.PieceOpen))...)
 		w.gets(w.x, ownOfX)
 		w.does("it has it again", w.x, ownOfX)
@@ -836,9 +837,10 @@ func TestOwnAddressEndsAfterMove(t *testing.T) {
 		reset bool
 	}
 	ways := []way{{"the VM", false}, {"the VM", true}, {"the outside", false}, {"the outside", true}}
-	idle := map[way][]*pairs{}
+	idle, silent := map[way][]*pairs{}, map[way][]*pairs{} // on the silent ones nothing is sent after the move
 	for _, by := range ways {
 		idle[by] = []*pairs{w.pairs(w.x, ownOfX, true), w.pairs(w.x, ownOfX, false)}
+		silent[by] = []*pairs{w.pairs(w.x, ownOfX, true), w.pairs(w.x, ownOfX, false)}
 	}
 	switches, _ := w.x.comesTo(two, "x", "x-1", 11)
 	two.has(ownOfX.pieces("x", 8, v1alpha1.PieceResting)...)
@@ -863,39 +865,47 @@ func TestOwnAddressEndsAfterMove(t *testing.T) {
 		}
 		return nil
 	}
+	// end has one side end these connections, and says of how many the other one hears.
+	end := func(by way, of *pairs) int {
+		var all sync.WaitGroup
+		var heard atomic.Int32
+		for _, c := range of.all {
+			first, second := c.vm.(*net.TCPConn), c.out.(*net.TCPConn)
+			if by.who == "the outside" {
+				first, second = second, first
+			}
+			all.Go(func() {
+				var err error
+				if by.reset {
+					_ = first.SetLinger(0)
+					_ = first.Close()
+					err = ends(second, syscall.ECONNRESET)
+				} else {
+					_ = first.CloseWrite()
+					if err = ends(second, io.EOF); err == nil {
+						_ = second.CloseWrite()
+						err = ends(first, io.EOF)
+					}
+				}
+				if err == nil {
+					heard.Add(1)
+				}
+			})
+		}
+		all.Wait()
+		return int(heard.Load())
+	}
+	heard, of := 0, 0
 	for _, by := range ways {
 		for i, name := range []string{"it was called", "it called"} {
-			var all sync.WaitGroup
-			var heard atomic.Int32
-			for _, c := range idle[by][i].all {
-				first, second := c.vm.(*net.TCPConn), c.out.(*net.TCPConn)
-				if by.who == "the outside" {
-					first, second = second, first
-				}
-				all.Go(func() {
-					var err error
-					if by.reset {
-						_ = first.SetLinger(0)
-						_ = first.Close()
-						err = ends(second, syscall.ECONNRESET)
-					} else {
-						_ = first.CloseWrite()
-						if err = ends(second, io.EOF); err == nil {
-							_ = second.CloseWrite()
-							err = ends(first, io.EOF)
-						}
-					}
-					if err == nil {
-						heard.Add(1)
-					}
-				})
+			if got, n := end(by, idle[by][i]), len(idle[by][i].all); got < n {
+				t.Errorf("%s ends its connections, with a reset: %v, and %s: the other side hears of %d of %d", by.who, by.reset, name, got, n)
 			}
-			all.Wait()
-			if n := len(idle[by][i].all); int(heard.Load()) < n {
-				t.Errorf("%s ends its connections, with a reset: %v, and %s: the other side hears of %d of %d", by.who, by.reset, name, heard.Load(), n)
-			}
+			heard, of = heard+end(by, silent[by][i]), of+len(silent[by][i].all)
 		}
 	}
+	// That is a known limit, so here is only the number.
+	t.Logf("nothing was sent after the move: the other side hears of %d of %d ends", heard, of)
 }
 
 // Of a VM in a VPC with shared NAT, only IPv4 has an address of its own. Its IPv6 still leaves by the host, and so does all of another VM of that VPC. Then the
