@@ -263,7 +263,7 @@ What [the way out](#way-out) says of protocols, of ports and of silent connectio
 |---|---|
 | TCP that is open, from either side | goes on, whoever sends first |
 | **TCP on which nothing was sent since the move, and one side ends it** | the other side may not hear that, and takes it for open until it sends something itself, or until its keepalive gets no answer. **It is the same inside a VPC.** A keepalive in the program every few minutes helps. The default of Linux is 2 hours |
-| new ones from outside | wait for as long as the VM itself [stands still](#live-move), and no longer: the way to the new host is there before the VM goes on. That was so in each of our moves, also with a forwarder that was cut off |
+| new ones from outside | wait until the VM's port on the new host is open, which can be [some seconds after the VM goes on](#live-move). The forwarders did not add to that, also when one of them was cut off |
 | UDP from outside | goes on, but is a new connection for the security groups: if you took the right to it away since it began, it ends |
 | ping | goes on |
 
@@ -291,7 +291,8 @@ for an hour, and clients renew them after half of it.
 In the experiment, the network was away for less than 0.1 seconds. In ectobase's end-to-end test the VM
 itself also pauses, while its memory is copied. Until it answered again took 1.7 seconds within a cell and 2.9 seconds between two
 cells. That was one run of each, with all hosts on one machine. In `make test-forwarders`, whose hosts are VMs themselves, it
-was 5 to 8 seconds by the way between two cells.
+was 5 to 8 seconds by the way between two cells. A part of that is ours: the VM already goes on while its port on the new host is still closed, in these tests for up to 4 seconds.
+What it sends meanwhile is lost, and TCP sends it again. [ectobase#116](https://github.com/ectobase/ectobase/issues/116) is about making it shorter.
 
 Most open connections go on, but not all:
 

@@ -18,7 +18,7 @@ There is one chart, and you install it twice or more:
 | the hosts' | the Kubernetes of each cell | Open vSwitch, OVN and the agent, on each host |
 
 You need central and a cell, [installed with cert-manager](https://ectobase.dev/operate/install/). The commands call their contexts `central` and
-`cell-a`, as ectobase's guide does. With images that you built, add `--set image.tag=<revision>` to each `helm` command.
+`cell-a`, as ectobase's guide does. With images that you built, add `--set-string image.tag=<revision>` to each `helm` command.
 
 ## What it needs { #needs }
 
