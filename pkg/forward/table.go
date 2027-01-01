@@ -6,6 +6,7 @@ package forward
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -19,10 +20,20 @@ import (
 type Table struct {
 	// History is the life of the provider's store that it is from.
 	History string
-	// Public are all addresses that this forwarder passes on. What comes for one of them and is in no grain is dropped.
+	// Public are all addresses that this forwarder passes on. What comes for one of them and is in no grain, and not for a whole one, is dropped.
 	Public []netip.Prefix
 	// Grains say which host has a piece, by the number of its port at the switch public.
 	Grains map[Grain]int32
+	// Whole are the addresses that one interface has for itself. They are asked before the grains.
+	Whole map[netip.Addr]Whole
+}
+
+// Whole says where such an address is, by the numbers of the hosts. In the moment of a live move several have it.
+type Whole struct {
+	// To is the one that gets what comes from outside. 0: nobody.
+	To int32
+	// From are those that may send as it, the lowest first.
+	From []int32
 }
 
 // Grain is the smallest piece of an address: dataplane.SmallestPiece ports from First on. The kernel finds the one of a packet with one
@@ -42,11 +53,12 @@ func markOf(host int32) uint32 { return Mark | uint32(host) } //nolint:gosec // 
 // nobody is the address of the neighbour that all goes to. The last chain gives each packet the MAC of its host.
 var nobody, nobodyMAC = dataplane.PublicAddress(0), dataplane.PublicMAC(0)
 
-func (g Grain) set() string {
-	if g.Address.Is4() {
-		return "pieces4"
+// of is the name of a set for the family of an address.
+func of(a netip.Addr, set string) string {
+	if a.Is4() {
+		return set + "4"
 	}
-	return "pieces6"
+	return set + "6"
 }
 
 func (t *Table) hosts() map[int32]bool {
@@ -54,8 +66,51 @@ func (t *Table) hosts() map[int32]bool {
 	for _, h := range t.Grains {
 		all[h] = true
 	}
+	for _, w := range t.Whole {
+		for _, h := range w.From {
+			all[h] = true
+		}
+	}
 	return all
 }
+
+// Hosts are the numbers of those that have something, the lowest first.
+func (t *Table) Hosts() []int32 { return slices.Sorted(maps.Keys(t.hosts())) }
+
+// Entries is how many the kernel has for all of it.
+func (t *Table) Entries() int {
+	n := len(t.Grains)
+	for _, w := range t.Whole {
+		n += len(w.From)
+		if w.To != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// elementsOf are those of all pieces, by their set. In a map, the value is what the key leads to.
+func (t *Table) elementsOf() map[string]map[string]string {
+	all := map[string]map[string]string{}
+	for _, set := range pieceSets {
+		all[set] = map[string]string{}
+	}
+	for g, h := range t.Grains {
+		all[of(g.Address, "pieces")][fmt.Sprintf("%s . %d", g.Address, g.First)] = fmt.Sprintf(" : %#x", markOf(h))
+	}
+	for a, w := range t.Whole {
+		for _, h := range w.From {
+			all[of(a, "owners")][fmt.Sprintf("%s . %s", a, dataplane.PublicMAC(h))] = ""
+		}
+		if w.To != 0 {
+			all[of(a, "whole")][a.String()] = fmt.Sprintf(" : %#x", markOf(w.To))
+		}
+	}
+	return all
+}
+
+// pieceSets are the sets that say who has which addresses and ports.
+var pieceSets = []string{"pieces4", "pieces6", "whole4", "whole6", "owners4", "owners6"}
 
 // script collects changes of elements.
 type script struct{ strings.Builder }
@@ -100,24 +155,27 @@ func (t *Table) since(old *Table, answers bool) string {
 		}
 	}
 	gone, added := map[string][]string{}, map[string][]string{}
-	for g, h := range old.Grains {
-		if now, there := t.Grains[g]; !there || now != h {
-			gone[g.set()] = append(gone[g.set()], fmt.Sprintf("%s . %d", g.Address, g.First))
+	before, now := old.elementsOf(), t.elementsOf()
+	for _, set := range pieceSets {
+		for key, to := range before[set] {
+			if is, there := now[set][key]; !there || is != to {
+				gone[set] = append(gone[set], key)
+			}
 		}
-	}
-	for g, h := range t.Grains {
-		if was, there := old.Grains[g]; !there || was != h {
-			added[g.set()] = append(added[g.set()], fmt.Sprintf("%s . %d : %#x", g.Address, g.First, markOf(h)))
+		for key, to := range now[set] {
+			if was, there := before[set][key]; !there || was != to {
+				added[set] = append(added[set], key+to)
+			}
 		}
 	}
 	s.elements("delete", macs, goneMAC)
 	s.elements("delete", senders, goneSender)
-	for _, set := range []string{"pieces4", "pieces6"} {
+	for _, set := range pieceSets {
 		s.elements("delete", inet+set, gone[set])
 	}
 	s.elements("add", macs, newMAC)
 	s.elements("add", senders, newSender)
-	for _, set := range []string{"pieces4", "pieces6"} {
+	for _, set := range pieceSets {
 		s.elements("add", inet+set, added[set])
 	}
 	if whole || !slices.Equal(old.Public, t.Public) {
@@ -204,6 +262,11 @@ table inet $T {
 	map pieces4 { type ipv4_addr . mark : mark; }
 	map pieces6 { type ipv6_addr . mark : mark; }
 	set senders { type ether_addr . mark; }
+	# Whole addresses: who gets what comes for one, and who may send as it.
+	map whole4 { type ipv4_addr : mark; }
+	map whole6 { type ipv6_addr : mark; }
+	set owners4 { type ipv4_addr . ether_addr; }
+	set owners6 { type ipv6_addr . ether_addr; }
 	set public4 { type ipv4_addr; flags interval; auto-merge; }
 	set public6 { type ipv6_addr; flags interval; auto-merge; }
 	set answers { type ifname;$READY }
@@ -238,14 +301,23 @@ table inet $T {
 		ip6 daddr { fe80::/10, ff00::/8 } goto neighbours
 		notrack
 		meta mark set 0
+		ip saddr . ether saddr @owners4 goto owner
+		ip6 saddr . ether saddr @owners6 goto owner
 		jump port_from_host
-		meta mark 0 counter name unsupported drop
+		meta mark 0 jump supported
 		meta mark set ip saddr . meta mark map @pieces4 goto sender
 		meta mark set ip6 saddr . meta mark map @pieces6 goto sender
 		counter name wrong_sender drop
 	}
 	chain sender {
 		ether saddr . meta mark != @senders counter name wrong_sender drop
+		goto onwards
+	}
+	chain owner {
+		jump supported
+		goto onwards
+	}
+	chain onwards {
 		meta mark set 0
 		ip daddr @public4 goto from_outside
 		ip6 daddr @public6 goto from_outside
@@ -253,11 +325,24 @@ table inet $T {
 	chain from_outside {
 		notrack
 		meta mark set 0
+		meta mark set ip daddr map @whole4 goto to_owner
+		meta mark set ip6 daddr map @whole6 goto to_owner
 		jump port_from_outside
-		meta mark 0 counter name unsupported drop
+		meta mark 0 jump supported
 		meta mark set ip daddr . meta mark map @pieces4 accept
 		meta mark set ip6 daddr . meta mark map @pieces6 accept
 		counter name no_piece drop
+	}
+	chain to_owner {
+		jump supported
+		accept
+	}
+	# For a whole address it does not matter which port it is, but it has to be something with one. The ports below 64 have the mark 0 as well, and are in no piece.
+	chain supported {
+		meta l4proto { tcp, udp } return
+		icmp type { echo-request, echo-reply, destination-unreachable, time-exceeded, parameter-problem } return
+		icmpv6 type { echo-request, echo-reply, destination-unreachable, packet-too-big, time-exceeded, parameter-problem } return
+		counter name unsupported drop
 	}
 	chain port_from_host {
 $FROMHOST	}
@@ -268,12 +353,24 @@ $FROMOUTSIDE	}
 }
 
 // TableOf is the table of what the provider says. Ports that two hosts have are in no grain, and wrong names them: the
-// provider never says so, and no packet may reach the wrong VM.
+// provider never says so, and no packet may reach the wrong VM. Two hosts may have the same whole address, and then the one with the
+// highest giving of those where it is open gets what comes. Two with the same giving, or ports of a whole address, are wrong too.
 func TableOf(history string, pieces map[int32][]Piece, pools []netip.Prefix) (t *Table, wrong []Grain) {
-	t = &Table{History: history, Grains: map[Grain]int32{}}
-	single := map[netip.Addr]bool{}
+	t = &Table{History: history, Grains: map[Grain]int32{}, Whole: map[netip.Addr]Whole{}}
+	single, givings, twins := map[netip.Addr]bool{}, map[netip.Addr]int64{}, map[netip.Addr]bool{}
 	for host, all := range pieces {
 		for _, p := range all {
+			if p.Ports == dataplane.AllPorts {
+				w := t.Whole[p.Address]
+				w.From = append(w.From, host)
+				if g := givings[p.Address]; p.Open && (w.To == 0 || p.Giving > g) {
+					w.To, givings[p.Address], twins[p.Address] = host, p.Giving, false
+				} else if p.Open && p.Giving == g {
+					twins[p.Address] = true
+				}
+				t.Whole[p.Address], single[p.Address] = w, true
+				continue
+			}
 			for at := p.First; at < p.First+p.Ports; at += dataplane.SmallestPiece {
 				g := Grain{p.Address, uint16(at)} //nolint:gosec // validated by the API server
 				if _, twice := t.Grains[g]; twice {
@@ -282,6 +379,18 @@ func TableOf(history string, pieces map[int32][]Piece, pools []netip.Prefix) (t 
 				t.Grains[g] = host
 			}
 			single[p.Address] = true
+		}
+	}
+	for a, w := range t.Whole {
+		slices.Sort(w.From)
+		if w.From = slices.Compact(w.From); twins[a] {
+			w.To, wrong = 0, append(wrong, Grain{Address: a})
+		}
+		t.Whole[a] = w
+	}
+	for g := range t.Grains {
+		if _, whole := t.Whole[g.Address]; whole {
+			wrong = append(wrong, g)
 		}
 	}
 	for _, g := range wrong {
@@ -300,8 +409,11 @@ func TableOf(history string, pieces map[int32][]Piece, pools []netip.Prefix) (t 
 	return t, wrong
 }
 
-// Piece are some ports of a public address.
+// Piece are some ports of a public address, or all of it.
 type Piece struct {
 	Address      netip.Addr
 	First, Ports int32
+	// Only for a whole one: what comes from outside goes to the host where it is Open, and of several to that with the highest Giving.
+	Giving int64
+	Open   bool
 }
