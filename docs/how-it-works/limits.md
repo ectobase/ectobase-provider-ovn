@@ -282,6 +282,10 @@ What [the way out](#way-out) says of protocols, of ports and of silent connectio
 link-local address is its own, and the others may believe it. It cannot claim an address that another VM was given, and nothing of this
 reaches another subnet or another VPC. Put VMs that do not trust each other into different subnets.
 
+**A running VM does not hear of another IPv6 [DNS server](../use.md#dns)** until its DHCPv6 client asks for a new lease. OVN 26.09 gives out IPv6 addresses for
+ever, and does not answer a client that renews one. Seen with dhcpcd: without a stored lease it gets the new servers when it starts. With one it only has OVN confirm the lease, and keeps the old servers. IPv4 addresses are
+for an hour, and clients renew them after half of it.
+
 ## What a live move ends { #live-move }
 
 In the experiment, the network was away for less than 0.1 seconds. In ectobase's end-to-end test the VM

@@ -171,6 +171,7 @@ type world struct {
 	shared string
 	lines  *lines
 	mtu    int32
+	dns    []string // the default
 
 	// down is held while the etcd is replaced: no API server runs then.
 	down sync.RWMutex
@@ -323,7 +324,7 @@ func (w *world) lead() {
 	if w.lines != nil {
 		log = slog.NewTextHandler(w.lines, nil)
 	}
-	o := Options{Config: own, SharedPool: w.shared, Central: rest.CopyConfig(servers["central"].Config), DisableLeaderElection: !w.elect, ResyncInterval: time.Second, CloseTimeout: 2 * time.Second, ContactTimeout: 2 * time.Second, NAT: w.nat, MTU: w.mtu,
+	o := Options{Config: own, SharedPool: w.shared, Central: rest.CopyConfig(servers["central"].Config), DisableLeaderElection: !w.elect, ResyncInterval: time.Second, CloseTimeout: 2 * time.Second, ContactTimeout: 2 * time.Second, NAT: w.nat, MTU: w.mtu, DefaultDNSServers: w.dns,
 		Log: slog.New(log),
 	}
 	o.Cells.BindFlags(flag.NewFlagSet("", flag.PanicOnError)) // its limits have no other name

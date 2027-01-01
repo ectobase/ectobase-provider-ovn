@@ -18,6 +18,8 @@ type VPCStateSpec struct {
 	Subnets []SubnetState
 	// NAT is how the VMs get out of the VPC. Empty: not at all.
 	NAT NATType
+	// DNSServers are those that the VMs learn by DHCP and DHCPv6, in this order.
+	DNSServers []string
 }
 
 // NATType is how VMs get out of their VPC. For one that a host does not know, nobody gets out there.

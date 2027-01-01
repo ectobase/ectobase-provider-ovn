@@ -109,6 +109,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		ovnv1alpha1.SubnetStatus{}.OpenAPIModelName():           schema_ectobase_provider_ovn_api_ovn_v1alpha1_SubnetStatus(ref),
 		ovnv1alpha1.VPC{}.OpenAPIModelName():                    schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPC(ref),
 		ovnv1alpha1.VPCList{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCList(ref),
+		ovnv1alpha1.VPCSpec{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCSpec(ref),
 		ovnv1alpha1.VPCStatus{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref),
 		recordv1alpha1.AddressPiece{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPiece(ref),
 		recordv1alpha1.AddressPorts{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPorts(ref),
@@ -2077,6 +2078,25 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_VPCStateSpec(ref common
 							Description: "NAT is how the VMs get out of the VPC. Empty: not at all.",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"dnsServers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DNSServers are those that the VMs learn by DHCP and DHCPv6, in this order.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 				},
@@ -4363,6 +4383,12 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPC(ref common.ReferenceCallb
 							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
 						},
 					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.VPCSpec{}.OpenAPIModelName()),
+						},
+					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
 							Default: map[string]interface{}{},
@@ -4373,7 +4399,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPC(ref common.ReferenceCallb
 			},
 		},
 		Dependencies: []string{
-			ovnv1alpha1.VPCStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+			ovnv1alpha1.VPCSpec{}.OpenAPIModelName(), ovnv1alpha1.VPCStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
 	}
 }
 
@@ -4425,6 +4451,38 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCList(ref common.ReferenceC
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VPCSpec says what all subnets of a VPC have in common.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"dnsServers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DNSServers are the addresses of the DNS servers that the VMs learn, the preferred one first: at most 8, IPv4 and IPv6 together. Each subnet hands out those of the families that it has, by DHCP and by DHCPv6. They can be changed. A VM that runs hears of it when it renews its lease, and over DHCPv6 only when its client asks for a new one, as leases there never end. Without any, those count that the operator has set for all VPCs, if there are any (status.dnsServers).",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -4437,6 +4495,25 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref common.Referenc
 							Description: "ID is what the hosts know the VPC by. It is the UID, and never changes.",
 							Type:        []string{"string"},
 							Format:      "",
+						},
+					},
+					"dnsServers": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "DNSServers are those that the VMs learn: the ones of the spec, or else the operator's. The hosts were told of them.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
 						},
 					},
 					"conditions": {

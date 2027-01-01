@@ -69,7 +69,7 @@ func rowsOf(host string, uid types.UID, v VPC, limits map[string]Limit) (*vpcRow
 		r.addWay(uid)
 	}
 	for _, s := range v.Subnets {
-		if err := r.addSubnet(uid, v.MTU, s); err != nil {
+		if err := r.addSubnet(uid, v.MTU, v.DNSServers, s); err != nil {
 			return nil, fmt.Errorf("subnet %s: %w", s.UID, err)
 		}
 	}
@@ -106,7 +106,21 @@ const proxyOption = "arp_proxy"
 // connectionLimit is the option of a port with the most connections that Open vSwitch takes for it.
 const connectionLimit = "ct-zone-limit"
 
-func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, s subnet) error {
+// dnsServers is the option of DHCP or DHCPv6 with the servers of one family. Without any there is none, and the row stays what it was.
+func dnsServers(all []string, v4 bool) map[string]string {
+	var of []string
+	for _, s := range all {
+		if a, err := netip.ParseAddr(s); err == nil && a.Is4() == v4 {
+			of = append(of, s)
+		}
+	}
+	if len(of) == 0 {
+		return nil
+	}
+	return map[string]string{"dns_server": "{" + strings.Join(of, ", ") + "}"}
+}
+
+func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, dns []string, s subnet) error {
 	ids := map[string]string{vpcID: string(vpc), subnetID: string(s.UID)}
 	// The router has the same MAC and addresses on each host, so each host is the gateway of its VMs.
 	mac := dataplane.MAC(s.Number, dataplane.RouterPort)
@@ -121,16 +135,17 @@ func (r *vpcRows) addSubnet(vpc types.UID, mtu int32, s subnet) error {
 			return err
 		}
 		gateway := ovn.Gateway(cidr)
+		servers := dnsServers(dns, gateway.Is4())
 		rp.Networks = append(rp.Networks, netip.PrefixFrom(gateway, cidr.Bits()).String())
 		if gateway.Is4() {
-			r.dhcp[*dhcpKey(s.UID, "IPv4")] = &dhcpOptions{CIDR: cidr.Masked().String(), ExternalIDs: ids, Options: map[string]string{
-				"server_id": gateway.String(), "server_mac": mac, "router": gateway.String(), "lease_time": "3600", "mtu": mtuText,
-			}}
+			options := map[string]string{"server_id": gateway.String(), "server_mac": mac, "router": gateway.String(), "lease_time": "3600", "mtu": mtuText}
+			maps.Copy(options, servers)
+			r.dhcp[*dhcpKey(s.UID, "IPv4")] = &dhcpOptions{CIDR: cidr.Masked().String(), ExternalIDs: ids, Options: options}
 			continue
 		}
-		r.dhcp[*dhcpKey(s.UID, "IPv6")] = &dhcpOptions{CIDR: cidr.Masked().String(), ExternalIDs: ids, Options: map[string]string{
-			"server_id": mac,
-		}}
+		options := map[string]string{"server_id": mac}
+		maps.Copy(options, servers)
+		r.dhcp[*dhcpKey(s.UID, "IPv6")] = &dhcpOptions{CIDR: cidr.Masked().String(), ExternalIDs: ids, Options: options}
 		rp.Ipv6RaConfigs = map[string]string{"address_mode": "dhcpv6_stateful", "send_periodic": "true", "mtu": mtuText}
 	}
 	r.routerPorts[rp.Name] = rp

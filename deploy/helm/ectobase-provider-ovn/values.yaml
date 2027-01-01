@@ -97,6 +97,9 @@ controller:
     cell-api-qps: 50
     close-timeout: 30s
     contact-timeout: 10s
+    # The DNS servers of each VPC that names none (spec.dnsServers), for example ["198.51.100.53", "2001:db8::53"]. At most 8. Empty: its
+    # VMs learn of none. A change reaches the hosts once the controller has started again, and the VMs as docs/use.md says.
+    default-dns-servers: []
     health-probe-bind-address: ":8091"
     log-level: info
     metrics-bind-address: "0"

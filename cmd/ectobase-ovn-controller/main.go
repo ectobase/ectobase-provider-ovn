@@ -26,6 +26,7 @@ import (
 
 	"go.etcd.io/etcd/client/pkg/v3/transport"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -101,6 +102,12 @@ func run(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	config := central(fs)
 	own := fs.String("api-kubeconfig", "", "Kubeconfig of the provider's own API server. Required.")
 	mtu := fs.Int("mtu", controller.DefaultMTU, "MTU of the VPCs: that of the network between the hosts, less 58 for Geneve over IPv4 and 78 over IPv6.")
+	fs.Func("default-dns-servers", "DNS servers of each VPC that names none, with commas between them, or the flag several times. At most 8, IPv4 and IPv6 together. Empty: its VMs learn of none.", func(s string) error {
+		if s != "" {
+			o.DefaultDNSServers = append(o.DefaultDNSServers, strings.Split(s, ",")...)
+		}
+		return nil
+	})
 	fs.DurationVar(&o.CloseTimeout, "close-timeout", 30*time.Second, "How long a host has to close the port of a VM that left, before the others drop it.")
 	fs.DurationVar(&o.ContactTimeout, "contact-timeout", 10*time.Second, "How long after its last sign of life a host gets no VM.")
 	fs.DurationVar(&o.ResyncInterval, "resync-interval", 10*time.Second, "How often the grants of the VMs are looked at again.")
@@ -120,9 +127,12 @@ func run(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	wrong := ovn.ValidateDNSServers(o.DefaultDNSServers, field.NewPath("--default-dns-servers"))
 	switch {
 	case *own == "":
 		return usage{errors.New("--api-kubeconfig is required")}
+	case len(wrong) > 0:
+		return usage{wrong.ToAggregate()}
 	case *mtu < 1280 || *mtu > 65535:
 		return usage{fmt.Errorf("--mtu %d: want 1280, the least that IPv6 allows, to 65535", *mtu)}
 	case o.NAT.CheckSizes() != nil:

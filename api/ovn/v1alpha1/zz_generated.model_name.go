@@ -239,6 +239,11 @@ func (in VPCList) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in VPCSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.VPCSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in VPCStatus) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.VPCStatus"
 }

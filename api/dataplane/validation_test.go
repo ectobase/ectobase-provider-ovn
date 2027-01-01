@@ -77,6 +77,8 @@ func TestVPCState(t *testing.T) {
 		"a way out":             {func(s *VPCStateSpec) { s.NAT = NATShared }, ""},
 		"another way out":       {func(s *VPCStateSpec) { s.NAT = NATDedicated }, ""},
 		"a way out unknown":     {func(s *VPCStateSpec) { s.NAT = "Other" }, "spec.nat: Unsupported"},
+		"DNS servers":           {func(s *VPCStateSpec) { s.DNSServers = []string{"10.0.1.53", "fd00::53"} }, ""},
+		"no DNS server":         {func(s *VPCStateSpec) { s.DNSServers = []string{"10.0.1.53", "::1"} }, "spec.dnsServers[1]: Invalid"},
 		"too small an MTU":      {func(s *VPCStateSpec) { s.MTU = 1000 }, "spec.mtu"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -93,7 +95,7 @@ func TestVPCState(t *testing.T) {
 	other.Spec.Subnets[0].Number = FirstNumber + 9
 	wants(t, other.ValidateUpdate(context.Background(), good), "immutable")
 	other = good.DeepCopy()
-	other.Spec.NAT = NATShared // comes and goes while VMs run
+	other.Spec.NAT, other.Spec.DNSServers = NATShared, []string{"10.0.1.53"} // they come and go while VMs run
 	wants(t, other.ValidateUpdate(context.Background(), good), "")
 	wants(t, good.ValidateUpdate(context.Background(), other), "")
 }

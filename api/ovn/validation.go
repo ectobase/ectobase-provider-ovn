@@ -48,6 +48,8 @@ const (
 	MaxRanges = 100 // of a pool
 	// MaxNATAddresses is how many public addresses a NATGateway may have.
 	MaxNATAddresses = 64
+	// MaxDNSServers is how many DNS servers a VPC may have: room for four of each family. Many guests ask only the first three.
+	MaxDNSServers = 8
 
 	MaxBalancerPorts = 16  // of a load balancer
 	MaxTargets       = 250 // of a load balancer. The rest of those that it selects get nothing
@@ -147,12 +149,33 @@ func validateRef(r LocalReference, path *field.Path) field.ErrorList {
 	return errs
 }
 
-// Validate has nothing to check: a VPC has no spec.
-func (o *VPC) Validate(context.Context) field.ErrorList { return nil }
+// Validate checks the DNS servers.
+func (o *VPC) Validate(context.Context) field.ErrorList {
+	return ValidateDNSServers(o.Spec.DNSServers, specPath.Child("dnsServers"))
+}
 
-// ValidateUpdate keeps its ID.
-func (o *VPC) ValidateUpdate(_ context.Context, old runtime.Object) field.ErrorList {
-	return keepsID(o.Status.ID, old.(*VPC).Status.ID)
+// ValidateUpdate keeps its ID. The spec can change.
+func (o *VPC) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	return append(o.Validate(ctx), keepsID(o.Status.ID, old.(*VPC).Status.ID)...)
+}
+
+// ValidateDNSServers checks the DNS servers of a VPC, and not whether its VMs reach them.
+func ValidateDNSServers(servers []string, path *field.Path) field.ErrorList {
+	if n := len(servers); n > MaxDNSServers {
+		return field.ErrorList{field.TooMany(path, n, MaxDNSServers)}
+	}
+	var errs field.ErrorList
+	for i, s := range servers {
+		switch a, _, err := ParseAddress(s); {
+		case err != nil:
+			errs = append(errs, field.Invalid(path.Index(i), s, err.Error()))
+		case !a.IsGlobalUnicast() || slices.ContainsFunc(unusable, func(r netip.Prefix) bool { return r.Contains(a) }):
+			errs = append(errs, field.Invalid(path.Index(i), s, "no server can have this address"))
+		case slices.Contains(servers[:i], s):
+			errs = append(errs, field.Duplicate(path.Index(i), s))
+		}
+	}
+	return errs
 }
 
 // keepsID checks that an ID that is there stays.

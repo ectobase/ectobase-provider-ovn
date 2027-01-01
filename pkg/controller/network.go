@@ -92,6 +92,7 @@ type network struct {
 	plugin     string
 	shared     string // the AddressPool for shared NAT, or "": then it is by the addresses of the hosts
 	mtu        int32
+	dns        []string // of the VPCs that name none
 	log        *slog.Logger
 
 	// Of dedicated NAT. ports says how many a VM gets, and how long they wait. served: the VMs have their places (restore).

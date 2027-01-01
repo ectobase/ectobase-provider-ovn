@@ -51,11 +51,26 @@ const (
 // KindMachine is the kind of the user of a NetworkInterface.
 const KindMachine = "Machine"
 
+// VPCSpec says what all subnets of a VPC have in common.
+type VPCSpec struct {
+	// DNSServers are the addresses of the DNS servers that the VMs learn, the preferred one first: at most 8, IPv4 and IPv6 together.
+	// Each subnet hands out those of the families that it has, by DHCP and by DHCPv6. They can be changed. A VM that runs hears of it when it
+	// renews its lease, and over DHCPv6 only when its client asks for a new one, as leases there never end. Without any, those count that the operator
+	// has set for all VPCs, if there are any (status.dnsServers).
+	// +optional
+	// +listType=atomic
+	DNSServers []string `json:"dnsServers,omitempty"`
+}
+
 // VPCStatus is what the provider says of a VPC.
 type VPCStatus struct {
 	// ID is what the hosts know the VPC by. It is the UID, and never changes.
 	// +optional
 	ID types.UID `json:"id,omitempty"`
+	// DNSServers are those that the VMs learn: the ones of the spec, or else the operator's. The hosts were told of them.
+	// +optional
+	// +listType=atomic
+	DNSServers []string `json:"dnsServers,omitempty"`
 	// Conditions has Ready: the VPC can have subnets with VMs.
 	// +optional
 	// +listType=map
@@ -72,6 +87,8 @@ type VPC struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	// +optional
+	Spec VPCSpec `json:"spec,omitempty"`
 	// +optional
 	Status VPCStatus `json:"status,omitempty"`
 }

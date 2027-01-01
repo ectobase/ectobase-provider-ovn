@@ -128,6 +128,9 @@ func (n *network) subnetsOf(ctx context.Context, v *ovnv1alpha1.VPC, subnets []o
 			return err
 		}
 		state.Name, state.Spec.Number, state.Spec.MTU, state.Spec.NAT = string(id), number, n.mtu, nat
+		if state.Spec.DNSServers = v.Spec.DNSServers; len(v.Spec.DNSServers) == 0 {
+			state.Spec.DNSServers = n.dns
+		}
 	}
 
 	// Those that it has stay, but for one that is being deleted and that nobody uses.
@@ -170,6 +173,9 @@ func (n *network) subnetsOf(ctx context.Context, v *ovnv1alpha1.VPC, subnets []o
 	}
 	if err != nil {
 		return errors.Join(append(errs, err)...)
+	}
+	if !ends {
+		v.Status.DNSServers = state.Spec.DNSServers
 	}
 
 	for i := range subnets {

@@ -212,6 +212,22 @@ ranges with `nat.allowPrivate`, for example for your DNS server. **Never open ar
 The agent uses these on the host. Leave them to it: the marks and routing tables from `0x5ec00000` to `0x5ec003ff`, the marks from `0x5ec10000` to `0x5ec103ff`, the rules of policy routing with the preferences 90 to 93, and the conntrack zones from
 64512 on. OVN gets the zones below. It also sets `fwmark_reflect`.
 
+### DNS servers for all VPCs { #dns }
+
+A user names the DNS servers of a VPC [in the VPC](use.md#dns). You can set some for all VPCs that name none, in the values of central:
+
+```yaml
+controller:
+  flags:
+    default-dns-servers: [198.51.100.53, "2001:db8::53"]
+```
+
+- **The users see them** in `status.dnsServers` of the VPC. One that names a server of its own gets none of yours.
+- **The questions come from the address after the translation**: that of the host or of the [pool for shared NAT](#shared-pool), a public one of the VPC with the type `Dedicated`, or the VM's [own](use.md#own). Your server has to let these in.
+- **If the server has a private address**, or one of `100.64.0.0/10`, open it with `nat.allowPrivate` in the values of each cell, and [on the forwarders](#forwarder-needs).
+- **VMs without a way out get them too, and never an answer**: those of a VPC without a `NATGateway`, if they have no address of their own. They wait for each name until they give up. Tell the users of such VPCs to name a server inside.
+- **A change is in effect once the controller has started again**, which the upgrade of the release does. VMs that run [hear of it late](use.md#dns), for IPv6 perhaps never by themselves, so keep the old server or its address.
+
 ## 5. Give VPCs and VMs public addresses of their own { #forwarders }
 
 With the type [`Dedicated`](use.md#dedicated) a `NATGateway` has public addresses that no other VPC has, and [a VM can have one for itself](use.md#own), in and out. They belong to no host. So you need **forwarders**: a few Linux machines that pass
@@ -384,6 +400,7 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
 | `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
+| `controller.flags.default-dns-servers` | none | [the DNS servers](#dns) of VPCs that name none |
 | `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are, and whether [those of VMs](operate.md#own-metrics) are open |
 | `apiserver.replicas` | 2 | take 3 in production |
 | `apiserver.etcdServers`, `etcdSecret` | the chart's own etcd, with one member | your own etcd. Start it with `--watch-progress-notify-interval=5s` |

@@ -122,6 +122,7 @@ func (o *VPCState) Validate(context.Context) field.ErrorList {
 	if nat := o.Spec.NAT; nat != "" && nat != NATShared && nat != NATDedicated {
 		errs = append(errs, field.NotSupported(specPath.Child("nat"), nat, []NATType{NATShared, NATDedicated}))
 	}
+	errs = append(errs, ovn.ValidateDNSServers(o.Spec.DNSServers, specPath.Child("dnsServers"))...)
 	numbers, uids := map[int32]bool{o.Spec.Number: true}, map[types.UID]bool{}
 	for i, s := range o.Spec.Subnets {
 		p := specPath.Child("subnets").Index(i)

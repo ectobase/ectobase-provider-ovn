@@ -212,6 +212,7 @@ type vm struct {
 	name, ns, host, tap, attached string
 	v4, v6                        netip.Addr
 	release                       func() // its DHCP client, if it has one
+	renew                         func() // tells it to renew its leases now
 	// With an agent: its device, and the tap of the host that it is on.
 	inner *os.File
 	outer atomic.Pointer[os.File]
