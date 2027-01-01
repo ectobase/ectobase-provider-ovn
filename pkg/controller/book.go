@@ -34,6 +34,8 @@ type book struct {
 
 	mu sync.Mutex
 	of map[string]*page // by address
+	// with are those of an object, by its objectKey, and those that a host has a piece of, by its hostKey.
+	with map[string]map[string]*page
 	// short is how many times a NATGateway had no ports for one of its VMs, at the last look, by its objectKey.
 	short map[string]int
 }
@@ -55,7 +57,7 @@ type page struct {
 }
 
 func newBook(c client.Client, live client.Reader) *book {
-	return &book{c: c, live: live, of: map[string]*page{}, short: map[string]int{}}
+	return &book{c: c, live: live, of: map[string]*page{}, with: map[string]map[string]*page{}, short: map[string]int{}}
 }
 
 // load reads them all, before anybody asks.
@@ -75,11 +77,17 @@ func (b *book) enter(o *recordv1alpha1.AddressPorts, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.of[o.Spec.Address]
+	b.forget(o.Spec.Address)
 	if p == nil || p.stored.UID != o.UID {
 		p = &page{since: map[int64]time.Time{}, closing: sets.New[int64]()}
-		b.of[o.Spec.Address] = p
 	}
-	p.stored = o
+	p.stored, b.of[o.Spec.Address] = o, p
+	for k := range p.keys() {
+		if b.with[k] == nil {
+			b.with[k] = map[string]*page{}
+		}
+		b.with[k][o.Spec.Address] = p
+	}
 	there := map[int64]bool{}
 	for _, x := range o.Spec.Pieces {
 		there[x.Giving] = true
@@ -91,6 +99,29 @@ func (b *book) enter(o *recordv1alpha1.AddressPorts, now time.Time) {
 	for g := range p.closing {
 		if !there[g] {
 			p.closing.Delete(g)
+		}
+	}
+}
+
+// keys are those that the page is found by.
+func (p *page) keys() sets.Set[string] {
+	all := sets.New(p.stored.Spec.Object)
+	for _, x := range p.stored.Spec.Pieces {
+		all.Insert(hostKey(x.Host))
+	}
+	return all
+}
+
+// forget takes an address out. mu is held.
+func (b *book) forget(address string) {
+	p := b.of[address]
+	if p == nil {
+		return
+	}
+	delete(b.of, address)
+	for k := range p.keys() {
+		if delete(b.with[k], address); len(b.with[k]) == 0 {
+			delete(b.with, k)
 		}
 	}
 }
@@ -137,7 +168,7 @@ func (b *book) drop(ctx context.Context, o *recordv1alpha1.AddressPorts) error {
 		return b.again(ctx, o, err)
 	}
 	b.mu.Lock()
-	delete(b.of, o.Spec.Address)
+	b.forget(o.Spec.Address)
 	b.mu.Unlock()
 	b.news.tell([]string{o.Spec.Object, addressKey(o.Spec.Address)})
 	return nil
@@ -162,7 +193,7 @@ func (b *book) reread(ctx context.Context, address string) error {
 		b.tell(is.Spec.Object, was, is.Spec.Pieces) // another leader wrote that, just before its end
 	default:
 		b.mu.Lock()
-		delete(b.of, address)
+		b.forget(address)
 		b.mu.Unlock()
 	}
 	return errNotYet
@@ -182,10 +213,8 @@ func (p *page) copy() entry { return entry{p.stored, maps.Clone(p.since), p.clos
 func (b *book) about(object string) (all []entry) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, p := range b.of {
-		if p.stored.Spec.Object == object {
-			all = append(all, p.copy())
-		}
+	for _, p := range b.with[object] {
+		all = append(all, p.copy())
 	}
 	slices.SortFunc(all, func(x, y entry) int { return cmp.Compare(x.Spec.Address, y.Spec.Address) })
 	return all
@@ -207,10 +236,8 @@ func (b *book) on(host string) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	all := sets.New[string]()
-	for _, p := range b.of {
-		if slices.ContainsFunc(p.stored.Spec.Pieces, func(x recordv1alpha1.AddressPiece) bool { return x.Host == host }) {
-			all.Insert(p.stored.Spec.Object)
-		}
+	for _, p := range b.with[hostKey(host)] {
+		all.Insert(p.stored.Spec.Object)
 	}
 	return sets.List(all)
 }
@@ -273,7 +300,7 @@ func (b *book) leave(address string, leaves bool, now time.Time) time.Time {
 func (b *book) at(host string) (all []dataplanev1alpha1.HostPiece) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for a, p := range b.of {
+	for a, p := range b.with[hostKey(host)] {
 		for _, x := range p.stored.Spec.Pieces {
 			if x.Waits || x.Host != host {
 				continue
