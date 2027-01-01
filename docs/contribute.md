@@ -61,6 +61,9 @@ measures how many new flows a host manages, `RUN=TestMeasureGroups` what securit
 
 ## The images and the chart { #chart }
 
+Open vSwitch and OVN come from nixpkgs. OVN has one patch, `nix/ovn-zone-limit.patch`, for the images and for the VMs of the tests. It says at its top what it is for and when it can go. If an update of
+`flake.lock` brings an OVN that it does not fit, the build of OVN fails.
+
 `make test-chart` checks the chart, and `make test-images` builds the images and starts each once with `--help`. After a change of the
 chart, `make chart-golden` writes down what it renders, so that the change is seen in a review.
 

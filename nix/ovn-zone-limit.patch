@@ -1,0 +1,29 @@
+OVN: a zone that goes to another port keeps the limit of that port
+
+A port may have a limit for its connections (ct-zone-limit). ovn-controller gives each port a zone in the
+kernel's table. If a zone is freed and given to another port within a few milliseconds, one entry to remove its
+limit and one to set it are pending together. Each transaction does what the last one undid. And the entries
+stay until a transaction changes nothing, so this never ends: some 3000 changes a second, 1.7 cores, and the
+limit is there for half of the time.
+
+Since OVN 24.09, which brought the limits. In 26.09 and in OVN's main branch of 2027-01-01 too.
+It can go once the OVN of nixpkgs has a fix: TestZoneOfAnother (test/ovn) passes without it then. If it does
+not apply to a new OVN, the build of OVN fails.
+
+--- a/controller/ct-zone.c
++++ b/controller/ct-zone.c
+@@ -334,7 +334,13 @@
+         free(user_str);
+ 
+         struct ovsrec_ct_zone *ovs_zone = all_zones[ct_zone->zone];
+-        if ((!ctzpe->add || ct_zone->limit < 0) && ovs_zone) {
++        if (!ctzpe->add && bitmap_is_set(ctx->bitmap, ct_zone->zone)) {
++            /* Another user has the zone already, and its limit is not ours to
++             * remove.  Its own entry may be pending too.  If both wrote the
++             * limit of the zone, each transaction would undo the last one, and
++             * as entries stay until a transaction changes nothing, this would
++             * never end. */
++        } else if ((!ctzpe->add || ct_zone->limit < 0) && ovs_zone) {
+             ovsrec_datapath_update_ct_zones_delkey(ovs_dp, ct_zone->zone);
+         } else if (ctzpe->add && ct_zone->limit >= 0) {
+             if (!ovs_zone) {
