@@ -41,7 +41,9 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/api/record"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/internal/porttest"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
@@ -96,6 +98,9 @@ func (x *wire) power(ctx context.Context) {
 			}
 			h.off()
 			if boot != "" {
+				if h.ports != nil {
+					h.ports.On()
+				}
 				if err := h.start(boot); err != nil {
 					x.wrong("the agent of %s does not start: %v", h.name, err)
 				}
@@ -159,6 +164,7 @@ func (x *wire) add(w *world, c *sim.Cell, h *sim.Host) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	s := &host{wire: x, name: name, cell: c.Name(), sim: h, link: l, state: filepath.Join(w.dir, "state-"+h.Name())}
+	s.rest = cfg
 	s.empty()
 	s.ways = newWays(s, len(x.hosts)+1)
 	s.cfg = node.Config{
@@ -345,6 +351,10 @@ type host struct {
 	attached map[string]bool // what the computelet attached, and did not detach
 	detached map[string]bool // the taps whose attachment the computelet gave back
 
+	ports *porttest.Host // in the tests of dedicated NAT, with api as its way to us
+	api   client.Client
+	rest  *rest.Config // of the agent: with its certificate, and cut off when it is
+
 	open map[string]string // the attachments whose port is open, by interface. wire.mu
 	sees ovnlocal.State    // what the OVN of the host was told last. wire.mu
 }
@@ -439,9 +449,12 @@ func (h *host) off() {
 	h.booted = ""
 	h.empty()
 	h.ways.offLocked()
+	if h.ports != nil {
+		h.ports.Off()
+	}
 }
 
-func (h *host) Apply(_ context.Context, want ovnlocal.State) (ovnlocal.Mistakes, error) {
+func (h *host) Apply(ctx context.Context, want ovnlocal.State) (ovnlocal.Mistakes, error) {
 	open := map[string]string{}
 	for _, vpc := range want.VPCs {
 		for name, e := range vpc.Endpoints {
@@ -452,8 +465,16 @@ func (h *host) Apply(_ context.Context, want ovnlocal.State) (ovnlocal.Mistakes,
 	}
 	x := h.wire
 	x.mu.Lock()
+	h.open = open
+	x.mu.Unlock()
+	if h.ports != nil { // before the agent says that it is up to date
+		if err := h.stepPorts(ctx); err != nil {
+			return ovnlocal.Mistakes{}, err
+		}
+	}
+	x.mu.Lock()
 	defer x.mu.Unlock()
-	h.open, h.sees = open, want
+	h.sees = want
 	for name, mine := range open {
 		addresses := h.addressesLocked(name)
 		for _, other := range x.hosts {
@@ -709,6 +730,9 @@ func (x *wire) nothing(ctx context.Context) error {
 	for _, l := range []client.ObjectList{records, endpoints, vpcs, claims, balancers} {
 		if err := x.w.ours.List(ctx, l); err != nil {
 			return err
+		}
+		if l == client.ObjectList(claims) { // each host and forwarder keeps its number
+			claims.Items = slices.DeleteFunc(claims.Items, func(c recordv1alpha1.Claim) bool { return c.Spec.Scope == record.ScopePorts })
 		}
 		if n := meta.LenList(l); n > 0 && l != client.ObjectList(records) {
 			left = append(left, fmt.Sprintf("%d of %T", n, l))

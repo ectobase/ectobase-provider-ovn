@@ -253,7 +253,7 @@ If central is lost too, restore central first. If you restore central later, do 
     Make again what is missing. The provider makes its own interfaces again by itself. Then give each of these VMs a new run, with
     [`ectoctl move`](https://ectobase.dev/reference/cli/ectoctl/#move). To switch it off and on is not enough: that is still the same run for ectobase, with the interface that is gone.
 
-**What breaks meanwhile.** While the provider is stopped, all goes on as [without it](how-it-works/index.md#away). Then each host reads the state anew, and closes the ports of VMs that it does not name. Until it is done, the
+**What breaks meanwhile.** While the provider is stopped, all goes on as [without it](how-it-works/index.md#away). Then each host reads the state anew, and closes the ports of VMs that it does not name. A host asks for the state every 5 to 10 seconds while the API server is away, so all that reach it were done within 11 seconds after it was back: 4 and 6 hosts in the simulator, and 1,000 in a test. Until it is done, the
 other hosts do not talk to it: **VMs on different hosts do not reach each other for about a minute** (59 and 61 seconds in the simulator). Those on one host do, and so do connections to the outside. The controller waits up to 10 seconds for the cells to say where their VMs run. The VMs of a cell that takes longer
 have no network until it does.
 
