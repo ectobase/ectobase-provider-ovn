@@ -65,6 +65,7 @@ upgrade() { helm upgrade ovn "$CHART" -n "$ns" --reuse-values "$@" --wait --time
 table() { kubectl -n "$ns" exec deployment/ovn-node-host-1 -c node -- nft list table inet ectobase-nat; }
 no_table() { ! nft_says=$(table 2>&1) && grep -q "No such file" <<< "$nft_says"; }
 says ".wayOut == null"
+kubectl -n "$ns" exec deployment/ovn-node-host-1 -c node -- nft list table inet ectobase-tunnels | grep "udp dport 6081 .*notrack" || fail "the kernel remembers the tunnels: $(host host-1 | jq -c .status)"
 no_table || fail "there are rules for a way out, and nobody wants one"
 upgrade "${way_out[@]}"
 until_ok 60 "the host has no blocks for VMs" says ".wayOut | (.message // \"\") == \"\" and (.blocks | length == 2 and all(.total == 512 and .free == 512))"
