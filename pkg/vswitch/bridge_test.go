@@ -5,7 +5,11 @@ package vswitch_test
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -56,6 +60,67 @@ func eventually(t *testing.T, what string, is func() bool) {
 		if time.Now().After(end) {
 			t.Fatal("not in 5 s: " + what)
 		}
+	}
+}
+
+// A list that is not complete is an error, and never a shorter list: an agent would take away what it does not see.
+func TestListIsWholeOrAnError(t *testing.T) {
+	part := func(more byte) []byte { return []byte{0, 1, 0, more, 0, 0, 0, 0, 1, 2, 3, 4} }
+	for name, c := range map[string]struct {
+		says []byte // the kind of each message. 19 with another 19 behind it says that there is more
+		fine bool
+	}{
+		"all parts":                     {[]byte{19, 19, 19}, true},
+		"it ends after the first parts": {[]byte{19, 19, 0}, false},
+		"an error between":              {[]byte{19, 1, 19}, false},
+		"something else between":        {[]byte{19, 21, 19}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			at := filepath.Join(t.TempDir(), "s")
+			l, err := net.Listen("unix", at)
+			must(t, err)
+			defer func() { _ = l.Close() }()
+			go func() {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				head := make([]byte, 8)
+				for head[1] != 18 { // after its hello
+					if _, err := io.ReadFull(conn, head); err != nil {
+						return
+					}
+					if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(head[2:]))-8); err != nil {
+						return
+					}
+				}
+				for i, kind := range c.says {
+					if kind == 0 {
+						return
+					}
+					more := byte(1)
+					if i == len(c.says)-1 {
+						more = 0
+					}
+					b := part(more)
+					_, _ = conn.Write(append(append([]byte{6, kind, 0, byte(8 + len(b))}, head[4:]...), b...))
+				}
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, err := vswitch.Dial(ctx, at)
+			must(t, err)
+			defer conn.Close()
+			is, err := conn.HasFlowTo(ctx, net.HardwareAddr{2, 0, 0, 0, 0, 1})
+			if (err == nil) != c.fine || err == nil && !is {
+				t.Errorf("it says %v, %v", is, err)
+			}
+			if ctx.Err() != nil {
+				t.Error("it waited until the end of its time")
+			}
+		})
 	}
 }
 
