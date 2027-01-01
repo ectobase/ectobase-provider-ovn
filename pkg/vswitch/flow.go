@@ -234,9 +234,10 @@ func Set(f Field) Action {
 // flow that has the mask itself. The protocol has to be known.
 func CopyPort(of func(protocol uint8, port, mask uint16) Field, protocol uint8, mask uint16, register uint8) Action {
 	low := bits.TrailingZeros16(mask)
-	b := []byte{0, byte(16 - low), 0, byte(low), 0, byte(low)}
+	b := []byte{0, 28, 0, 24, 0, byte(16 - low), 0, byte(low), 0, byte(low), 0, 0} // how many bits, and from where on in each
 	b = append(b, of(protocol, 0, 0xffff)[:4]...)
-	return experimenter(moveOf, append(b, Register(register, 0)[:4]...))
+	b = append(b, Register(register, 0)[:4]...)
+	return Action(append(b, 0, 0, 0, 0))
 }
 
 // Goto goes on in a later table, after all other actions.
@@ -249,7 +250,6 @@ func Limit(meter uint32) Action {
 
 // The actions that only Open vSwitch has.
 const (
-	moveOf  = 6
 	noteOf  = 8
 	trackOf = 35
 )
