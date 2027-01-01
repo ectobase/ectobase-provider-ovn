@@ -74,7 +74,7 @@ kubectl wait natgateways.ovn.ectobase.dev/internet --for=condition=Ready --timeo
 Then they reach public addresses, with IPv4 and IPv6, by TCP, UDP and ping. It is in effect within seconds, also for VMs that run. The operator decides whether
 the [hosts offer it](install.md#way-out).
 
-- **The outside sees an address of the host**, which other VMs have too, of other customers among them. It changes when the VM moves. So do not let anybody trust it.
+- **The outside sees an address that other VMs have too**, of other customers among them: that of the host, or one of [a pool](install.md#shared-pool), as the operator decides. It can change when the VM moves. So do not let anybody trust it.
   For an address that is only yours, take the type [`Dedicated`](#dedicated).
 - **Nobody outside can open a connection to a VM.**
 - **If you delete it, the VPC is isolated again**, and its open connections to the outside end. The VMs run on.
