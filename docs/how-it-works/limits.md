@@ -191,6 +191,7 @@ What ends connections to the outside ([when something fails](../operate.md#way-o
 | the host is lost or starts again | end |
 | the `NATGateway` is deleted | end. They go on if it is `Shared`, and the next one of the VPC is too |
 | `nat.enabled` is switched off, or the host loses the address | those by the address of the host end |
+| shared NAT [goes over to a pool or back](../install.md#shared-pool-change), or to another pool, or a pool loses a range | go on, if `nat.enabled` stays on |
 
 **What it costs**, measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
 differ a lot. **With a kernel for each host, nothing of this was measured.**
@@ -228,6 +229,7 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 - **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
 - **A host that does not reach one forwarder, which all others reach,** loses the answers that your router sends by that one. The host sends nothing by it, but cannot keep your router from it. An alert says so.
 - **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at its rules, but not at a kernel that is broken in another way.
+- **A router of yours that goes on announcing and passes nothing on** is up to you. A forwarder sees only whether its next router answers.
 - **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
 - **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With shared NAT, by the host or from a pool, it may always be one of another customer.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.

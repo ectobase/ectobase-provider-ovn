@@ -130,7 +130,7 @@ there is [this way out](install.md#way-out).
 - **The outside sees an address that other VMs have too**, of other customers among them. It can change when the VM moves. So do not let anybody trust it.
   For an address that is only yours, take the type [`Dedicated`](#dedicated).
 - **The operator decides whose address that is:** one of the host ([shared NAT by the host](install.md#way-out)), or a public one that is for VMs alone ([shared NAT from a pool](install.md#shared-pool)). For you both are
-  `Shared`, and all that is said here holds for both.
+  `Shared`, and all that is said here holds for both. If the operator changes from one to the other, open connections go on.
 - **Nobody outside can open a connection to a VM.**
 - **If you delete it, the VPC is isolated again**, and its open connections to the outside end. The VMs run on.
 - **A VPC has one at most.** If there are more, the oldest counts, and `Ready` of the others says `Taken`. If that one goes, the next one takes over. Open connections go on if both are `Shared`. If the

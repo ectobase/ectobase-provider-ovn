@@ -386,6 +386,7 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | Who had this address and port? | the host knows, as long as it is there | the log of the controller, [for all](operate.md#who-was-it) |
 
 - **If the pool is full or no forwarder is there, nobody goes back to the address of the host.** A VM without ports has no way out then, and its interface and the `NATGateway` say why. Only VMs from before the change [keep the old way](#shared-pool-change) for a while.
+- **How many ports a VM gets** is as for [the addresses of a VPC](#dedicated-size), by the same flags.
 - **Let the pool select no namespaces.** If it does, customers and shared NAT take from the same one. That is safe, but it is full sooner.
 - **Look at [how full it is](operate.md#pools)**, as no customer can add an address here.
 
@@ -396,7 +397,7 @@ You can do that while VMs run. First check that the [forwarders](#forwarders) ar
 - What a VM has open goes on by the old way. Everything new goes by the new way, as soon as the VM has ports there: within seconds, but not while the pool is full or not there. Until then a VM that ran before you turned it on
   goes on by the address of its host. One that starts later never does.
 - Its old ports are free once nobody has a connection by them. An open connection keeps them for as long as it lasts, or until the VM moves.
-- `nat.enabled: false` takes the address of the host away at once, with all connections by it. Once shared NAT comes from a pool, no VM needs it.
+- **Switch `nat.enabled` off only once the old ports are empty**: then `ectobase_ovn_way_out_ports{state="used"}` is 0 on [each host](operate.md#way-out-metrics). `nat.enabled: false` ends at once what still goes by the address of a host.
 
 ## Settings { #settings }
 
@@ -410,7 +411,8 @@ You can do that while VMs run. First check that the [forwarders](#forwarders) ar
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
 | `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
-| `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
+| `nat.*` | off | [shared NAT by the host](#way-out), in the values of a cell |
+| `nat.shared.pool` | none | [shared NAT from a pool](#shared-pool) in its place, in the values of central |
 | `controller.flags.default-dns-servers` | none | [the DNS servers](#dns) of VPCs that name none |
 | `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are, and whether [those of VMs](operate.md#own-metrics) are open |
 | `apiserver.replicas` | 2 | take 3 in production |
@@ -418,7 +420,7 @@ You can do that while VMs run. First check that the [forwarders](#forwarders) ar
 | `apiserver.forwarderCASecret` | none | the CAs of the [forwarders](#forwarders). Without it there are none |
 | `node.forwarders`, `node.forwarderIssuer` | none | [which machines are forwarders](#forwarder-chart), and who makes their certificates |
 | `node.multipathHashPolicy` | true | [spreads the connections over the forwarders](#forwarder-needs). It counts for all that the machine sends |
-| `controller.flags.nat-start-ports`, `nat-max-ports`, `nat-wait` | 64, 4096, 10m | [the ports of public addresses](#dedicated-size). A shorter wait lets late answers reach the next VM |
+| `controller.flags.nat-start-ports`, `nat-max-ports`, `nat-wait` | 64, 4096, 10m | [the ports of public addresses](#dedicated-size), for `Dedicated` and for shared NAT from a pool. A shorter wait lets late answers reach the next VM |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |
 
 ## Add a host or a cell later { #more }

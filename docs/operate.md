@@ -9,7 +9,7 @@ The commands have the names of [the installation](install.md): the release `ovn`
 
 ## Update { #update }
 
-Upgrade central's part first, then each cell. Running VMs keep their network.
+Upgrade central's part first, then each cell and the [forwarders](#forwarders). Running VMs keep their network.
 
 An agent from before the security groups refuses a VM with groups. But it does not see a group that you give to a VM that runs there already. So make the
 first `SecurityGroup` only once all cells are upgraded. The same goes for the first `LoadBalancer`: an agent from before knows none, so its VMs do not reach it, and targets on
@@ -177,6 +177,18 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 | delete the pool | it gives out nothing more, and goes once the last address was given back. Until then `Ready` says how many are left |
 | two pools have some of the same addresses | none is given out twice. The younger pool has the condition `Overlaps`. Both go on, and an address that is in both counts as in use in both |
 
+**With [shared NAT from a pool](install.md#shared-pool)**, the provider takes addresses of that pool itself. They count as in use, but they have no `IPAddress`, so the list above does not show them. This does, [as the controller](#as-controller):
+
+```sh
+ovn get addressports.record.ovn.ectobase.dev -o json | jq -r '.items[].spec | select(.object == "AddressPool//shared-nat") | .address'   # shared-nat is the pool
+```
+
+| What you do with that pool | What happens |
+|---|---|
+| add a range | VMs that wait for ports get some |
+| take a range away | the VMs get ports of other addresses. What is open goes on, and each address goes back once it is empty. Without another range, VMs that start later do not get out |
+| delete it | no further address is taken. Those in use go on, also for new VMs, so the pool stays for as long as a VM has ports of it. [Name another pool](install.md#shared-pool-change) first |
+
 **Customers must not write pools.** A pool is in no namespace, so a `RoleBinding` gives nobody a right to it, whatever its role says. A `ClusterRoleBinding` to a role with
 `resources: ["*"]` in `ovn.ectobase.dev` does. So give customers their rights with a `RoleBinding` in each of their namespaces.
 
@@ -202,6 +214,7 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 ## Forwarders { #forwarders }
 
 [Forwarders](install.md#forwarders) pass on all packets of public addresses: those [of a VPC](use.md#dedicated), those [of a VM](use.md#own), and those of [shared NAT from a pool](install.md#shared-pool). All of them do the same, so one can go at any time if others are there.
+**Run at least two, spread them over failure domains, and update them one after another, each once the one before is `Ready`.**
 
 ```sh
 kubectl --context central get forwarders.ovn.ectobase.dev       # which are ready, and why not
