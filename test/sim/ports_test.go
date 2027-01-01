@@ -113,7 +113,7 @@ func (h *host) publicLocked() (number int32, known map[string]int32, pieces []da
 		for name, e := range vpc.Endpoints {
 			for _, a := range e.Addresses {
 				for _, m := range h.ways.rulesLocked(uid, netip.MustParseAddr(a)) {
-					if h.open[name] != "" && h.ways.byForwarder(m.VPC, m.Block) {
+					if h.open[name] != "" && m.Public {
 						who[m.Block], in[m.Block] = name, m.In
 					}
 				}
@@ -121,7 +121,7 @@ func (h *host) publicLocked() (number int32, known map[string]int32, pieces []da
 		}
 	}
 	for b, t := range h.ways.open {
-		if h.ways.byForwarder(t.from.VPC, b) {
+		if t.public {
 			who[b] = t.who
 		}
 	}

@@ -169,7 +169,7 @@ func (p *ports) open() []piece {
 
 // has says whether an interface has a piece.
 func (p *ports) has(l *leaver) bool {
-	return slices.ContainsFunc(p.open(), func(x piece) bool { return x.Attachment == l.attachment && (l.dedicated || whole(x.HostPiece)) })
+	return slices.ContainsFunc(p.open(), func(x piece) bool { return x.Attachment == l.attachment })
 }
 
 // owns are the sides with a whole address.
@@ -202,6 +202,15 @@ func ownersOf(says *v1alpha1.HostPortsSpec, p *ports) map[types.UID]bool {
 	return all
 }
 
+// byForwarder are the interfaces with something of a public address open here, and the owners: also those of a VPC that leaves by the host again, until it is closed.
+func byForwarder(says *v1alpha1.HostPortsSpec, p *ports) map[types.UID]bool {
+	all := ownersOf(says, p)
+	for _, x := range p.open() {
+		all[x.Endpoint] = true
+	}
+	return all
+}
+
 // bySide are the pieces of each that the provider does not have rest. Those that do are on their way out, and nobody counts on them. Nor are whole
 // addresses here: they never grow.
 func (p *ports) bySide() map[side][]nat.Lease {
@@ -215,16 +224,19 @@ func (p *ports) bySide() map[side][]nat.Lease {
 	return all
 }
 
-// here says which attachment may have a piece: of a NATGateway only one of a VPC that leaves by it, and a whole address any. coming: it is still on
-// another host, so it has a whole one only while that rests.
-func (w *ways) here() func(v1alpha1.HostPiece) (attachment string, coming bool) {
+// here says which attachment may have a piece: of a public address with ports only one of a VPC that leaves by it, and a whole address any. One that leaves by the host
+// again keeps what is open in p, for its last connections. coming: it is still on another host, so it has a whole one only while that rests.
+func (w *ways) here(p *ports) func(v1alpha1.HostPiece) (attachment string, coming bool) {
 	all := map[types.UID]*leaver{}
 	for _, l := range w.leavers {
 		all[l.endpoint] = l
 	}
 	return func(x v1alpha1.HostPiece) (string, bool) {
 		l := all[x.Endpoint]
-		if l == nil || !whole(x) && (!l.dedicated || l.coming) {
+		if l == nil || !whole(x) && l.coming {
+			return "", false
+		}
+		if !whole(x) && !l.dedicated && (l.isolated || !slices.ContainsFunc(p.open(), func(had piece) bool { return same(had.HostPiece, x) && had.Attachment == l.attachment })) {
 			return "", false
 		}
 		return l.attachment, l.coming

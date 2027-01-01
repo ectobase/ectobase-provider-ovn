@@ -89,7 +89,7 @@ func (o *owns) leave(own bool, names ...string) {
 						continue
 					}
 					for _, x := range hosts[at].ways.rulesLocked(uid, in) {
-						by[hosts[at].ways.byForwarder(x.VPC, x.Block)]++
+						by[x.Public]++
 					}
 				}
 				public := own && in.Is4() || o.way == ovnv1alpha1.NATGatewayDedicated

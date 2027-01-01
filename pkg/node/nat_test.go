@@ -68,8 +68,11 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	for _, m := range want.Mappings {
 		piece := r != nil && slices.ContainsFunc(r.Ports.open(), func(x piece) bool {
 			l, ok := x.lease()
-			return ok && l.Block == m.Block && l.Rests == m.Rests && (m.Whole() || slices.Contains(want.Dedicated, m.VPC)) && m.In == (m.Whole() && !x.Coming)
+			return ok && l.Block == m.Block && (l.Rests == m.Rests || m.Rests && !slices.Contains(want.Dedicated, m.VPC)) && m.Public && m.In == (m.Whole() && !x.Coming)
 		})
+		if !m.Public && slices.Contains(want.Dedicated, m.VPC) {
+			k.t.Errorf("%+v is of the host, and its VPC never leaves by that", m)
+		}
 		if !piece && (r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
 			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests
 		})) {
@@ -245,7 +248,7 @@ func (h *waysHost) pass() (v1alpha1.WayOutStatus, ovnlocal.State) {
 		want.VPCs[vm.vpc].Endpoints["i-"+i] = v1alpha1.EndpointSpec{VPC: vm.vpc, Addresses: []string{vm.address}, Place: at}
 		want.Taps[id] = "tap-" + id
 	}
-	want.Public.Host = publicPort("c.h", want, ownersOf(h.says, h.rec.Ports))
+	want.Public.Host = publicPort("c.h", want, byForwarder(h.says, h.rec.Ports))
 	if w := h.beginWays(h.t.Context(), &want, h.says); w != nil {
 		if h.between != nil {
 			h.between()

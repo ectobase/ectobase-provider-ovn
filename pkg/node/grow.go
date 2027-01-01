@@ -6,7 +6,6 @@ package node
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"time"
 
@@ -106,8 +105,20 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 	first = n.firstBlocks(r, w)
 
 	empty := map[nat.Block]bool{} // these go back
+	if all {
+		for _, b := range leftovers(r, p, w) {
+			if use.Open[b] == 0 {
+				empty[b] = true
+			}
+		}
+	}
 	looked, sides, shares := map[side]look{}, bySide(r), map[nat.Block]int{}
-	maps.Copy(sides, p.bySide())
+	by := w.byPieces()
+	for s, has := range p.bySide() {
+		if by[s.attachment] {
+			sides[s] = has
+		}
+	}
 	for _, l := range w.leavers {
 		c := c
 		if l.dedicated { // the provider knows the most, and here only what is too much matters
@@ -139,7 +150,7 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 				}
 			}
 			if !own && rests && c.More(open, most) > 0 {
-				n.rest(r, p, s, nil)
+				n.rest(r, p, has, nil)
 				rests, open = false, sizes(has)
 			}
 			is := look{since: before.since, most: max(before.most, most)}
@@ -176,7 +187,7 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 			case is.since.IsZero(), len(spare) == 0:
 				is.since, is.most = now, most
 			case now.Sub(is.since) >= c.Idle:
-				n.rest(r, p, s, spare)
+				n.rest(r, p, has, spare)
 				is.since, is.most = now, most
 			}
 			looked[s] = is
@@ -221,16 +232,37 @@ func (n *Node) grow(ctx context.Context, r *nat.Record, p *ports, w *ways, all b
 	return first, n.keepWays(r, fewer)
 }
 
-// rest has these blocks of a side rest, and no others of it.
-func (n *Node) rest(r *nat.Record, p *ports, s side, these map[nat.Block]bool) {
+// leftovers are the blocks by which nobody begins anything any more, and which nobody else counts: those of the host, of who leaves by public addresses now, and
+// pieces that the provider has rest. Each is only for the connections that it has, however long these go on.
+func leftovers(r *nat.Record, p *ports, w *ways) (all []nat.Block) {
+	pieces, by := p.bySide(), w.byPieces()
+	for _, l := range r.Taken() {
+		if s := (side{l.Attachment, l.Address.Is4()}); l.Rests && by[l.Attachment] && len(pieces[s]) > 0 {
+			all = append(all, l.Block)
+		}
+	}
+	for _, x := range p.open() {
+		if l, ok := x.lease(); ok && !whole(x.HostPiece) && (x.State == v1alpha1.PieceResting || !by[l.Attachment]) {
+			all = append(all, l.Block)
+		}
+	}
+	return all
+}
+
+// rest has these of the blocks of a side rest, and no others of them.
+func (n *Node) rest(r *nat.Record, p *ports, has []nat.Lease, these map[nat.Block]bool) {
+	is := map[nat.Block]bool{}
+	for _, l := range has {
+		is[l.Block] = true
+	}
 	r.Rest(func(l nat.Lease) bool {
-		if l.Attachment != s.attachment || l.Address.Is4() != s.v4 {
+		if !is[l.Block] {
 			return l.Rests
 		}
 		return these[l.Block]
 	})
 	for i, x := range p.open() {
-		if l, ok := x.lease(); ok && l.Attachment == s.attachment && l.Address.Is4() == s.v4 {
+		if l, ok := x.lease(); ok && is[l.Block] {
 			p.Open[i].Idle = these[l.Block]
 		}
 	}
