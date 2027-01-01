@@ -173,12 +173,12 @@ func (r *rules) fixed() iter.Seq[vswitch.Flow] {
 		ovn, linux := vswitch.InPort(ovnlocal.ForwarderToOVN), vswitch.InPort(ovnlocal.ForwarderToLinux)
 
 		flow(fromWhere, 0, passes, nil)
-		// What hosts and forwarders say to each other: looks, and their answers.
-		near := func(in vswitch.Field) fields {
-			return fields{in, vswitch.IPv6, vswitch.Protocol(vswitch.ICMPv6), vswitch.Destination(linkLocal)}
+		// What hosts and forwarders say to each other: looks, and their answers. Linux cuts an answer if it remembers a smaller MTU on the way.
+		for _, near := range []fields{{vswitch.Protocol(vswitch.ICMPv6)}, {vswitch.Protocol(vswitch.FragmentHeader), vswitch.LaterFragment}} {
+			near = append(near, vswitch.Destination(linkLocal))
+			flow(fromWhere, 30, passes, append(fields{ovn, vswitch.IPv6}, near...), vswitch.Output(ovnlocal.ForwarderToLinux))
+			flow(fromWhere, 30, passes, append(fields{linux, vswitch.IPv6}, near...), vswitch.Output(ovnlocal.ForwarderToOVN))
 		}
-		flow(fromWhere, 30, passes, near(ovn), vswitch.Output(ovnlocal.ForwarderToLinux))
-		flow(fromWhere, 30, passes, near(linux), vswitch.Output(ovnlocal.ForwarderToOVN))
 		// Linux asks for the MAC of a host, and OVN answers. All else that the kernel says to everybody at each device stays here.
 		flow(fromWhere, 40, passes, fields{linux, vswitch.IPv6, vswitch.Protocol(vswitch.ICMPv6), vswitch.Destination(multicast), vswitch.ICMPType(vswitch.ICMPv6, 135)}, vswitch.Output(ovnlocal.ForwarderToOVN))
 		flow(fromWhere, 30, passes, fields{linux, vswitch.IPv6, vswitch.Destination(multicast)})
