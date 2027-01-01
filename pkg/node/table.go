@@ -5,12 +5,16 @@ package node
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/ectobase/ectobase-provider-ovn/internal/nft"
 )
 
 // The kernel has one table of connections, for all VMs of the host. A closed TCP connection keeps its place for
@@ -52,4 +56,54 @@ func ConnectionTable(sysctls string) error {
 		set("nf_conntrack_max", tableSize, func(has int) bool { return has >= tableSize }),
 		set("nf_conntrack_tcp_timeout_time_wait", closedStays, func(has int) bool { return has <= closedStays }),
 	)
+}
+
+// Tunnels keeps the tunnels out of that table. Geneve sends each connection of a VM from another port, so each would take two places more, one for each direction, which no limit of a VM counts. Linux
+// remembers connections only if somebody on the host needs it, such as our NAT, kube-proxy or Docker, but then those of everybody. The zero value is ready.
+type Tunnels struct {
+	listed     string // our rules, as nft says them
+	generation uint32 // the one of the kernel's rules then
+}
+
+const tunnelTable = "ectobase-tunnels"
+
+const tunnelRules = `table inet ` + tunnelTable + `
+delete table inet ` + tunnelTable + `
+table inet ` + tunnelTable + ` {
+	chain in { type filter hook prerouting priority raw; policy accept;
+		udp dport 6081 fib daddr type local notrack
+	}
+	chain out { type filter hook output priority raw; policy accept;
+		udp dport 6081 notrack
+	}
+}
+`
+
+// Forget writes the rules, if they are not there.
+func (t *Tunnels) Forget() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	generation, err := nft.Generation()
+	if err != nil || t.listed != "" && generation == t.generation {
+		return err
+	}
+	if t.listed != "" {
+		if now, err := nft.Run(ctx, "", "list", "table", "inet", tunnelTable); err == nil && now == t.listed {
+			t.generation = generation
+			return nil
+		}
+	}
+	t.listed = ""
+	if _, err := nft.Run(ctx, tunnelRules, "-f", "-"); err != nil {
+		return err
+	}
+	if generation, err = nft.Generation(); err != nil {
+		return err
+	}
+	listed, err := nft.Run(ctx, "", "list", "table", "inet", tunnelTable)
+	if err != nil {
+		return err
+	}
+	t.listed, t.generation = listed, generation
+	return nil
 }

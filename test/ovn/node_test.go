@@ -270,6 +270,7 @@ func (a *agent) clean() {
 		output("ip", "-n", a.host, "link", "del", tap)
 	}
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-nat")
+	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-tunnels")
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-forwarder")
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "netdev", "ectobase-forwarder")
 	for _, port := range a.ports() {
