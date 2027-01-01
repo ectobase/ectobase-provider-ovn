@@ -164,6 +164,139 @@ def deaf():
     part("up-to-date")
 
 
+def calls(name, address, first, n=10):
+    """New connections from outside, and packets too: the VM of this name answers each."""
+    says = router.succeed(f"carry who {address} 7000 {first} {n}").split()
+    assert says == ["TCP"] + [name] * n + ["UDP"] + [name] * n, f"{name} has {address}, and there answers {says}"
+
+
+class Outside:
+    """Connections from outside to a VM, which stay open."""
+
+    ports = iter(range(33000, 40000, 10))
+
+    def __init__(self, name, addresses):
+        self.name, self.addresses, self.n = name, addresses, 0
+
+    def opens(self):
+        self.n += 1
+        for i, a in enumerate(self.addresses):
+            at = f"/run/{self.name}-{self.n}-{i}"
+            router.succeed(f"CARRY={at} carry open {a} 7000 {next(self.ports)} 10 > {at}.log 2>&1 &")
+            router.wait_until_succeeds(f"test -S {at}", timeout=20)
+        self.go_on("they were just opened")
+
+    def go_on(self, when):
+        for n in range(1, self.n + 1):
+            for i, a in enumerate(self.addresses):
+                says = router.succeed(f"CARRY=/run/{self.name}-{n}-{i} carry ask").split()
+                assert says == [f"{self.name}={self.name}"] * 10, f"{when}, of the connections to {a} from outside some are gone: {says}"
+
+    def end(self):
+        for n in range(1, self.n + 1):
+            for i in range(len(self.addresses)):
+                router.execute(f"CARRY=/run/{self.name}-{n}-{i} carry freeze")
+        self.n = 0
+
+
+def own():
+    """VMs with a public address of their own: live moves, a forwarder and a host that are cut off, and an attack."""
+    part("own-start")
+    mine, others = ([*line.split()] for line in kube.succeed("cat /run/own.addresses").splitlines())
+    out, beside = Outside("own", mine), Outside("beside", others)
+    ports = iter(range(40000, 60000, 20))
+
+    def works(when):
+        for name, addresses in ("own", mine), ("beside", others):
+            for a in addresses:
+                calls(name, a, next(ports))
+        out.go_on(when)
+        beside.go_on(when)
+        part("own-works")
+        print(f"{when}: open connections go on, from both sides, and new ones work", flush=True)
+
+    out.opens()
+    beside.opens()
+
+    def moves(times):
+        for n in range(times):
+            # Somebody new asks every 50 ms, and the VM says something every 10 ms.
+            for i, a in enumerate(mine):
+                router.succeed(f"CARRY=/run/new-{i} carry new {a} 7000 {7101 + i} > /run/new-{i}.log 2>&1 &")
+            part("own-move")
+            for i, family in enumerate(("IPv4", "IPv6")):
+                says = router.succeed(f"CARRY=/run/new-{i} carry gap").split()
+                assert says[0] == "silent", f"new connections to {mine[i]} after a live move: {says}"
+                silent, lost, after = int(says[1]), int(says[3]), int(says[5])
+                print(f"live move {n + 1}, {family}: the VM was silent for {silent} ms. Nobody new was answered for {lost} ms, until {after} ms after the VM was there again", flush=True)
+                assert after < 5000, f"new connections to {mine[i]} had to wait for {after} ms after a live move"
+            works(f"after live move {n + 1}")
+            out.opens()
+
+    moves(4)
+
+    # A forwarder is cut off from everybody, and the VM moves while it is.
+    all_of_them = paths()
+    edge1.succeed("nft 'table inet cut { chain in { type filter hook prerouting priority -500; iifname { eth1, eth2 } drop; }; "
+                  "chain out { type filter hook output priority -500; oifname { eth1, eth2 } drop; }; }'")
+    announced(*(all_of_them - {"edge-1"}))
+    works("without edge-1")
+    moves(1)
+    edge1.succeed("nft delete table inet cut")
+    announced(*all_of_them)
+    works("edge-1 is back")
+
+    attack(mine, out, beside, ports)
+
+    # A host is cut off from everybody, with the VM on it, which goes on there until the host stops it.
+    part("own-before")
+    hostb.succeed("nft 'table inet cut { chain in { type filter hook prerouting priority -500; iifname { eth1, eth2 } drop; }; "
+                  "chain out { type filter hook output priority -500; oifname { eth1, eth2 } drop; }; }'")
+    out.end()
+    part("own-again")
+    for a in mine:
+        calls("again", a, next(ports))
+    beside.go_on("host-2 is cut off")
+    hostb.succeed("nft delete table inet cut")
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        for a in mine:
+            calls("again", a, next(ports))
+        time.sleep(0.5)
+    part("own-back")
+    for a in mine:
+        calls("again", a, next(ports))
+    beside.go_on("host-2 is back")
+    beside.end()
+    part("own-end")
+
+
+def attack(mine, out, beside, ports):
+    """Somebody outside floods one/own, at a port that its group refuses and then at one that it allows. two/beside is at the same host."""
+    if kube.succeed("kubectl -n one get machines.compute.ectobase.dev own -o jsonpath='{.status.host}'") != "host-1":
+        part("own-move")
+    router.succeed("ip route add blackhole 198.18.0.0/15")  # nobody is there
+    for port, what in (9, "refuses"), (7999, "allows"):
+        # Enough for the 2000 connections that the VM may have. With 20,000 a second the network between these machines stops for everybody,
+        # BGP too. make test-ovn has the attack with more.
+        router.succeed(f"carry flood {mine[0]} {port} 30 3000 > /run/flood.log 2>&1 &")
+        time.sleep(5)
+        for _ in range(3):
+            for a in beside.addresses:
+                calls("beside", a, next(ports))
+            beside.go_on("during the attack")
+            out.go_on("during the attack")
+            if what == "refuses":
+                for a in mine:
+                    calls("own", a, next(ports))
+        taken = [int(kube.succeed(f"cat /proc/sys/net/netfilter/nf_conntrack_{f}")) for f in ("count", "max")]
+        router.wait_until_succeeds("grep 'packets a second' /run/flood.log", timeout=60)
+        print(f"the group of one/own {what} the attack: {router.succeed('cat /run/flood.log').strip()}. Its host has {taken[0]} of {taken[1]} connections, and two/beside does not notice it", flush=True)
+    # What nobody answers is forgotten after 30 s.
+    router.wait_until_succeeds(f"carry who {mine[0]} 7000 {next(ports)} 10 | grep -q 'TCP{' own' * 10}'", timeout=60)
+    router.succeed("ip route del blackhole 198.18.0.0/15")
+
+
 def host():
     """A host loses its power, comes back, loses it again and is deleted."""
     part("before-lost")
@@ -183,5 +316,5 @@ part("start")
 container(edge2, "edge-2", "podman")
 part("open")
 announced("edge-1", "edge-2")
-for name in os.environ.get("ECTOBASE_VMTEST_RUN", "").split() or ["way", "away", "cut", "deaf", "restore", "host"]:
-    {"way": spread, "away": away, "cut": cut, "deaf": deaf, "host": host}.get(name, lambda: part(name))()
+for name in os.environ.get("ECTOBASE_VMTEST_RUN", "").split() or ["way", "away", "cut", "deaf", "restore", "own", "host"]:
+    {"way": spread, "away": away, "cut": cut, "deaf": deaf, "own": own, "host": host}.get(name, lambda: part(name))()

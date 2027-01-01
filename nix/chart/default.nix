@@ -6,7 +6,7 @@
 #
 #   kube    central, a cell and its host in one
 #   node    one more host of the cell
-#   guests  what a host needs on top to run VMs, with disks of its own
+#   guests  what a host needs on top to run VMs, with disks of its own. With movingGuests they can move live
 #   outside what the VMs reach by the way out, on a network of its own. It answers on port 7000 with who asks
 #
 # core, ch and localEphemeral: the packages of core and of two of its providers, each with its source.
@@ -32,6 +32,30 @@ let
   guest = ch.test-guest.override {
     makeInitrd = args: pkgs.makeInitrd (args // { contents = args.contents ++ [ { object = carry; symlink = "/carry"; } ]; });
     makeModulesClosure = args: pkgs.makeModulesClosure (args // { rootModules = args.rootModules ++ [ "af_packet" ]; });
+  };
+  # The provider of the disks as make test-forwarders has it, whose VMs move live. The real one offers no live moves, as a disk does not go
+  # along. This one offers them, and says that every write arrived. The disk starts anew on the other host. That is good enough, as these
+  # guests have all that they run in memory, and write nothing to it.
+  movingDisks = import "${localEphemeralSource}/nix/packages.nix" {
+    pkgs = pkgs // {
+      buildGoModule = args: pkgs.buildGoModule (args // {
+        postPatch = ''
+          substituteInPlace pkg/backend/backend.go --replace-fail 'capability.Delegation: "true"}' 'capability.Delegation: "true", capability.VolumeWriterHandoff: "true"}'
+          substituteInPlace pkg/backend/attachments.go --replace-fail 'resp.PreviousWriter = v.epochs.PreviousWriter(a.Epoch)' \
+            'if resp.PreviousWriter = v.epochs.PreviousWriter(a.Epoch); resp.PreviousWriter != nil {
+              resp.PreviousWriter.Outcome = corev1alpha1.ReleaseOutcome_RELEASE_OUTCOME_FLUSHED
+            }'
+        '';
+      });
+    };
+    rev = localEphemeral.image-ectobase-local-ephemeral-volumeprovider.imageTag;
+  };
+  withImages = images: { ... }: {
+    services.k3s.images = images;
+    # The provider of the disks clones their image, for which it needs XFS or btrfs.
+    virtualisation.emptyDiskImages = [ 2048 ];
+    virtualisation.fileSystems."/var/lib/ectobase/local-ephemeral" = { device = "/dev/vdb"; fsType = "xfs"; autoFormat = true; };
+    environment.systemPackages = [ pkgs.nftables ]; # to cut it off
   };
   scripts = lib.fileset.toSource { root = ./.; fileset = lib.fileset.fileFilter (f: f.hasExt "sh") ./.; };
   script = name: pkgs.writeShellScriptBin name ''exec ${pkgs.runtimeShell} ${scripts}/${name}.sh "$@"'';
@@ -143,12 +167,8 @@ rec {
     };
   };
 
-  guests = { ... }: {
-    services.k3s.images = imagesOf ch ++ imagesOf localEphemeral;
-    # The provider of the disks clones their image, for which it needs XFS or btrfs.
-    virtualisation.emptyDiskImages = [ 2048 ];
-    virtualisation.fileSystems."/var/lib/ectobase/local-ephemeral" = { device = "/dev/vdb"; fsType = "xfs"; autoFormat = true; };
-  };
+  guests = withImages (imagesOf ch ++ imagesOf localEphemeral);
+  movingGuests = withImages (imagesOf ch ++ imagesOf movingDisks);
 
   outside = { ... }: {
     virtualisation = {
@@ -204,10 +224,17 @@ rec {
       "net.ipv6.conf.all.forwarding" = 1;
       "net.ipv4.fib_multipath_hash_policy" = 1;
       "net.ipv6.fib_multipath_hash_policy" = 1;
+      # BGP takes its own ports from here. The test names those from which it asks, and they are all lower.
+      "net.ipv4.ip_local_port_range" = "61000 65535";
     };
     services.frr = {
       bgpd.enable = true;
       config = lib.concatLines ([
+        # It asks from its public address, as nobody with a private one gets an answer.
+        "route-map outside permit 10"
+        "set src 203.0.113.200"
+        "exit"
+        "ip protocol bgp route-map outside"
         "router bgp 65000"
         "no bgp ebgp-requires-policy"
         "bgp bestpath as-path multipath-relax"
