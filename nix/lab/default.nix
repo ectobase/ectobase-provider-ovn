@@ -46,6 +46,7 @@ in
     etcd
     ethtool
     iproute2
+    iptables # for the rules of kube-proxy
     iputils
     jq
     nftables

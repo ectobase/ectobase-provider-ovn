@@ -394,22 +394,30 @@ func rules() error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	there := map[string]bool{}
 	for i := range have {
-		if k := ruleKey(&have[i]); want[k] != nil {
-			delete(want, k)
-		} else {
-			errs = append(errs, netlink.RuleDel(&have[i]))
+		there[ruleKey(&have[i])] = true
+	}
+	var errs []error
+	for k, r := range want {
+		if !there[k] {
+			errs = append(errs, netlink.RuleAdd(r))
 		}
 	}
-	for _, r := range want {
-		errs = append(errs, netlink.RuleAdd(r))
+	for i := range have { // after that, so that there always is one
+		if want[ruleKey(&have[i])] == nil {
+			errs = append(errs, netlink.RuleDel(&have[i]))
+		}
 	}
 	return errors.Join(errs...)
 }
 
 func ruleKey(r *netlink.Rule) string {
-	return fmt.Sprint(r.Family, " ", r.Priority, " ", r.Mark, " ", r.Table)
+	mask := uint32(0)
+	if r.Mask != nil {
+		mask = *r.Mask
+	}
+	return fmt.Sprint(r.Family, " ", r.Priority, " ", r.Mark, " ", mask, " ", r.Table)
 }
 
 // ourRules are those that are there: with our preference and our mark.
