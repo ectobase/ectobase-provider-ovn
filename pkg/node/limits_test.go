@@ -6,6 +6,7 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
@@ -80,6 +81,29 @@ func TestConnectionTable(t *testing.T) {
 				t.Errorf("%s: %q becomes %q, not %q, %v", f, c.has[i], b, c.want[i], err)
 			}
 		}
+	}
+}
+
+// The metrics say how full that table is, also on a host where nobody leaves, and nothing where there is no such table.
+func TestConnections(t *testing.T) {
+	d := t.TempDir()
+	h := growHost(t, 1)
+	h.cfg.Connections = func() (int, int, error) { return Connections(d) }
+	h.restart()
+	const name = "\nectobase_ovn_host_connections"
+	if got := metricsOf(t, h.Node); strings.Contains(got, name) {
+		t.Errorf("without a table: %s", got)
+	}
+	if err := os.Mkdir(filepath.Join(d, "netfilter"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for f, has := range map[string]string{"nf_conntrack_count": "950000\n", "nf_conntrack_max": "1000000\n"} {
+		if err := os.WriteFile(filepath.Join(d, "netfilter", f), []byte(has), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := metricsOf(t, h.Node); !strings.Contains(got, name+" 950000\n") || !strings.Contains(got, name+"_max 1e+06\n") {
+		t.Errorf("with one: %s", got)
 	}
 }
 

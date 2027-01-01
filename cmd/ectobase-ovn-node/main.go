@@ -206,10 +206,11 @@ type connects = func(context.Context) (node.Local, error)
 func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Logger) node.Config {
 	return node.Config{
 		Host: o.host, TunnelAddress: o.address, StateDir: o.state, API: api, Taps: node.KernelTaps{SysctlDir: o.sysctl},
-		Connect: connect,
-		Table:   func() error { return node.ConnectionTable(o.sysctl) },
-		Filled:  o.filled,
-		NAT:     o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
+		Connect:     connect,
+		Table:       func() error { return node.ConnectionTable(o.sysctl) },
+		Connections: func() (int, int, error) { return node.Connections(o.sysctl) },
+		Filled:      o.filled,
+		NAT:         o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
 		Look:     forward.Forwarders,
 		Renew:    o.renew,
 		Patience: o.patience,

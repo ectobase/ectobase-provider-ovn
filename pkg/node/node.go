@@ -73,6 +73,8 @@ type Config struct {
 	// Table keeps the host's table of connections as it should be (ConnectionTable). It is called again and again. nil:
 	// leave it alone.
 	Table func() error
+	// Connections is how full that table is, for the metrics (Connections). nil: they do not say.
+	Connections func() (taken, all int, err error)
 	// Filled is a file that is made once OVN's databases have everything, or "". If they began empty,
 	// ovn-controller may start only then: else it takes away the flows of running VMs. The file has to
 	// go with the databases.
