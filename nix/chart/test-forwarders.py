@@ -316,5 +316,6 @@ part("start")
 container(edge2, "edge-2", "podman")
 part("open")
 announced("edge-1", "edge-2")
-for name in os.environ.get("ECTOBASE_VMTEST_RUN", "").split() or ["way", "away", "cut", "deaf", "restore", "own", "host"]:
+# shared is before own: that cuts off host-2, and one/app then starts again on host-1, where nobody sets it up.
+for name in os.environ.get("ECTOBASE_VMTEST_RUN", "").split() or ["way", "away", "cut", "deaf", "restore", "shared", "own", "host"]:
     {"way": spread, "away": away, "cut": cut, "deaf": deaf, "own": own, "host": host}.get(name, lambda: part(name))()
