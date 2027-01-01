@@ -147,25 +147,41 @@ func TestOwnAddressComes(t *testing.T) {
 	if h.pass(); len(h.rules) > 0 {
 		t.Errorf("it is not here, and it has %v", h.rules)
 	}
-	h.gives(x)
-	h.translated("it is not here, and the address is open")
 	rests := is(x, v1alpha1.PieceResting)
+	h.gives(rests)
+	h.says.Restored = true
+	h.translated("it comes, and the address is of a backup")
 	h.gives(rests, pieceOf(1024, 3, "i-1"))
 	h.translated("it comes", rests)
 	h.gets("it comes", a, false)
 	h.gives(x)
-	h.translated("the address is open before the host knows that the VM is here", rests)
+	h.translated("the address is open before the host knows that the VM is here", x)
 	h.gets("the address is open before the host knows that the VM is here", a, false)
 	h.closes("the address is open before the host knows that the VM is here")
-	h.comes = nil
-	h.pass()
-	h.gets("it is here", a, true)
 	h.gives(rests)
 	h.pass()
-	h.gets("it is here, and the address rests", a, false)
+	h.comes = nil
+	h.between = func() { h.gets("it is here, and OVN is still at work", a, true) }
+	h.pass()
+	h.between = nil
+	h.gets("it is here, and the address rests", a, true)
 	h.gives(x)
 	h.pass()
 	h.gets("it is here", a, true)
+	// The provider says nothing while it comes.
+	h.comes = map[string]bool{"1": true}
+	h.gives()
+	h.pass()
+	h.gives(is(wholeOf(a, 3, "i-1"), v1alpha1.PieceResting))
+	h.pass()
+	h.says = nil
+	h.pass()
+	h.gets("it comes, and the provider is away", a, false)
+	h.comes = nil
+	h.pass()
+	h.gets("it is here, and the provider is away", a, true)
+	h.gives()
+	h.pass()
 	// The move failed, and the VM stays where it was.
 	h.comes = map[string]bool{"1": true}
 	h.gives(rests)

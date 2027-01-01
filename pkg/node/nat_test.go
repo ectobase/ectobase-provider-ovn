@@ -68,7 +68,7 @@ func (k *kernel) Apply(_ context.Context, want nat.State) error {
 	for _, m := range want.Mappings {
 		piece := r != nil && slices.ContainsFunc(r.Ports.open(), func(x piece) bool {
 			l, ok := x.lease()
-			return ok && l.Block == m.Block && l.Rests == m.Rests && (m.Whole() || slices.Contains(want.Dedicated, m.VPC)) && m.In == (m.Whole() && x.State == v1alpha1.PieceOpen)
+			return ok && l.Block == m.Block && l.Rests == m.Rests && (m.Whole() || slices.Contains(want.Dedicated, m.VPC)) && m.In == (m.Whole() && !x.Coming)
 		})
 		if !piece && (r == nil || r.NAT == nil || !slices.ContainsFunc(r.NAT.Taken(), func(l nat.Lease) bool {
 			return l.Block == m.Block && r.NAT.Numbers[l.VPC] == m.VPC && l.Rests == m.Rests

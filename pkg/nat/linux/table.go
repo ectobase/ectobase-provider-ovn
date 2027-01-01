@@ -445,7 +445,6 @@ func (t *Translator) table(want nat.State) *table {
 		p("\tchain arrives {")
 		p("\t\tct state established,related accept")
 		p("\t\tct state invalid drop")
-		p("\t\tudp dport { %s } drop", tunnels)
 		p("\t\tmeta l4proto { tcp, udp } accept")
 		p("\t\ticmp type echo-request accept")
 		p("\t\ticmpv6 type echo-request accept")
@@ -468,7 +467,7 @@ func (t *Translator) table(want nat.State) *table {
 	// Geneve and VXLAN, whose receivers believe the address of the sender. To another host this packet comes from this
 	// host, so it would take it for one of the tunnel, with whatever VPC it names. This does not depend on the addresses
 	// of the hosts, which may be news.
-	p("\t\tudp dport { %s } goto refuse", tunnels)
+	p("\t\tudp dport { 4789, 6081, 8472 } goto refuse")
 	p("\t\tip daddr @open4 return")
 	p("\t\tip6 daddr @open6 return")
 	p("\t\tip daddr @closed4 goto refuse")
@@ -518,9 +517,6 @@ func (t *Translator) table(want nat.State) *table {
 	r.after = s.String()
 	return r
 }
-
-// tunnels are the ports of Geneve and VXLAN.
-const tunnels = "4789, 6081, 8472"
 
 // byForwarders are the VPCs with something that goes by the forwarders: all of it, or only the VMs with a whole address.
 func byForwarders(want nat.State) []int {

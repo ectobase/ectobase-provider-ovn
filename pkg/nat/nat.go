@@ -58,7 +58,7 @@ type Mapping struct {
 	Rests bool
 	// Share is how many of the new connections it gets, next to the Shares of the others of this From. 0: its Size.
 	Share int
-	// In: with a whole address, new connections from outside get in by it. Those that the VM has, and those that it opens, go by it in any case.
+	// In: with a whole address, new connections from outside get in by it, as its VM is here. Those that the VM has go by it in any case.
 	In bool
 }
 

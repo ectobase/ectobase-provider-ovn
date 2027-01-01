@@ -534,7 +534,7 @@ const (
 	// PieceOpen: the interface opens connections by it.
 	PieceOpen PieceState = "Open"
 	// PieceResting: no new connection uses it, and the open ones go on. Its address was taken from the NATGateway. Or it is a whole
-	// one, and its VM is about to come to this host by a live move.
+	// one, and its VM is about to come to this host by a live move. Until the place of its Endpoint is this host, nobody new gets in by it.
 	PieceResting PieceState = "Resting"
 	// PieceClosing: the host closes it now, with every connection that uses it, and says so in status.closed. That is
 	// never taken back.

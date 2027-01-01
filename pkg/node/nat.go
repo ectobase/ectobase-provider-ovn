@@ -172,7 +172,7 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		return err
 	}
 	r, p := n.held()
-	next := p // without a word of the provider, the host keeps what it has
+	next := p.arrived(w.here()) // without a word of the provider, the host keeps what it has
 	if says != nil {
 		next = p.follow(says, w.here())
 	}
@@ -373,7 +373,7 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 	for _, p := range open {
 		// A VM with an address of the host keeps its pieces, and does not get out while the host has that address.
 		if l, ok := p.lease(); ok && !w.hosts(of[l.Attachment], l.Address.Is4()) {
-			add(l, l.Whole() && p.State == v1alpha1.PieceOpen)
+			add(l, l.Whole() && !p.Coming)
 		}
 	}
 	s.VPCs = slices.Sorted(maps.Keys(has))

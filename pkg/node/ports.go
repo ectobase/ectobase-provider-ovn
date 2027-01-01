@@ -42,6 +42,8 @@ type piece struct {
 	Attachment string `json:"attachment"`
 	// Idle: the interface did not need it for some time. So it takes no new connections, and is closed once it has none.
 	Idle bool `json:"idle,omitempty"`
+	// Coming: the interface is still on another host, and is about to come with a live move. Until then nobody new gets in by it.
+	Coming bool `json:"coming,omitempty"`
 }
 
 func same(a, b v1alpha1.HostPiece) bool {
@@ -53,7 +55,7 @@ func same(a, b v1alpha1.HostPiece) bool {
 func whole(x v1alpha1.HostPiece) bool { return x.Ports == dataplane.AllPorts }
 
 // rests: no new connection goes by it. By a whole one the VM goes in any case: it has the state Resting while the VM comes with a live move, and the VM
-// may be here already. Only what comes from outside waits until it is open.
+// may be here already. Once it is, new ones get in from outside too: what comes here at all is up to the forwarders, and they send to open ones only.
 func (p piece) rests() bool {
 	return !whole(p.HostPiece) && (p.Idle || p.State != v1alpha1.PieceOpen)
 }
@@ -76,18 +78,10 @@ func (p *ports) follow(says *v1alpha1.HostPortsSpec, here func(v1alpha1.HostPiec
 	next := &ports{}
 	for _, x := range says.Pieces {
 		attachment, coming := here(x)
-		now := piece{HostPiece: x, Attachment: attachment}
+		now := piece{HostPiece: x, Attachment: attachment, Coming: coming}
 		closes := p == nil || x.State == v1alpha1.PieceClosing || slices.Contains(p.Closed, now.is())
 		if !closes {
 			i := slices.IndexFunc(p.Open, func(had piece) bool { return had.is() == now.is() })
-			if coming && x.State == v1alpha1.PieceOpen {
-				// The word of its place is still on the way, or it has left. Only the first one has a piece that rests, and that stays as it is until then.
-				if i >= 0 && p.Open[i].State == v1alpha1.PieceResting {
-					now.State = v1alpha1.PieceResting
-				} else {
-					now.Attachment = ""
-				}
-			}
 			if i < 0 {
 				if now.Attachment != "" && !says.Restored && (x.State == v1alpha1.PieceOpen || whole(x)) {
 					next.Open = append(next.Open, now)
@@ -96,7 +90,7 @@ func (p *ports) follow(says *v1alpha1.HostPortsSpec, here func(v1alpha1.HostPiec
 			}
 			had := p.Open[i]
 			now.Idle = had.Idle
-			closes = had.Attachment != now.Attachment || !same(had.HostPiece, x)
+			closes = had.Attachment != now.Attachment || !same(had.HostPiece, x) || coming && !had.Coming // it was here, and has left
 		}
 		if closes {
 			next.Closed = append(next.Closed, now.is())
@@ -105,6 +99,17 @@ func (p *ports) follow(says *v1alpha1.HostPortsSpec, here func(v1alpha1.HostPiec
 		}
 	}
 	return next
+}
+
+// arrived is p without a word of the provider: only those that are not on another host any more have come.
+func (p *ports) arrived(here func(v1alpha1.HostPiece) (string, bool)) *ports {
+	p = p.clone()
+	for i, x := range p.open() {
+		if attachment, coming := here(x.HostPiece); attachment == x.Attachment && !coming {
+			p.Open[i].Coming = false
+		}
+	}
+	return p
 }
 
 // both are the pieces that are open here and in next.

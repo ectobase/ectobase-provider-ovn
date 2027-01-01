@@ -473,6 +473,10 @@ func TestOwnAddress(t *testing.T) {
 		if n, _ := come(); n != 2 {
 			t.Errorf("the group allows all, and the VM gets %d packets, not 2", n)
 		}
+		send(6081) // for tunnels, and the host lets nobody into one
+		if n, _ := come(); n != 0 {
+			t.Errorf("the VM gets %d packets for the port of tunnels", n)
+		}
 		only := []v1alpha1.PortRange{{Protocol: "UDP", Port: callPort}}
 		old := w.pairs(w.x, ownOfX, true)
 		w.allows(otherNetwork, v1alpha1.GroupRule{Prefix: server4.String() + "/32", Ports: only}, v1alpha1.GroupRule{Prefix: server6.String() + "/128", Ports: only})
