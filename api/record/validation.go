@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -28,6 +27,9 @@ var (
 
 // ScopeNumbers is the scope of the numbers of routers and switches.
 const ScopeNumbers = "numbers"
+
+// ScopePorts is the scope of the numbers of the ports in the switch public: those of hosts and those of forwarders.
+const ScopePorts = "public-ports"
 
 // ScopePublic is the scope of all public addresses, whichever AddressPool has them: so none has two owners.
 const ScopePublic = "public"
@@ -56,8 +58,8 @@ func validateOwner(owner, object string) field.ErrorList {
 	if owner == "" {
 		errs = append(errs, field.Required(specPath.Child("owner"), ""))
 	}
-	if parts := strings.Split(object, "/"); len(parts) != 3 || slices.Contains(parts, "") {
-		errs = append(errs, field.Invalid(specPath.Child("object"), object, "must be <kind>/<namespace>/<name>"))
+	if parts := strings.Split(object, "/"); len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+		errs = append(errs, field.Invalid(specPath.Child("object"), object, "must be <kind>/<namespace>/<name>, the namespace empty for what is in none"))
 	}
 	return errs
 }
@@ -87,7 +89,7 @@ func (o *Claim) Validate(context.Context) field.ErrorList {
 	switch s := o.Spec.Scope; {
 	case s == ScopeNumbers:
 		number(dataplane.ValidateNumber)
-	case strings.HasPrefix(s, portScope):
+	case s == ScopePorts, strings.HasPrefix(s, portScope):
 		number(dataplane.ValidatePort)
 	case s == ScopePublic, strings.HasPrefix(s, addressScope):
 		if _, _, err := ovn.ParseAddress(o.Spec.Value); err != nil {

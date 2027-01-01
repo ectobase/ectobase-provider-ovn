@@ -82,6 +82,7 @@ func TestClaim(t *testing.T) {
 	for _, c := range []struct{ scope, value, name string }{
 		{ScopeNumbers, "1000000", "numbers.1000000"},
 		{PortScope("5d0c"), "2", "ports-5d0c.2"},
+		{ScopePorts, "32767", "public-ports.32767"},
 		{AddressScope("5d0c"), "10.0.1.5", "addresses-5d0c.10.0.1.5"},
 		{ScopePublic, "198.51.100.7", "public.198.51.100.7"},
 		{AddressScope("5d0c"), "fd00::5", "addresses-5d0c.fd00-0000-0000-0000-0000-0000-0000-0005"},
@@ -98,9 +99,19 @@ func TestClaim(t *testing.T) {
 	wants(t, claim(ScopeNumbers, "1000000", "").Validate(ctx), "spec.owner: Required")
 	wants(t, claim(ScopeNumbers, "7", "o").Validate(ctx), "spec.value")
 	wants(t, claim(PortScope("s"), "40000", "o").Validate(ctx), "spec.value")
+	wants(t, claim(ScopePorts, "1", "o").Validate(ctx), "spec.value")
 	wants(t, claim(AddressScope("s"), "fd00:0::5", "o").Validate(ctx), "spec.value")
 	wants(t, claim(ScopePublic, "7", "o").Validate(ctx), "spec.value")
 	wants(t, claim("other", "5", "o").Validate(ctx), "spec.scope")
+	of := func(object string) *Claim {
+		c := claim(ScopePorts, "2", "o")
+		c.Spec.Object = object
+		return c
+	}
+	wants(t, of("Forwarder//edge-1").Validate(ctx), "") // is in no namespace
+	for _, object := range []string{"", "Forwarder/edge-1", "/shop/web", "Subnet/shop/", "Subnet/shop/web/x"} {
+		wants(t, of(object).Validate(ctx), "spec.object")
+	}
 
 	old := claim(ScopeNumbers, "1000000", "o")
 	freed := old.DeepCopy()

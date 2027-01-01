@@ -169,7 +169,7 @@ type IPAddressSpec struct {
 
 // AddressUser is who has an address.
 type AddressUser struct {
-	// Kind is NetworkInterface or LoadBalancer, or Subnet for its gateway and its health checks.
+	// Kind is NetworkInterface, LoadBalancer or NATGateway, or Subnet for its gateway and its health checks.
 	Kind string `json:"kind"`
 	// Name of the user, in the same namespace.
 	Name string `json:"name"`

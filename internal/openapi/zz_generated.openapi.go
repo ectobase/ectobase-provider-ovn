@@ -2482,7 +2482,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.Refere
 				Properties: map[string]spec.Schema{
 					"kind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Kind is NetworkInterface or LoadBalancer, or Subnet for its gateway and its health checks.",
+							Description: "Kind is NetworkInterface, LoadBalancer or NATGateway, or Subnet for its gateway and its health checks.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -4755,7 +4755,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePublic for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector spec.scope).",
+							Description: "Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePorts for those of the ports in the switch public, ScopePublic for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector spec.scope).",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
