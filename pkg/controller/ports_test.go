@@ -931,7 +931,8 @@ func TestPortsInManyLives(t *testing.T) {
 	})
 }
 
-// One that leads no more and does not know it yet gives nobody what another one took back: neither on record nor to the host.
+// One that leads no more and does not know it yet gives nobody what another one took back, neither on record nor to the host, and takes nothing from a
+// host that another one gave.
 func TestTwoLeaders(t *testing.T) {
 	n := dedicated(t)
 	n.stop()
@@ -942,11 +943,17 @@ func TestTwoLeaders(t *testing.T) {
 	n.lead()
 	n.gateway("out", ovnv1alpha1.IPv4)
 	h1 := n.cells["a"].hosts["h1"]
+	old := &network{c: own, live: own, central: n.central, log: slog.New(slog.DiscardHandler), book: newBook(own, own), tables: &tables{over: true}, ports: n.nat,
+		lease: client.ObjectKey{Namespace: DefaultNamespace, Name: LeaderElectionID}, identity: "old"}
+	must(t, old.book.load(t.Context()))
 	m := n.up("tenant", "one", kindSubnet, "web", "a", "h1")
 	id := m.endpoint()
 	n.out(id, h1, true)
-	old := &network{c: own, live: own, central: n.central, log: slog.New(slog.DiscardHandler), book: newBook(own, own), tables: &tables{over: true}, ports: n.nat,
-		lease: client.ObjectKey{Namespace: DefaultNamespace, Name: LeaderElectionID}, identity: "old"}
+	// Its HostPorts are the new ones already, and its record is not.
+	if err := old.reconcileHostPorts(t.Context(), h1.name); err == nil || err.Error() != "another controller leads" {
+		t.Errorf("it takes from the host what another one gave: %v", err)
+	}
+	n.out(id, h1, true)
 	must(t, old.book.load(t.Context()))
 	m.down()
 	n.has(id, 0, 0)

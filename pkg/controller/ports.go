@@ -485,12 +485,8 @@ func (n *network) reconcileHostPorts(ctx context.Context, host string) error {
 	}
 	// Another leader may have had it close some.
 	closing := map[string][]int64{}
-	had := map[string]map[int64]bool{}
 	for _, x := range h.Spec.Pieces {
-		if had[x.Address] == nil {
-			had[x.Address] = map[int64]bool{}
-		}
-		if had[x.Address][x.Giving] = true; x.State == dataplanev1alpha1.PieceClosing {
+		if x.State == dataplanev1alpha1.PieceClosing {
 			closing[x.Address] = append(closing[x.Address], x.Giving)
 		}
 	}
@@ -507,16 +503,15 @@ func (n *network) reconcileHostPorts(ctx context.Context, host string) error {
 	if equality.Semantic.DeepEqual(h.Spec, want) {
 		return nil
 	}
-	if slices.ContainsFunc(want.Pieces, func(x dataplanev1alpha1.HostPiece) bool { return !had[x.Address][x.Giving] }) {
-		if err := n.leads(ctx); err != nil {
-			return err
-		}
+	if err := n.leads(ctx); err != nil {
+		return err
 	}
 	h.Spec = want
 	return n.c.Update(ctx, h)
 }
 
-// leads refuses to tell a host of ports if another process leads and this one does not know it yet: then they may be those of somebody else by now.
+// leads refuses to change the ports of a host if another process leads and this one does not know it yet: then those that it gives may be
+// somebody else's by now, and those that it does not know of are in use.
 // The Lease is read after the HostPorts that is written on. So if this one still has it, all that it knows of the ports was true until then, and
 // whoever takes some back after that writes that HostPorts first: then the write here is refused.
 func (n *network) leads(ctx context.Context) error {
