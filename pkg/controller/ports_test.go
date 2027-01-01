@@ -18,7 +18,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/utils/ptr"
@@ -34,6 +37,8 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/internal/porttest"
 	"github.com/ectobase/ectobase-provider-ovn/internal/storetest"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/claims"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/fabric"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
@@ -976,6 +981,11 @@ func TestTwoLeaders(t *testing.T) {
 	if len(s.Spec.Pieces) > 0 {
 		t.Errorf("the host has %+v", s.Spec.Pieces)
 	}
+	// What it says of an address may be of somebody else by now.
+	old.served.Store(true)
+	if _, err := old.reconcilePorts(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "out"}); err == nil || err.Error() != "another controller leads" {
+		t.Errorf("it sees to the addresses of a NATGateway: %v", err)
+	}
 	// On record, each write is on the version that it knows.
 	must(t, old.book.load(t.Context()))
 	mine := old.book.about(objectKey(kindGateway, client.ObjectKey{Namespace: "tenant", Name: "out"}))[0].DeepCopy()
@@ -1007,5 +1017,96 @@ func TestCut(t *testing.T) {
 	}
 	if sum != 2048 || !givings.Has(7) || givings.Has(3) {
 		t.Errorf("%+v", s.Pieces)
+	}
+}
+
+// What another leader wrote just before its end is found with the next write, and then the hosts hear of it.
+func TestWroteBeforeItsEnd(t *testing.T) {
+	n := dedicated(t)
+	n.gateway("out", ovnv1alpha1.IPv4)
+	h1, h2 := n.cells["a"].hosts["h1"], n.cells["a"].hosts["h2"]
+	one := n.up("tenant", "one", kindSubnet, "web", "a", "h1").endpoint()
+	n.out(one, h1, true)
+	l := &recordv1alpha1.AddressPortsList{}
+	must(t, n.own.List(t.Context(), l))
+	add(&l.Items[0].Spec, nat.Block{Address: netip.MustParseAddr(l.Items[0].Spec.Address), First: 2048, Last: 2048 + 63}, h1.name, one)
+	must(t, n.own.Update(t.Context(), &l.Items[0]))
+	n.out(n.up("tenant", "two", kindSubnet, "web", "a", "h2").endpoint(), h2, true)
+	eventually(n.world, "the host has both pieces", func() error {
+		s := &dataplanev1alpha1.HostPorts{}
+		if err := n.own.Get(t.Context(), client.ObjectKey{Name: h1.name}, s); err != nil || len(s.Spec.Pieces) != 2 {
+			return fmt.Errorf("%+v %w", s.Spec.Pieces, err)
+		}
+		return nil
+	})
+}
+
+// behind is a cache that did not hear of the newest Forwarder. Nil: it knows none.
+type behind struct {
+	client.Client
+	has *ovnv1alpha1.Forwarder
+}
+
+func (b behind) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	f, is := o.(*ovnv1alpha1.Forwarder)
+	if !is {
+		return b.Client.Get(ctx, key, o, opts...)
+	}
+	if b.has == nil {
+		return apierrors.NewNotFound(schema.GroupResource{Resource: "forwarders"}, key.Name)
+	}
+	b.has.DeepCopyInto(f)
+	return nil
+}
+
+func (b behind) List(ctx context.Context, l client.ObjectList, _ ...client.ListOption) error {
+	if err := b.Client.List(ctx, l); err != nil {
+		return err
+	}
+	if all, is := l.(*dataplanev1alpha1.TunnelHostList); is {
+		all.Items = slices.DeleteFunc(all.Items, func(th dataplanev1alpha1.TunnelHost) bool { return th.Spec.Forwarder != "e1" })
+	}
+	return nil
+}
+
+// One that leads no more goes by a Forwarder that was deleted, and another leader has the new one of that name on the network.
+func TestOldForwarder(t *testing.T) {
+	n := dedicated(t)
+	h2 := n.cells["a"].hosts["h2"].name
+	spec := func(name string) dataplanev1alpha1.TunnelHostSpec {
+		th := &dataplanev1alpha1.TunnelHost{}
+		must(t, client.IgnoreNotFound(n.own.Get(t.Context(), client.ObjectKey{Name: name}, th)))
+		return th.Spec
+	}
+	eventually(n.world, "all are on the network", func() error {
+		if spec("e1").Forwarder == "" || spec(h2).Number == 0 {
+			return fmt.Errorf("%+v and %+v", spec("e1"), spec(h2))
+		}
+		return nil
+	})
+	n.stop() // so that nobody repairs it
+	e1, host := spec("e1"), spec(h2)
+	at := &ovnv1alpha1.Forwarder{ObjectMeta: metav1.ObjectMeta{Name: "e1", UID: "before"}, Spec: ovnv1alpha1.ForwarderSpec{Host: h2}}
+	own, err := client.New(storetest.Config, client.Options{Scheme: Scheme()})
+	must(t, err)
+	now := &ovnv1alpha1.Forwarder{}
+	must(t, n.own.Get(t.Context(), client.ObjectKey{Name: "e1"}, now))
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: DefaultNamespace, Name: "of-" + LeaderElectionID}, Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("new")}}
+	must(t, own.Create(t.Context(), lease))
+	t.Cleanup(func() { _ = own.Delete(context.Background(), lease); oldTable.DeleteLabelValues("e1") })
+	for what, has := range map[string]*ovnv1alpha1.Forwarder{"it was deleted": nil, "it was at a host": at, "the MTU was another one": now} {
+		c := behind{Client: own, has: has}
+		backend, err := fabric.New(fabric.Config{Client: own, Live: own, CellName: func(string) (string, bool) { return "", false }})
+		must(t, err)
+		old := &network{c: c, live: own, backend: backend, tables: &tables{over: true, old: sets.New[string]()}, mtu: 1300, log: slog.New(slog.DiscardHandler),
+			lease: client.ObjectKeyFromObject(lease), identity: "old"}
+		old.claims = claims.New(claims.Config{Client: own, Live: own, Used: old.claimUsed})
+		old.leaving.Store("e1", time.Now().Add(-time.Hour))
+		if _, err := old.reconcileForwarder(t.Context(), "e1"); err == nil || err.Error() != "another controller leads" {
+			t.Errorf("%s: %v", what, err)
+		}
+		if a, b := spec("e1"), spec(h2); !equality.Semantic.DeepEqual(a, e1) || !equality.Semantic.DeepEqual(b, host) {
+			t.Errorf("%s: %+v and %+v, and it was %+v and %+v", what, a, b, e1, host)
+		}
 	}
 }

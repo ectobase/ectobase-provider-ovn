@@ -97,12 +97,7 @@ func (b *book) enter(o *recordv1alpha1.AddressPorts, now time.Time) {
 
 // put writes one, and tells the hosts whose pieces changed. now is a copy of what is here, or a new one.
 func (b *book) put(ctx context.Context, o *recordv1alpha1.AddressPorts) error {
-	b.mu.Lock()
-	var was []recordv1alpha1.AddressPiece
-	if p := b.of[o.Spec.Address]; p != nil {
-		was = p.stored.Spec.Pieces
-	}
-	b.mu.Unlock()
+	was := b.pieces(o.Spec.Address)
 	var err error
 	if o.ResourceVersion == "" {
 		err = b.c.Create(ctx, o)
@@ -113,11 +108,26 @@ func (b *book) put(ctx context.Context, o *recordv1alpha1.AddressPorts) error {
 		return b.again(ctx, o, err)
 	}
 	b.enter(o, time.Now())
-	had, changed := sets.New(was...), []string{o.Spec.Object}
-	for x := range had.SymmetricDifference(sets.New(o.Spec.Pieces...)) {
+	b.tell(o.Spec.Object, was, o.Spec.Pieces)
+	return nil
+}
+
+// tell tells the hosts whose pieces changed.
+func (b *book) tell(object string, was, is []recordv1alpha1.AddressPiece) {
+	changed := []string{object}
+	for x := range sets.New(was...).SymmetricDifference(sets.New(is...)) {
 		changed = append(changed, hostKey(x.Host))
 	}
 	b.news.tell(changed)
+}
+
+// pieces are those of an address.
+func (b *book) pieces(address string) []recordv1alpha1.AddressPiece {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if p := b.of[address]; p != nil {
+		return p.stored.Spec.Pieces
+	}
 	return nil
 }
 
@@ -147,7 +157,9 @@ func (b *book) reread(ctx context.Context, address string) error {
 	case err != nil:
 		return err
 	case there:
+		was := b.pieces(address)
 		b.enter(is, time.Now())
+		b.tell(is.Spec.Object, was, is.Spec.Pieces) // another leader wrote that, just before its end
 	default:
 		b.mu.Lock()
 		delete(b.of, address)

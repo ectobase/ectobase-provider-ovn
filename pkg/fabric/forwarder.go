@@ -17,7 +17,10 @@ import (
 
 // SetForwarder makes the TunnelHost at name that of a forwarder. address is that of a machine that is no host, and then name is that of
 // the Forwarder. A host has its TunnelHost already, and is a forwarder too from then on. False: that host has none yet.
-func (b *Backend) SetForwarder(ctx context.Context, name, forwarder, address string, number, mtu int32) (there bool, err error) {
+//
+// leads says whether this process still leads: else its Forwarder may be one that was deleted and made anew somewhere else. It is asked after the
+// TunnelHost was read, and the write is on that version, so what the next leader writes stays.
+func (b *Backend) SetForwarder(ctx context.Context, name, forwarder, address string, number, mtu int32, leads func(context.Context) error) (there bool, err error) {
 	b.addresses.Lock()
 	defer b.addresses.Unlock()
 	th := &dataplanev1alpha1.TunnelHost{}
@@ -28,6 +31,11 @@ func (b *Backend) SetForwarder(ctx context.Context, name, forwarder, address str
 		return false, err
 	case missing && address == "":
 		return false, nil
+	}
+	if err := leads(ctx); err != nil {
+		return !missing, err
+	}
+	switch {
 	case missing:
 		if err := b.addressFree(ctx, name, address); err != nil {
 			return false, err
@@ -51,14 +59,17 @@ func (b *Backend) SetForwarder(ctx context.Context, name, forwarder, address str
 	return true, b.cfg.Client.Update(ctx, th)
 }
 
-// EndForwarder takes a forwarder out: its TunnelHost goes, or that of a host is only a host again.
-func (b *Backend) EndForwarder(ctx context.Context, name, forwarder string) error {
+// EndForwarder takes a forwarder out: its TunnelHost goes, or that of a host is only a host again. leads is that of SetForwarder.
+func (b *Backend) EndForwarder(ctx context.Context, name, forwarder string, leads func(context.Context) error) error {
 	th := &dataplanev1alpha1.TunnelHost{}
 	if err := b.cfg.Live.Get(ctx, client.ObjectKey{Name: name}, th); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if th.Spec.Forwarder != forwarder {
 		return nil
+	}
+	if err := leads(ctx); err != nil {
+		return err
 	}
 	if _, _, host := dataplane.SplitHostName(name); !host {
 		return b.remove(ctx, th)

@@ -52,6 +52,9 @@ func (n *network) reconcilePorts(ctx context.Context, key client.ObjectKey) (tim
 	if !n.served.Load() {
 		return 0, errNotYet // the VMs do not have their places again, so it would take from all
 	}
+	if err := n.leads(ctx); err != nil { // else what the cache says may be from long ago, and the address somebody else's by now
+		return 0, err
+	}
 	p := &pass{n: n, object: objectKey(kindGateway, key), uses: sets.New[string](), now: time.Now()}
 	if err := p.read(ctx, key); err != nil {
 		return 0, err

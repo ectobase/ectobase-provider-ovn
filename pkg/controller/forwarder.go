@@ -150,7 +150,7 @@ func (n *network) reconcileForwarder(ctx context.Context, name string) (time.Dur
 			return left, nil
 		}
 		for _, th := range is {
-			if err := n.backend.EndForwarder(ctx, th.Name, name); err != nil {
+			if err := n.backend.EndForwarder(ctx, th.Name, name, n.leads); err != nil {
 				return 0, err
 			}
 		}
@@ -166,7 +166,7 @@ func (n *network) reconcileForwarder(ctx context.Context, name string) (time.Dur
 	for _, th := range is {
 		if th.Name == at {
 			number = th.Spec.ForwarderNumber // also of one that was deleted and made anew
-		} else if err := n.backend.EndForwarder(ctx, th.Name, name); err != nil { // it was made anew somewhere else
+		} else if err := n.backend.EndForwarder(ctx, th.Name, name, n.leads); err != nil { // it was made anew somewhere else
 			return 0, err
 		}
 	}
@@ -175,7 +175,7 @@ func (n *network) reconcileForwarder(ctx context.Context, name string) (time.Dur
 			return 0, err
 		}
 	}
-	_, err = n.backend.SetForwarder(ctx, at, name, f.Spec.Address, number, n.mtu) // a host without a TunnelHost gets one, and that is an event
+	_, err = n.backend.SetForwarder(ctx, at, name, f.Spec.Address, number, n.mtu, n.leads) // a host without a TunnelHost gets one, and that is an event
 	return 0, err
 }
 
