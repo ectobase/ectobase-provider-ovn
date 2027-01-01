@@ -29,18 +29,28 @@ answered (`waitsForAll`), and with one, every Fence of a lost rack would take th
 
 The VMs' hosts translate, and forwarders in front of them only pass packets on. **The hosts are who counts, not the forwarders.** Without a restore, a
 forwarder may have a table as old as it likes, for ever, and nothing reaches a wrong VM (`TranslateNoRestore`). The model has one piece. It stands
-for some ports of an address (`piece`), or for all of it (`whole`: a VM's own address, or a load balancer). A VM of the same VPC is a stranger like
-any other.
+for some ports of an address (`piece`), or for all of it (`whole`: a VM's own address, or a load balancer). For a piece, a VM of the same VPC is a
+stranger like any other. For an own address it is not (below).
 
 - **Another interface gets it once every host that had it said that it is closed, and a waiting time after that** (`byTime`, `noHold`,
   `wholeNoHold`). Nobody asks the forwarders. That would not even help (`forwardersWord`).
 - **A piece is with one interface at a time, also on one host.** If VMs share it, an answer for one reaches another one (`shared`). Only the
   interface that had it last gets it back at once.
 - **An own address goes with its interface at once**, also away from a host that is lost.
+- **It goes to another interface of the same VPC without the waiting time**, once every host that had it said that it is closed, is cut off or is
+  deleted (`TranslateVPC`). Not on a host that is cut off with it. Another VPC waits as before (`toOtherVPC`).
 - **A host that started again has none of what it was given before.** That goes back, and waits (`goesOnAfterStart`).
 - **To delete a host means: it is off, or was started again.** What it had waits then (`deletedIsClean`). If it still runs, and one forwarder did not hear
   of the deletion, it reaches others (`deletesRunning`). If all heard of it, they keep it out (`TranslateWrongDelete`). There it matters that they
   look at the sender (`deletesRunningNoCheck`). Without a restore it is a second guard (`TranslateNoCheck`).
+
+Two things are accepted for that inside the VPC (2027-01-01), and both are real. Another VPC is not reached by either of them, without a restore
+not even by a late answer (`TranslateVPCNoRestore`):
+
+| Case | It breaks |
+|---|---|
+| what comes late for the VM before reaches the next one, also if its host had closed it | `TranslateVPCNext` |
+| a host is cut off and still runs, and a forwarder has not heard of it: what is for the next VM reaches the one before | `TranslateVPCBefore` |
 
 ### After a restore
 
@@ -57,7 +67,7 @@ Three cases are accepted, and in the docs. The models show that they are real, a
 | Case | It breaks | All that breaks |
 |---|---|---|
 | a late answer for a VM that got its piece after the backup | `TranslateLate` | that is what `NoForeignData` leaves out in all of them |
-| a forwarder does not come back, and the wait for it ends (30 s) | `TranslateTwoFaults` | `TranslateRunsOut`, `TranslateWholeRunsOut`: only by the old table (`OnlyByOldTable`) |
+| a forwarder does not come back, and the wait for it ends (30 s) | `TranslateTwoFaults` | `TranslateRunsOut`, `TranslateWholeRunsOut`, `TranslateVPCRunsOut`: only by the old table (`OnlyByOldTable`) |
 | a forwarder that is newer than the backup: nobody knows to wait for it | `TranslateNewer` | `TranslateNewerOnly`: the same |
 
 ## Running
@@ -90,8 +100,9 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
 | `NoOldRights` | a host that counts never has the old owner of an address when there is a new one, also not a VM that a restored state does not know |
 | `FreeAgain`, `CountsAgain` | an address that was given back becomes free; a host that is back counts again, however much changes meanwhile |
 | `SaysTrue` | the provider knows each host that has a public piece open, or that it has to hear from it after a restore |
-| `OneUser` | of hosts that did what the record says, a piece is never on two; an address of one user is never open for another one too |
-| `NoForeignData` | what comes from outside for an old connection reaches nobody, or whom it is for, by whatever forwarder. After a restore, but for a late answer for who got the piece after the backup |
+| `OneUser` | of hosts that did what the record says, a piece is never on two; an address of one user is never open for another one too, but for one of the same VPC |
+| `NoForeignData` | what comes from outside for an old connection reaches nobody, or whom it is for, by whatever forwarder. For an own address that is anybody of the same VPC. After a restore, but for a late answer for who got the piece after the backup |
+| `NotTheNext`, `NotTheOneBefore` | inside a VPC an own address reaches only the VM that it is for. They do not hold |
 | `NotEvenLate` | also not such an answer. It does not hold |
 | `OnlyByOldTable` | if something reaches the wrong VM, then by a forwarder with a table from before the restore |
 | `Quiet` | a host with power closes only what the record does not give it, also after a restore |
@@ -134,7 +145,8 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
 
 TLC 2.18, 4 workers, on a laptop that did other work too. `Translate` is from a desktop PC, with 8 workers. "States" are distinct ones.
 `TranslateLarge` and `TranslateWholeLarge` count hosts, users and forwarders that only change places once (`Alike`). Without that they have 15,629,116 and
-86,774,778 states, and passed too, in 3 and 61 minutes.
+86,774,778 states, and passed too, in 3 and 61 minutes. So do `TranslateVPC`, `TranslateVPCRunsOut` and `TranslateVPCLarge`. The first two have 5,000,302 and
+11,220,855 states without it, and passed too. The quick ones of them ran on the laptop, and the full ones on the PC with 5 or 6 workers.
 
 | Configuration | Set | What it has | Gives | States | Time |
 |---|---|---|---|---|---|
@@ -159,6 +171,10 @@ TLC 2.18, 4 workers, on a laptop that did other work too. `Translate` is from a 
 | `TranslateRunsOut` | quick | the same | pass | 1,320,332 | 8 s |
 | `TranslateNewer` | quick | a forwarder is newer than the backup | **`NoForeignData` breaks** | 125,639 | 2 s |
 | `TranslateNewerOnly` | quick | the same | pass | 637,856 | 5 s |
+| `TranslateVPC` | quick | an own address, two VMs of one VPC and one of another, restores | pass | 833,089 | 84 s |
+| `TranslateVPCNoRestore` | quick | without a restore: another VPC not even by a late answer | pass | 63,366 | 3 s |
+| `TranslateVPCNext` | quick | what comes late for the VM before | **`NotTheNext` breaks** | 15,074 | 1 s |
+| `TranslateVPCBefore` | quick | a host that is cut off, and a forwarder with an old table | **`NotTheOneBefore` breaks** | 14,402 | 1 s |
 | `CutOffMoveLarge` | full | a live move, 3 hosts, a lost host | pass | 609,107 | 16 s |
 | `CutOffNextRunLarge` | full | the next run, 3 hosts, a lost host | pass | 202,109 | 7 s |
 | `CutOffAllRuns` | full | a live move beside another VM, a lost host | pass | 2,046,291 | 52 s |
@@ -177,6 +193,9 @@ TLC 2.18, 4 workers, on a laptop that did other work too. `Translate` is from a 
 | `TranslateWholeLarge` | full | an own address, 3 hosts | pass | 4,171,827 | 418 s |
 | `TranslateLive` | full | nothing waits for ever | pass | 273,768 | 107 s |
 | `TranslateWholeLive` | full | the same for an own address | pass | 301,208 | 110 s |
+| `TranslateVPCRunsOut` | full | `TranslateVPC`, and the wait for a forwarder ends | pass | 1,760,193 | 134 s |
+| `TranslateVPCLarge` | full | `TranslateVPC` with 3 hosts | still running | | |
+| `TranslateVPCLive` | full | `TranslateVPC`: nothing waits for ever | pass | 1,756,359 | 1,499 s |
 
 
 The mutations take two to three minutes together. `check.sh` has the property that each must break:
@@ -197,7 +216,7 @@ The mutations take two to three minutes together. `check.sh` has the property th
 | `neverGivesUp` | rule 7 | `FreeAgain` |
 | `chasesNewest` | rule 8 | `CountsAgain` |
 | of `Translate`: `byTime`, `forwardersWord` | who has to say that it is closed | `OneUser` |
-| `noHold`, `wholeNoHold`, `shared`, `goesOnAfterStart`, `deletedIsClean` | the time in which the outside forgets | `NoForeignData` |
+| `noHold`, `wholeNoHold`, `toOtherVPC`, `shared`, `goesOnAfterStart`, `deletedIsClean` | the time in which the outside forgets | `NoForeignData` |
 | `deletesRunning`, `deletesRunningNoCheck`, `skipsRestore` | a host that is deleted, or silent since the restore before, is off | `NoForeignData` |
 | `restsNot`, `wholeRestsNot`, `opensAtOnce` | after a restore, each forwarder has the new table before anybody gets a piece | `NoForeignData` |
 | `listsAll`, `restoreNoCheck` | after a restore, forwarders keep out hosts that are not done | `NoForeignData` |
