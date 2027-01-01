@@ -152,18 +152,26 @@ func (l *Local) applyPublic(ctx context.Context, want State) error {
 func (l *Local) publicWrong(ctx context.Context, want State) (bool, error) {
 	rows, devices := publicRows(l.Host, want)
 	ops, err1 := l.publicChanges(ctx, rows)
-	missing, wrong, err2 := l.wrongDevices(ctx, publicID, devices)
-	return len(ops)+len(missing)+len(wrong) > 0, errors.Join(err1, err2)
+	d, err2 := l.wrongDevices(ctx, publicID, devices)
+	return len(ops) > 0 || d.any(), errors.Join(err1, err2)
 }
 
-// wrongDevices are the devices that are missing, by their names in want, and the ports with this mark that nobody wants, or not as they are. A bridge of ours that has to go
-// counts as wrong too.
-func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]device) (missing, wrong []string, err error) {
+// deviceChanges are the devices that are missing, by their names in what is wanted, the ports that nobody wants, or not as they are, and the interfaces that only have another MTU.
+// A bridge of ours that has to go counts as wrong too.
+type deviceChanges struct {
+	missing, wrong []string
+	resized        []ovsInterface
+}
+
+func (d deviceChanges) any() bool { return len(d.missing)+len(d.wrong)+len(d.resized) > 0 }
+
+// wrongDevices compares the devices with this mark with want.
+func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]device) (d deviceChanges, err error) {
 	ports, err1 := list[ovsPort](ctx, l.ovs)
 	interfaces, err2 := byUUID(ctx, l.ovs, func(i ovsInterface) string { return i.UUID })
 	bridges, err3 := list[ovsBridge](ctx, l.ovs)
 	if err := errors.Join(err1, err2, err3); err != nil {
-		return nil, nil, err
+		return d, err
 	}
 	in := map[string]string{} // by port
 	for _, b := range bridges {
@@ -171,7 +179,7 @@ func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]d
 			in[p] = b.Name
 		}
 		if b.ExternalIDs[mark] != "" && !wants(want, b.Name) {
-			wrong = append(wrong, b.UUID)
+			d.wrong = append(d.wrong, b.UUID)
 		}
 	}
 	right := map[string]bool{}
@@ -182,16 +190,20 @@ func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]d
 		}
 		if w, wanted := want[id]; wanted && in[p.UUID] == w.bridge && p.Name == w.Name && len(p.Interfaces) == 1 && interfaces[p.Interfaces[0]].ours() == w.ours() {
 			right[id] = true
+			if i := interfaces[p.Interfaces[0]]; i.mtu() != w.mtu() {
+				i.MTU = w.MTU
+				d.resized = append(d.resized, i)
+			}
 		} else {
-			wrong = append(wrong, p.UUID)
+			d.wrong = append(d.wrong, p.UUID)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(want)) {
 		if !right[id] {
-			missing = append(missing, id)
+			d.missing = append(d.missing, id)
 		}
 	}
-	return missing, wrong, nil
+	return d, nil
 }
 
 func wants(want map[string]device, bridge string) bool {
@@ -206,20 +218,20 @@ func wants(want map[string]device, bridge string) bool {
 // applyDevices brings the devices with this mark to want, and the bridges that are only for them. Those that go are gone before new ones come, as another one may
 // have got the name.
 func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]device) error {
-	missing, wrong, err := l.wrongDevices(ctx, mark, want)
+	d, err := l.wrongDevices(ctx, mark, want)
 	if err != nil {
 		return err
 	}
-	if len(wrong) > 0 {
+	if len(d.wrong) > 0 {
 		if err := l.changeBridges(ctx, func(t *changes, root *ovsRoot, bridges map[string]*ovsBridge) {
 			for _, br := range bridges {
-				if slices.Contains(wrong, br.UUID) {
+				if slices.Contains(d.wrong, br.UUID) {
 					t.refer(root, &root.Bridges, ovsdb.MutateOperationDelete, []string{br.UUID})
 					continue
 				}
 				var gone []string
 				for _, p := range br.Ports {
-					if slices.Contains(wrong, p) {
+					if slices.Contains(d.wrong, p) {
 						gone = append(gone, p)
 					}
 				}
@@ -232,12 +244,15 @@ func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]d
 			return err
 		}
 	}
-	if len(missing) == 0 {
+	if len(d.missing)+len(d.resized) == 0 {
 		return nil
 	}
 	return l.changeBridges(ctx, func(t *changes, root *ovsRoot, bridges map[string]*ovsBridge) {
 		added := map[string][]string{}
-		for _, id := range missing {
+		for _, i := range d.resized {
+			t.update(&i, &i.MTU)
+		}
+		for _, id := range d.missing {
 			w := want[id]
 			i := w.ovsInterface
 			i.UUID = t.name()

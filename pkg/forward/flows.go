@@ -197,8 +197,10 @@ func (r *rules) fixed() iter.Seq[vswitch.Flow] {
 			for _, k := range slices.Concat(vswitch.Pings[icmp], vswitch.Errors[icmp]) {
 				flow(wholeKind, 10, passes, fields{family, vswitch.Protocol(icmp), vswitch.ICMPType(icmp, k)}, vswitch.Goto(goes))
 			}
-			flow(wholeKind, 20, passes, fields{family, vswitch.Protocol(icmp), vswitch.LaterFragment}, vswitch.Goto(goes))
 		}
+		// A later part has no type. With IPv6, Open vSwitch does not even say of which protocol it is: without the first part nobody can do anything with it.
+		flow(wholeKind, 20, passes, fields{vswitch.IPv4, vswitch.Protocol(vswitch.ICMP), vswitch.LaterFragment}, vswitch.Goto(goes))
+		flow(wholeKind, 20, passes, fields{vswitch.IPv6, vswitch.Protocol(vswitch.FragmentHeader), vswitch.LaterFragment}, vswitch.Goto(goes))
 		flow(goes, 10, passes, fields{vswitch.Register(0, 0)}, vswitch.Output(ovnlocal.ForwarderToLinux))
 	}
 }

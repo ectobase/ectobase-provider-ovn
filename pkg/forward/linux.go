@@ -491,9 +491,12 @@ func (l *Linux) setUp(link netlink.Link, public []netip.Prefix) error {
 // leaveToOperator finds the routes of others for a part of a range, such as the network of the uplink with the next router, and has our table say nothing about them: then those
 // count, as without us. One for a whole range does not count, as some have one only to announce it.
 func (l *Linux) leaveToOperator(ranges []netip.Prefix) error {
-	table, err := l.table()
-	if err != nil {
-		return err
+	table := 0
+	if len(ranges) > 0 { // without one, a VRF may be gone already
+		var err error
+		if table, err = l.table(); err != nil {
+			return err
+		}
 	}
 	want, have := map[netip.Prefix]bool{}, map[netip.Prefix]bool{}
 	complete := true

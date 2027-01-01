@@ -294,7 +294,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	missing, wrong, err := l.wrongDevices(ctx, wayID, waysOf(l.want.VPCs))
+	ways, err := l.wrongDevices(ctx, wayID, waysOf(l.want.VPCs))
 	if err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have)+len(limits)+len(missing)+len(wrong) > 0 || public || limit == nil {
+	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || ways.any() || public || limit == nil {
 		return errors.New("the databases were changed since")
 	}
 	return nil

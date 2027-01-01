@@ -58,16 +58,20 @@ type device struct {
 	ovsInterface
 }
 
-// ours is what of a row is ours.
+// ours is what of a row is ours, but for the MTU: that one can change while packets pass.
 func (i ovsInterface) ours() string {
-	mtu, number := 0, 0
-	if i.MTU != nil {
-		mtu = *i.MTU
-	}
+	number := 0
 	if i.Number != nil {
 		number = *i.Number
 	}
-	return fmt.Sprintf("%s %s %d %s %d %s", i.Type, text(i.MAC), mtu, i.ExternalIDs["iface-id"], number, i.Options["peer"])
+	return fmt.Sprintf("%s %s %s %d %s", i.Type, text(i.MAC), i.ExternalIDs["iface-id"], number, i.Options["peer"])
+}
+
+func (i ovsInterface) mtu() int {
+	if i.MTU == nil {
+		return 0
+	}
+	return *i.MTU
 }
 
 // waysOf are the devices of the ways out, by VPC.

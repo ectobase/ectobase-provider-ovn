@@ -179,6 +179,8 @@ func portOf(protocol, side uint8, port, mask uint16) Field {
 const (
 	ICMP   uint8 = 1
 	ICMPv6 uint8 = 58
+	// FragmentHeader is what a later part of a packet of IPv6 has as its protocol, whatever it is a part of.
+	FragmentHeader uint8 = 44
 )
 
 // ICMPType is what an ICMP packet is. Protocol goes before it. A later fragment has 0.
