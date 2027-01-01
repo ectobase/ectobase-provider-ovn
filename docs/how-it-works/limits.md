@@ -153,7 +153,7 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 [How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
 
 - **It is for a whole VPC.** A [`NATGateway`](../use.md#way-out) lets all its subnets out. To keep single VMs in, use [`egress`](../use.md#groups) of a security group.
-- **Which address a VM has outside is not fixed**, and several VMs share it. An address for one VPC or one VM is [planned](../status.md#order).
+- **Which address a VM has outside is not fixed**, and several VMs share it. A VPC can have [addresses of its own](#dedicated). One for a single VM is [planned](../status.md#order).
 - **What gets out:** TCP, UDP and ping. No other protocols. FTP and others that name an address inside their data do not work.
 - **Nothing of it is offloaded to a network card.** The kernel of the host translates each packet, also if a card could take the traffic inside a VPC.
 - **A VM whose address its host has too has no way out there.** Linux takes a packet to an address of its own for itself, before any rule. The interface says `HostAddress`. So give the hosts
@@ -186,7 +186,7 @@ What ends connections to the outside ([when something fails](../operate.md#way-o
 | the VM moves, also live, or starts elsewhere | end. If the VM sends, TCP gets a reset. If it only listens, it hears nothing |
 | the agent, OVN or Open vSwitch starts again | go on |
 | the provider is away | go on |
-| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway` |
+| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway`. With addresses of its own they [stand still for about a minute](../operate.md#restore-forwarders) first |
 | a security group takes the right away | end, [as inside the VPC](#groups) |
 | the host is lost or starts again | end |
 | the `NATGateway` is deleted | end. If another one is there, they go on |
@@ -218,12 +218,27 @@ The agent spends a sixth of the time on that at most: if it takes long, it looks
 with a slower clock in the VM, showed no difference.
 - **Memory:** 60 to 80 MB for 100,000 connections to the outside.
 
+## Public addresses of a VPC { #dedicated }
+
+What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
+
+- **Only the way out of a whole VPC.** A single VM cannot have an address, and nobody outside can open a connection. Both are [planned](../status.md#order).
+- **The ports of an address are for all hosts together**, 64,512 for each family. Nothing is added by itself when they are full.
+- **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With the shared way out the host gives them out itself, so that one goes on.
+- **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
+- **A host that does not reach one forwarder, which all others reach,** loses the answers that your router sends by that one. The host sends nothing by it, but cannot keep your router from it. An alert says so.
+- **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at its rules, but not at a kernel that is broken in another way.
+- **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
+- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer.
+- **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
+- **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
+
 ## Public addresses { #public }
 
-- **Nothing uses one so far.** They can be [reserved, kept and given back](../use.md#public).
+- **Only a [`NATGateway`](../use.md#dedicated) uses them**, no single VM and no load balancer yet.
 - **There is no limit for a namespace.** Whoever may use a [pool](../operate.md#pools) can take all of it. A `ResourceQuota` for
   `count/ipaddresses.ovn.ectobase.dev` does not help: central passes these requests on to the provider's API server, which knows no quotas. With a limit of 1, we got a second address.
-- **A free address may go to anybody who may use the pool**, once every host has read that it was given back. That takes seconds. Whoever still sends to it from outside then
+- **A free address may go to anybody who may use the pool**, once every host has read that it was given back. That takes seconds. If VMs left by it, it takes ten minutes more. Whoever still sends to it from outside then
   reaches the next owner.
 - **Nobody checks that the ranges are yours**, or that they are used nowhere else.
 

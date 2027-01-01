@@ -75,10 +75,11 @@ Then they reach public addresses, with IPv4 and IPv6, by TCP, UDP and ping. It i
 the [hosts offer it](install.md#way-out).
 
 - **The outside sees an address of the host**, which other VMs have too, of other customers among them. It changes when the VM moves. So do not let anybody trust it.
+  For an address that is only yours, take the type [`Dedicated`](#dedicated).
 - **Nobody outside can open a connection to a VM.**
 - **If you delete it, the VPC is isolated again**, and its open connections to the outside end. The VMs run on.
 - **A VPC has one at most.** If there are more, the oldest counts, and `Ready` of the others says `Taken`. If that one goes, the next one takes over, and nothing ends.
-- `vpcRef` and `type` cannot be changed, and `Shared` is the only type.
+- `vpcRef` and `type` cannot be changed.
 - **It ends with the host.** When a VM moves or starts elsewhere, also live, its connections to the outside end. If the VM sends, it gets a reset at once. **One that only listens hears
   nothing**: use keepalives, or timeouts.
 - **A VM can have about 4,000 connections at once to one destination**, an address with a port, and as many again to the next one. The operator may have chosen another number. It begins with few ports and gets more
@@ -100,6 +101,53 @@ kubectl get networkinterfaces.ovn.ectobase.dev -o json |
 | `NoMoreBlocks` | this VM needs more ports for one destination, and the host has none left. What is open goes on, and other destinations work | by itself, as soon as others are free, or once some of the connections ended |
 | `NoPort` | this VM has as many ports as one can get, and nearly all are in use for one destination. Other destinations work | by itself, once some of the connections ended |
 | `HostAddress` | the VM has an address that its host has too | on another host, or with another address |
+| `NoForwarder` | only with [`Dedicated`](#dedicated): nothing passes on packets for this address | once the operator has a machine for it |
+
+### Public addresses of your own { #dedicated }
+
+With the type `Dedicated`, the VMs of a VPC leave by public addresses that no other VPC has. They stay the same when a VM moves. So others can let exactly these in, for example a firewall at a partner.
+First [reserve the addresses](#public), one for each family that your VMs have:
+
+```yaml
+apiVersion: ovn.ectobase.dev/v1alpha1
+kind: NATGateway
+metadata:
+  name: internet
+spec:
+  vpcRef: {name: shop}
+  type: Dedicated
+  addresses: [shop, shop-v6]   # names of IPAddresses from a pool
+  drainSeconds: 300            # the default
+```
+
+- **All VMs of the VPC share these addresses.** One address has 64,512 ports, which is enough for about 1,000 interfaces with few connections each. Name more addresses for more: a VM then leaves by any of them.
+- **Connections that are open do not go on when the VM moves**, also not when it moves live. New ones come from the same addresses. All else from the list above is the same.
+- **You can change `addresses` at any time.** One that you take out gets no new connections. Those that are open go on for `drainSeconds`, and with 0 they end at once.
+- **To go from `Shared` to `Dedicated`**, make the second `NATGateway` and then delete the first one. The older one counts while both are there. Open connections end at that moment.
+- **It never falls back.** If there is no way out by these addresses, a VM does not leave by another one.
+
+How many ports are where:
+
+```sh
+kubectl get natgateways.ovn.ectobase.dev/internet -o json | jq '.status.addresses'
+```
+
+| Field | What it is |
+|---|---|
+| `inUse` | ports that VMs have |
+| `silent` | how many of these are on hosts that do not answer the provider. They come back once the host is back, or the operator removes it |
+| `waiting` | ports that nobody gets for ten minutes, as late answers may come |
+| `free` | what VMs can still get. **Name one more address before this gets near 0** |
+| `draining` | the address is not in `addresses` any more, and goes once all its ports are free |
+
+`Ready` says if something is missing:
+
+| Reason | Why | It ends |
+|---|---|---|
+| `NoForwarder` | the operator has no [machine that passes packets on](install.md#forwarders), so no VM gets out | once there is one |
+| `NotFound`, `NotReady` | an address that you named is not there, or is not yours yet. The others work | once it is |
+| `Taken` | the VPC has an older `NATGateway`, or another one has the address | once that is gone |
+| `Full` | VMs asked for ports, and all are in use or wait. What is open goes on | by itself, as soon as some are free. One more address helps at once |
 
 ## Say who may reach a VM { #groups }
 
@@ -176,7 +224,7 @@ One VM at a time can have an interface. Another one that names it waits.
 
 If the operator has a pool for your namespace, you can take single public addresses from it. The operator tells you its name.
 
-**You can reserve one, keep it and give it back. Nothing uses it so far**: no VM, no VPC and no load balancer. An interface or a load balancer that names one says so in `Ready`, and leaves
+A [`NATGateway`](#dedicated) uses them as the way out of a VPC. **A single VM or a load balancer cannot have one yet**: an interface or a load balancer that names one says so in `Ready`, and leaves
 it alone. That [comes later](status.md#order).
 
 ```yaml
@@ -194,7 +242,8 @@ kubectl wait ipaddresses.ovn.ectobase.dev/shop --for=condition=Ready --timeout=1
 kubectl get ipaddresses.ovn.ectobase.dev/shop -o jsonpath='{.status.address}'
 ```
 
-- **It is yours until you delete the `IPAddress`**, whatever the operator changes. If the pool no longer has it, the condition `NoRange` says so. Once you delete it, you do not get it again.
+- **It is yours until you delete the `IPAddress`**, whatever the operator changes. If the pool no longer has it, the condition `NoRange` says so. Once you delete it, somebody else may get it.
+- **Take it out of the `NATGateway` before you delete it.** An address that is deleted while VMs leave by it goes only once all its ports are free.
 - **`address` is a wish.** The first one who asks gets it.
 - Neither the pool, the family nor the address can be changed.
 

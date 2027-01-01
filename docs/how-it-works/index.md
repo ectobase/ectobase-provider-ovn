@@ -38,6 +38,7 @@ flowchart TB
 | API server | serves the VPCs, subnets, security groups, load balancers and NAT gateways to users through central's API, and the state of the network to the hosts directly |
 | controller | gives out addresses, of subnets and of the operator's pools, records where each VM is, and which targets a load balancer has |
 | agent | watches the state of the VPCs of its host, and writes it into the local OVN |
+| forwarder | the agent on a machine at the edge, for VPCs with [public addresses of their own](#gateways) |
 
 A host reads only what concerns it: the VPCs that it has a VM in, their peers, and the list of all hosts. It knows every VM of these
 VPCs, so it asks nobody for each packet.
@@ -158,7 +159,34 @@ flowchart LR
 - **It is closed where nothing is said.** Whatever has no translation does not leave. A policy rule stops it even without our table, so there is no gap while the agent starts, or when somebody removes all rules. What comes from a
   VPC never reaches the host itself.
 
-**In, and out by an address of your own**, will go through a few hosts that forward: public addresses, addresses for a VPC, and load balancers for the outside. Today a public address can only be [reserved](../use.md#public). [Load balancers inside a VPC](#balancers) need none.
+**Out, by an address of your own** ([dedicated NAT](../install.md#forwarders)): the host of the VM still translates, and remembers the connections. Only the address belongs to no host, so a few machines, the **forwarders**, pass the packets on.
+
+```mermaid
+flowchart LR
+  subgraph host
+    vm["VM"]:::host --> o["OVN"]:::cell --> l["nftables<br/>translates"]:::cell
+  end
+  l -- "tunnel" --> f["any forwarder:<br/>is this port the host's?"]:::cell
+  f --> out["outside"]:::neutral
+  out -- "answer" --> g["any forwarder:<br/>whose port is this?"]:::cell
+  g -- "tunnel" --> l
+  ctl["controller"]:::central -- "which host has<br/>which ports" --> f
+  ctl --> g
+  ctl -- "your ports" --> l
+  classDef central fill:#FFE4D0,stroke:#D95F0E,color:#042D31
+  classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
+  classDef host fill:#DCE9F5,stroke:#3F6E9A,color:#042D31
+  classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
+```
+
+- **A forwarder remembers no connection.** It has one table: which host has which ports of which address. So each packet can take another one, and one that fails takes no connection with it.
+- **The controller gives out the ports**, in pieces of 64 and more, each to one interface on one host. It writes that down first, and tells the host then.
+- **A piece goes to somebody else only after its host said that it is closed, and ten minutes after that.** A host that says nothing keeps what it has. No time alone ends that, as it may still run.
+- **A forwarder passes on only what fits its table**, in both directions. And a host takes from a forwarder only answers to connections that it knows. So one with an old table drops packets, and does not send them to somebody else.
+- **Hosts and forwarders look at each other twice a second**, with packets as large as a VM can send. After three bad looks a host leaves a forwarder, and a forwarder takes back its route. It needs ten good ones to come back. If a host gets
+  no answer from any, it goes on with all.
+
+**In**, to public addresses of VMs and of load balancers, will use the same forwarders. That is [what comes next](../status.md#order). [Load balancers inside a VPC](#balancers) need none.
 
 ## Read on
 
