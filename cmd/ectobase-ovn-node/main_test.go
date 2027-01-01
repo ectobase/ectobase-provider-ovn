@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 )
@@ -46,8 +48,14 @@ func TestProbeFlags(t *testing.T) {
 		{flags: []string{"--probe-period=1s", "--probe-timeout=900ms", "--probe-retry-interval=300ms", "--probe-failure-threshold=5", "--probe-success-threshold=20"},
 			want: node.Probes{Period: 1000 * ms, Timeout: 900 * ms, Retry: 300 * ms, Failures: 5, Successes: 20}},
 	} {
-		if o, err := parse(append(slices.Clone(required), c.flags...)); err != nil || o.probes != c.want {
-			t.Errorf("%v: %+v, %v", c.flags, o, err)
+		o, err := parse(append(slices.Clone(required), c.flags...))
+		if err != nil {
+			t.Errorf("%v: %v", c.flags, err)
+			continue
+		}
+		host, forwarder := o.hostConfig(nil, nil, logr.Discard()).Probes, o.forwarderConfig(nil, nil, nil, nil, logr.Discard()).Probes
+		if host != c.want || forwarder != c.want {
+			t.Errorf("%v: the agent of a host gets %+v, and that of a forwarder %+v", c.flags, host, forwarder)
 		}
 	}
 	for _, wrong := range []string{"--probe-period=400ms", "--probe-timeout=99ms", "--probe-retry-interval=0s", "--probe-failure-threshold=20", "--probe-success-threshold=121"} {
