@@ -228,7 +228,7 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 | add one: `Forwarder`, then the program | once it is ready, hosts and your router use it too. Open connections may change their forwarder, and none ends |
 | take one out: **delete the `Forwarder` first**, and stop the program after 10 seconds | its route goes at once, and it passes on for 10 seconds what still comes. Nothing ends |
 | update or restart its agent | flows and route stay, and nothing ends. Only pings and ICMP errors of addresses that several VMs share stop until it runs again |
-| update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before |
+| update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before. Its route goes within about 1.5 seconds and comes back once all its flows are in, [which takes longer the more port blocks there are](#forwarder-restart) |
 | take out the last one | no VM gets out by a public address, or is reached at one. The `NATGateway`s and interfaces say `NoForwarder` |
 
 | Reason in `Ready` | What is missing |
@@ -241,6 +241,11 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 | `NoRules` | its flows in Open vSwitch. It writes them again by itself |
 | `OVNNotReady` | OVN or Open vSwitch do not answer on this machine |
 | `Deleted` | the `Forwarder` was deleted |
+
+### How long a restart of Open vSwitch takes { #forwarder-restart }
+
+With 50,000 port blocks the route went 1.4 seconds after Open vSwitch had ended, and was away for about 8 seconds: 4 until all flows were in, and 4 until all had been well for long enough. Measured in a VM with 4 CPUs and 4 GB on a busy laptop.
+Nothing gets in or out by this forwarder meanwhile. So have at least two.
 
 ### Watch them { #dedicated-metrics }
 
