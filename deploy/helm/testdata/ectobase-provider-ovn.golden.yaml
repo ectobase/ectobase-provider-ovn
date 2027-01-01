@@ -49,7 +49,6 @@ spec:
                       - kind-worker
                       - kind-worker2
       initContainers:
-        # Loads what is not in /sys/module yet, from the module directory of the host.
         - name: modules
           image: ghcr.io/ectobase/ectobase-ovn-openvswitch:e2e
           imagePullPolicy: IfNotPresent
@@ -133,7 +132,7 @@ spec:
 
 ---
 # Source: ectobase-provider-ovn/templates/node.yaml
-# OVN and the agent of host host-1. A DaemonSet cannot give each host its own certificate.
+# OVN and the agent of host host-1. A DaemonSet cannot give each machine its own certificate.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -176,7 +175,7 @@ spec:
       nodeSelector:
         kubernetes.io/hostname: kind-worker
       initContainers:
-        # Says in the database of Open vSwitch who this host is, and waits for that database.
+        # Says in the database of Open vSwitch who this machine is, and waits for that database.
         - name: identify
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
           imagePullPolicy: IfNotPresent
@@ -204,6 +203,30 @@ spec:
               mountPath: /run/ovn
             - name: tmp
               mountPath: /tmp
+        # Only with this do the connections to one address spread over several forwarders or routers. Another value than 0 is the choice of
+        # whoever set it. The pod starts also if it fails: the agent says what is missing.
+        - name: hash-policy
+          image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - for f in /host/proc/sys/net/ipv?/fib_multipath_hash_policy; do [ "$(cat "$f")" != 0 ] || echo 1 > "$f"; done; true
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 20m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+          volumeMounts:
+            - name: proc-sys-net
+              mountPath: /host/proc/sys/net
       containers:
         - name: northbound
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
@@ -301,13 +324,13 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
-          # The taps, what filters at them, and the rules of the NAT.
+          # The taps, what filters at them, the rules of the NAT, and the looks between hosts and forwarders.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [NET_ADMIN]
+              add: [NET_ADMIN, NET_RAW]
           volumeMounts:
             - name: run-openvswitch
               mountPath: /run/openvswitch
@@ -366,7 +389,7 @@ spec:
 
 ---
 # Source: ectobase-provider-ovn/templates/node.yaml
-# OVN and the agent of host host-2. A DaemonSet cannot give each host its own certificate.
+# OVN and the agent of host host-2. A DaemonSet cannot give each machine its own certificate.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -409,7 +432,7 @@ spec:
       nodeSelector:
         kubernetes.io/hostname: kind-worker2
       initContainers:
-        # Says in the database of Open vSwitch who this host is, and waits for that database.
+        # Says in the database of Open vSwitch who this machine is, and waits for that database.
         - name: identify
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
           imagePullPolicy: IfNotPresent
@@ -437,6 +460,30 @@ spec:
               mountPath: /run/ovn
             - name: tmp
               mountPath: /tmp
+        # Only with this do the connections to one address spread over several forwarders or routers. Another value than 0 is the choice of
+        # whoever set it. The pod starts also if it fails: the agent says what is missing.
+        - name: hash-policy
+          image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - for f in /host/proc/sys/net/ipv?/fib_multipath_hash_policy; do [ "$(cat "$f")" != 0 ] || echo 1 > "$f"; done; true
+          resources:
+            limits:
+              memory: 1Gi
+            requests:
+              cpu: 20m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+          volumeMounts:
+            - name: proc-sys-net
+              mountPath: /host/proc/sys/net
       containers:
         - name: northbound
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
@@ -534,13 +581,13 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
-          # The taps, what filters at them, and the rules of the NAT.
+          # The taps, what filters at them, the rules of the NAT, and the looks between hosts and forwarders.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [NET_ADMIN]
+              add: [NET_ADMIN, NET_RAW]
           volumeMounts:
             - name: run-openvswitch
               mountPath: /run/openvswitch

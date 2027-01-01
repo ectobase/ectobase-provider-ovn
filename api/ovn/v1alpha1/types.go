@@ -508,7 +508,7 @@ type NATGatewayType string
 const (
 	// NATGatewayShared is by an address of their host, which VMs of other VPCs have too.
 	NATGatewayShared NATGatewayType = "Shared"
-	// NATGatewayDedicated is by public addresses that no other VPC has. It cannot be used yet.
+	// NATGatewayDedicated is by public addresses that no other VPC has, through forwarders.
 	NATGatewayDedicated NATGatewayType = "Dedicated"
 )
 
@@ -516,9 +516,9 @@ const (
 type NATGatewaySpec struct {
 	// VPCRef names the VPC. It cannot be changed.
 	VPCRef LocalReference `json:"vpcRef"`
-	// Type is Shared. It cannot be changed.
+	// Type is Shared or Dedicated. It cannot be changed.
 	Type NATGatewayType `json:"type"`
-	// Addresses are for the type Dedicated, which cannot be used yet: the names of IPAddresses of an AddressPool. They can be changed. A VM may get
+	// Addresses are for the type Dedicated: the names of IPAddresses of an AddressPool. They can be changed. A VM may get
 	// ports of any of them. When they are full, nothing is added by itself.
 	// +optional
 	// +listType=atomic

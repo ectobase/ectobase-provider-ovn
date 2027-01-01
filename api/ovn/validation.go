@@ -563,13 +563,10 @@ func (o *NATGateway) SelectableFields() fields.Set {
 // Validate checks a NATGateway alone, and not whether its VPC is there or has another one.
 func (o *NATGateway) Validate(context.Context) field.ErrorList {
 	errs, p := validateRef(o.Spec.VPCRef, specPath.Child("vpcRef")), specPath.Child("type")
-	types := []NATGatewayType{NATGatewayShared}
-	if OffersDedicatedNAT {
-		types = append(types, NATGatewayDedicated)
-	}
+	types := []NATGatewayType{NATGatewayShared, NATGatewayDedicated}
 	switch t := o.Spec.Type; {
 	case t == "":
-		return append(errs, field.Required(p, "Shared"))
+		return append(errs, field.Required(p, "Shared or Dedicated"))
 	case !slices.Contains(types, t):
 		return append(errs, field.NotSupported(p, t, types))
 	}
@@ -599,9 +596,6 @@ func (o *NATGateway) ValidateUpdate(ctx context.Context, old runtime.Object) fie
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPCRef, was.VPCRef, specPath.Child("vpcRef"))...)
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Type, was.Type, specPath.Child("type"))...)
 }
-
-// OffersDedicatedNAT says whether a NATGateway may be Dedicated. Nothing passes packets on for one yet. Tests of what is there set it.
-var OffersDedicatedNAT = false
 
 // PrepareForCreate drops a status: only the provider writes one. The pool stays until every address was given back.
 func (o *AddressPool) PrepareForCreate(context.Context) { o.Status = AddressPoolStatus{}; inUse(o) }

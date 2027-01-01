@@ -261,7 +261,7 @@ func (e *edge) watchRestore() *restored {
 // reaches the VM that it is for, or nobody. One forwarder never hears of anything after the first minute.
 func TestDedicated(t *testing.T) {
 	// Three hosts in a cell, each with room for 4 VMs: so the VMs of a drained one fit on the others, wherever the six started.
-	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{HostsPerCell: 3}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+	w := start(t, sim.Options{HostsPerCell: 3}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
 	pool, e, f := w.pool(), w.withEdge("e1", "e2", "deaf"), w.fleet("ports-")
 	g, err := e.open(t.Context(), f.ns.Name, 2)
 	w.ok(err)
@@ -429,7 +429,7 @@ func TestRestoreTimes(t *testing.T) {
 	if err != nil {
 		t.Skip("OVN_RESTORES is not set")
 	}
-	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+	w := start(t, sim.Options{}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
 	w.pool()
 	e, f := w.withEdge("e1", "e2"), w.fleet("times-")
 	_, err = e.open(t.Context(), f.ns.Name, 1)
@@ -497,7 +497,7 @@ func TestDedicatedScenarios(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			names := chosen(t, c.names)
-			w := startWith(t, "../../internal/porttest/apiserver", c.o, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+			w := start(t, c.o, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
 			w.pool()
 			w.public = w.withEdge("e1", "e2")
 			calm := w.unrest()
@@ -511,7 +511,7 @@ func TestDedicatedScenarios(t *testing.T) {
 // TestDedicatedLeaders: a controller stands still in the middle of its work, until another one leads. Then it goes on with what it was about to write, and
 // does not know yet that it leads no more.
 func TestDedicatedLeaders(t *testing.T) {
-	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{HostsPerCell: 2}, 1, "--nat-wait="+portsWait.String())
+	w := start(t, sim.Options{HostsPerCell: 2}, 1, "--nat-wait="+portsWait.String())
 	w.pool()
 	e, f := w.withEdge("e1", "e2"), w.fleet("leaders-")
 	_, err := e.open(t.Context(), f.ns.Name, 1)

@@ -71,12 +71,6 @@ type world struct {
 // start starts the simulator and the provider, with this many replicas of the controller, and flags for each.
 func start(t *testing.T, o sim.Options, replicas int, flags ...string) *world {
 	t.Helper()
-	return startWith(t, "../../cmd/ectobase-ovn-apiserver", o, replicas, flags...)
-}
-
-// startWith is start with another API server.
-func startWith(t *testing.T, api string, o sim.Options, replicas int, flags ...string) *world {
-	t.Helper()
 	bin := os.Getenv("ECTOBASE_SIM_KUBERNETES_BINARIES")
 	if bin == "" {
 		t.Skip("without core's simulator: make test-sim")
@@ -84,7 +78,7 @@ func startWith(t *testing.T, api string, o sim.Options, replicas int, flags ...s
 	t.Parallel() // it mostly waits
 	w := &world{t: t, dir: t.TempDir(), own: pkitest.New(t, "own"), edge: pkitest.New(t, "edge")}
 	t.Cleanup(w.keepLogs) // the last one: everything has ended by then
-	for name, from := range map[string]string{"ectobase-ovn-apiserver": api, "ectobase-ovn-controller": "../../cmd/ectobase-ovn-controller"} {
+	for name, from := range map[string]string{"ectobase-ovn-apiserver": "../../cmd/ectobase-ovn-apiserver", "ectobase-ovn-controller": "../../cmd/ectobase-ovn-controller"} {
 		if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(w.dir, name), from).CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
