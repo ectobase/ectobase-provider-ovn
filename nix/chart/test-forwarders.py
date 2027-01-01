@@ -107,6 +107,13 @@ def why():
 def loss(minutes):
     """A tenth of all packets is lost at edge-1, in each direction. Neither edge-1 nor a host takes that for a reason to do without it."""
     hosts = [json.loads(m.succeed("ip -4 -json address show eth1"))[0]["addr_info"][0]["local"] for m in (kube, hostb)]
+
+    def used(h):
+        """The host sends to edge-1 too."""
+        return kube.execute(f"curl -sf --max-time 5 http://{h}:9464/metrics | grep '^ectobase_ovn_way_out_forwarder_answers{{forwarder=\"edge-1\"}} 1'")[0] == 0
+
+    # edge-1 is just back, and a host uses it again 5 seconds after the router does.
+    until(20, lambda: f"without a loss, not all of {hosts} use edge-1 again", lambda: all(used(h) for h in hosts))
     # BGP is TCP, and its own affair.
     edge1.succeed("nft 'table netdev loss { chain tenth { meta l4proto tcp accept; numgen random mod 10 == 0 counter drop; }; "
                   "chain in { type filter hook ingress devices = { eth1, eth2 } priority -500; jump tenth; }; "
@@ -116,7 +123,7 @@ def loss(minutes):
         for _ in range(60):
             assert paths() == paths("-6") == set(edges), f"with a loss of 10% the router sends to {paths()} and {paths('-6')}: {why()}"
             for h in hosts:
-                kube.succeed(f"curl -sf --max-time 5 http://{h}:9464/metrics | grep '^ectobase_ovn_way_out_forwarder_answers{{forwarder=\"edge-1\"}} 1'")
+                assert used(h), f"with a loss of 10% the host {h} does not use edge-1: {why()}"
             time.sleep(1)
         assert says("edge-1") == since, f"with a loss of 10%, edge-1 says {says('edge-1')}, and before it was {since}: {why()}"
         lost = edge1.succeed("nft list chain netdev loss tenth | grep -o 'packets [0-9]*'").strip()
