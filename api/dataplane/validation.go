@@ -430,8 +430,11 @@ func (o *HostState) ValidateUpdate(ctx context.Context, _ runtime.Object) field.
 	return o.Validate(ctx)
 }
 
-// ValidatePiece checks the ports of a piece: a power of two, on the grid of its own size.
+// ValidatePiece checks the ports of a piece: a power of two, on the grid of its own size, or all of them.
 func ValidatePiece(first, ports int32, path *field.Path) field.ErrorList {
+	if first == 0 && ports == AllPorts {
+		return nil
+	}
 	if errs := between(ports, SmallestPiece, LargestPiece, path.Child("ports")); len(errs) > 0 {
 		return errs
 	}
@@ -467,7 +470,8 @@ func (o *HostPorts) Validate(context.Context) field.ErrorList {
 		address string
 		at      int32
 	}
-	taken := map[cell]bool{} // the grid, as a forwarder has it
+	taken := map[cell]bool{}                            // the grid, as a forwarder has it
+	some, whole := map[string]bool{}, map[string]bool{} // addresses with a piece, and with a whole one
 	for i, x := range o.Spec.Pieces {
 		p := specPath.Child("pieces").Index(i)
 		errs = append(errs, validateAddress(x.Address, p.Child("address"))...)
@@ -480,8 +484,10 @@ func (o *HostPorts) Validate(context.Context) field.ErrorList {
 			errs = append(errs, wrong...)
 			continue
 		}
-		twice := false
-		for at := x.First; at < x.First+x.Ports; at += SmallestPiece {
+		all := x.Ports == AllPorts
+		twice := whole[x.Address] || all && some[x.Address]
+		some[x.Address], whole[x.Address] = true, all || whole[x.Address]
+		for at := x.First; !all && at < x.First+x.Ports; at += SmallestPiece {
 			twice = twice || taken[cell{x.Address, at}]
 			taken[cell{x.Address, at}] = true
 		}

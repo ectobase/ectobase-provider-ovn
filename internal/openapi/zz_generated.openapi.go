@@ -1048,7 +1048,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref common.Re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these ports until the host said that it closed them, and some time after that.",
+				Description: "HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these ports until the host said that it closed them, and some time after that. Or it is a whole address, which is an interface's own: then another host may have it too, for the same interface or for another one of the VPC (AddressPorts).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"address": {
@@ -1069,7 +1069,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref common.Re
 					},
 					"ports": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Ports is how many there are: a power of two, from 64 to 32768. So a forwarder finds a piece by a port without its last 6 bits: it has one entry for each 64 ports, whatever the sizes are.",
+							Description: "Ports is how many there are: a power of two, from 64 to 32768. So a forwarder finds a piece by a port without its last 6 bits: it has one entry for each 64 ports, whatever the sizes are. Or 65536, with 0 as first: the whole address. That is one entry, without ports.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int32",
@@ -1093,7 +1093,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref common.Re
 					},
 					"state": {
 						SchemaProps: spec.SchemaProps{
-							Description: "State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as the piece is here.",
+							Description: "State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as the piece is here. But what comes from outside for a whole one it sends only to a host where that is Open, and of several to the one with the highest giving.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -1110,7 +1110,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPorts(ref common.Re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "HostPorts has the pieces of public addresses that the VMs of a host get out by (NATDedicated). There is one for each host, also for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a HostState is written every few seconds.\n\nThe host goes by its own one alone:\n  - It opens a piece that is new here for that interface, and for no other.\n  - It closes at once what it has and this does not name with the same address, ports, giving and endpoint. That comes before\n    it says in HostState.status.applied that it is up to the version of this: so whoever reads there that a host has\n    applied something of this life of the store knows that it has nothing left from another life.\n  - Without contact it keeps what it has, and says later what it closed.\n  - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.\n\nA forwarder follows all of them, and goes by nothing else to find a host:\n  - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.\n  - From a host, it lets out only what has an address and a port of a piece of that host as its source.\n  - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that\n    has not yet closed what it had before.\n  - What it has may be old: then a host drops what is for no connection that it knows. So nobody waits for a forwarder, but for one\n    time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).\n  - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner\n    when its range is taken from the pool.",
+				Description: "HostPorts has the pieces of public addresses that the VMs of a host get out by: ports of a NATGateway (NATDedicated), or a whole address of their own, which VMs are also reached at from outside, if their groups let that in. There is one for each host, also for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a HostState is written every few seconds.\n\nThe host goes by its own one alone:\n  - It opens a piece that is new here for that interface, and for no other.\n  - It closes at once what it has and this does not name with the same address, ports, giving and endpoint. That comes before\n    it says in HostState.status.applied that it is up to the version of this: so whoever reads there that a host has\n    applied something of this life of the store knows that it has nothing left from another life.\n  - Without contact it keeps what it has, and says later what it closed.\n  - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.\n\nA forwarder follows all of them, and goes by nothing else to find a host:\n  - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.\n  - From a host, it lets out only what has an address and a port of a piece of that host as its source.\n  - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that\n    has not yet closed what it had before.\n  - What it has may be old: then a host drops what is neither for a connection that it knows nor for a whole address that it has. So\n    nobody waits for a forwarder, but for one time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).\n  - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner\n    when its range is taken from the pool.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -4451,7 +4451,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPiece(ref common.Re
 				Properties: map[string]spec.Schema{
 					"first": {
 						SchemaProps: spec.SchemaProps{
-							Description: "First is the first port, and Ports how many there are (dataplane.HostPiece).",
+							Description: "First is the first port, and Ports how many there are (dataplane.HostPiece). An own address of a VM is a whole piece.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int32",
@@ -4490,7 +4490,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPiece(ref common.Re
 					},
 					"waits": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Waits: the host said that it is closed, or was deleted. Outside, somebody may still answer to it, so it goes only some time later. There is no time here, as clocks need not agree: a controller that starts anew waits the whole time again. Until then only the same interface gets it on the same host, by another giving.",
+							Description: "Waits: the host said that it is closed, or was deleted. Outside, somebody may still answer to it, so it goes only some time later. There is no time here, as clocks need not agree: a controller that starts anew waits the whole time again. Until then only the same interface gets it on the same host, by another giving. A whole piece goes to any interface of the VPC.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -4506,7 +4506,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPorts(ref common.Re
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "AddressPorts is the provider's own record of a public address that several interfaces share by its ports. It decides, and the HostPorts follow from it. It is one object for each address, as pieces have different sizes: so two that overlap are one write that fails, also if two controllers believe that they lead. Its name is that of the address (AddressPortsName).",
+				Description: "AddressPorts is the provider's own record of a public address that several interfaces share by its ports, or that one has alone. It decides, and the HostPorts follow from it. It is one object for each address, as pieces have different sizes: so two that overlap are one write that fails, also if two controllers believe that they lead. Its name is that of the address (AddressPortsName).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -4609,7 +4609,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsSpec(ref commo
 					},
 					"owner": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a NATGateway. They cannot be changed: for somebody else the last piece has to be gone, and this object with it.",
+							Description: "Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a NATGateway, or of the VPC (status.id) if it is an own address of VMs. They cannot be changed: for somebody else the last piece has to be gone, and this object with it. So as long as an own address waits, this says which VPC had it last.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -4636,7 +4636,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsSpec(ref commo
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free.",
+							Description: "Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free. Those of a VPC are all whole, and of several that do not wait, each is on another host. The one with the highest giving is of the VM that has the address now. A live move needs two for the same interface. For another interface of the VPC there is a new one once each host of the others closed it, is deleted or is cut off. The controller sees to that: this record does not say who is cut off.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

@@ -26,6 +26,8 @@ const (
 // The sizes of pieces of public addresses. Forwarders look for them by a fixed grid of SmallestPiece.
 const (
 	SmallestPiece, LargestPiece int32 = 64, 32768
+	// AllPorts is the size of a whole address, which is one piece from port 0 on: a VM's own address.
+	AllPorts int32 = 65536
 	// FirstPublicPort is the first port of a public address that somebody gets.
 	FirstPublicPort int32 = 1024
 )

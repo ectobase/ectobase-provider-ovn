@@ -6,6 +6,8 @@ package record
 import (
 	"context"
 	"testing"
+
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 )
 
 func piece(first, ports int32, giving int64) AddressPiece {
@@ -77,6 +79,61 @@ func TestAddressPortsUpdate(t *testing.T) {
 		"counted back":                       {addressPorts(5), addressPorts(4), "spec.given"},
 		"another owner": {addressPorts(5), func() *AddressPorts { a := addressPorts(5); a.Spec.Owner = "h"; return a }(),
 			"spec.owner"},
+	} {
+		t.Run(name, func(t *testing.T) { wants(t, c.is.ValidateUpdate(ctx, c.was), c.want) })
+	}
+}
+
+func ownAddress(given int64, pieces ...AddressPiece) *AddressPorts {
+	a := addressPorts(given, pieces...)
+	a.Spec.Owner, a.Spec.Object = "v", ClaimObject("VPC", "shop", "main")
+	return a
+}
+
+// An own address is a whole piece, and the VPC owns it. So who had it last is on record as long as a piece is there, and
+// another VPC gets it only with a new object.
+func TestOwnAddress(t *testing.T) {
+	ctx := context.Background()
+	whole := func(giving int64) AddressPiece { return piece(0, dataplane.AllPorts, giving) }
+	other := func(p AddressPiece) AddressPiece { p.Endpoint = "f"; return p }
+	elsewhere := func(p AddressPiece) AddressPiece { p.Host = "c.i"; return p }
+	for name, c := range map[string]struct {
+		ports *AddressPorts
+		want  string
+	}{
+		"nobody has it":                        {ownAddress(0), ""},
+		"one has it":                           {ownAddress(1, whole(1)), ""},
+		"a live move":                          {ownAddress(2, whole(1), elsewhere(whole(2))), ""},
+		"the next VM, the old host is cut off": {ownAddress(2, whole(1), other(elsewhere(whole(2)))), ""},
+		"the next VM on the same host":         {ownAddress(2, waits(whole(1)), other(whole(2))), ""},
+		"two at once on one host":              {ownAddress(2, whole(1), other(whole(2))), "spec.pieces[1]: Invalid"},
+		"twice on one host":                    {ownAddress(2, whole(1), whole(2)), "spec.pieces[1]: Invalid"},
+		"one giving, twice":                    {ownAddress(2, whole(1), elsewhere(whole(1))), "spec.pieces[1].giving: Duplicate"},
+		"some ports of it":                     {ownAddress(1, piece(1024, 64, 1)), "spec.pieces[0].ports"},
+		"some ports beside it":                 {ownAddress(2, whole(1), elsewhere(piece(1024, 64, 2))), "spec.pieces[1].ports"},
+		"a whole one of a NATGateway":          {addressPorts(1, whole(1)), "spec.pieces[0].ports"},
+		"a whole one beside its pieces":        {addressPorts(2, piece(1024, 64, 1), elsewhere(whole(2))), "spec.pieces[1].ports"},
+	} {
+		t.Run(name, func(t *testing.T) { wants(t, c.ports.Validate(ctx), c.want) })
+	}
+	of := func(owner, object string) *AddressPorts {
+		a := ownAddress(1, waits(whole(1)))
+		a.Spec.Owner, a.Spec.Object = owner, object
+		return a
+	}
+	for name, c := range map[string]struct {
+		was, is *AddressPorts
+		want    string
+	}{
+		"the next VM, without a wait":      {ownAddress(1, waits(whole(1))), ownAddress(2, waits(whole(1)), other(elsewhere(whole(2)))), ""},
+		"the same, and the old one goes":   {ownAddress(1, waits(whole(1))), ownAddress(2, other(elsewhere(whole(2)))), ""},
+		"while the old host may have it":   {ownAddress(1, whole(1)), ownAddress(2, whole(1), other(elsewhere(whole(2)))), ""},
+		"and that one is forgotten":        {ownAddress(1, whole(1)), ownAddress(2, other(elsewhere(whole(2)))), "spec.pieces: Forbidden"},
+		"the same giving, the next VM":     {ownAddress(1, whole(1)), ownAddress(1, other(whole(1))), "spec.pieces[0]: Invalid"},
+		"another VPC":                      {ownAddress(1, waits(whole(1))), of("w", "VPC/shop/other"), "spec.owner"},
+		"a VPC of the same name":           {ownAddress(1, waits(whole(1))), of("w", "VPC/shop/main"), "spec.owner"},
+		"a NATGateway, also of that VPC":   {ownAddress(0), addressPorts(0), "spec.owner"},
+		"an address of a NATGateway, back": {addressPorts(0), ownAddress(0), "spec.owner"},
 	} {
 		t.Run(name, func(t *testing.T) { wants(t, c.is.ValidateUpdate(ctx, c.was), c.want) })
 	}
