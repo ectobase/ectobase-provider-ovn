@@ -219,8 +219,8 @@ node:
 nat:
   shared:
     # A value of central's part. The name of an AddressPool: then the VMs of all VPCs with a NATGateway of type Shared leave by addresses of this pool and
-    # by the forwarders, and no more by those of their hosts. Empty: by those of the hosts. Turning it on or off ends their open
-    # connections. docs/install.md says what to choose.
+    # by the forwarders, and no more by those of their hosts. Empty: by those of the hosts. It can be changed while VMs run,
+    # and what they have open goes on. docs/install.md says what to choose.
     pool: ""
   enabled: false
   # The interface of the hosts that leads out, for example bond0. Required. The hosts have to forward packets

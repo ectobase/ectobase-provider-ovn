@@ -160,7 +160,7 @@ spec:
 - **All VMs of the VPC share these addresses.** One address has 64,512 ports, which is enough for about 1,000 interfaces with few connections each. Name more addresses for more: a VM then leaves by any of them.
 - **Connections that are open do not go on when the VM moves**, also not when it moves live. New ones come from the same addresses. All else from the list above is the same.
 - **You can change `addresses` at any time.** One that you take out gets no new connections. Those that are open go on for `drainSeconds`, and with 0 they end at once.
-- **To go from `Shared` to `Dedicated`**, make the second `NATGateway` and then delete the first one. The older one counts while both are there. Open connections end at that moment.
+- **To go from `Shared` to `Dedicated`**, make the second `NATGateway` and then delete the first one. The older one counts while both are there. Open connections may end at that moment. A VM that runs then can still leave by the old address for new connections until it has ports of the new ones: for seconds, or for as long as these are full.
 - **It never falls back.** If there is no way out by these addresses, a VM does not leave by another one.
 - **A VM with [an address of its own](#own) leaves by that one**, and needs no ports here for that family.
 
