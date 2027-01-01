@@ -31,7 +31,7 @@ func TestChangesAddUp(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	table := &Table{History: "one"}
-	r := rulesFor(table, DefaultLimits, false, nil)
+	r := rulesFor(table, DefaultLimits, nil)
 	if err := b.Write(ctx, r.all, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestChangesAddUp(t *testing.T) {
 				n.Whole[a] = w
 			}
 		}
-		next := rulesFor(n, DefaultLimits, rand.N(4) > 0, r)
+		next := rulesFor(n, DefaultLimits, r)
 		c := next.since(r)
 		if err := b.Write(ctx, next.all, &c); err != nil {
 			t.Fatal(err)
@@ -88,7 +88,7 @@ func TestChangesAddUp(t *testing.T) {
 
 // Only what changed is written.
 func TestSince(t *testing.T) {
-	old := rulesFor(&Table{History: "one", Grains: map[Grain]int32{grain("198.51.100.1", 1024): 2, grain("198.51.100.1", 1088): 3}}, DefaultLimits, true, nil)
+	old := rulesFor(&Table{History: "one", Grains: map[Grain]int32{grain("198.51.100.1", 1024): 2, grain("198.51.100.1", 1088): 3}}, DefaultLimits, nil)
 	count := func(r *rules) (gone, added int) {
 		c := r.since(old)
 		for range c.Gone {
@@ -101,15 +101,13 @@ func TestSince(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		now         map[Grain]int32
-		answers     bool
 		gone, added int
 	}{
-		"nothing":                      {old.table.Grains, true, 0, 0},
-		"it is not ready any more":     {old.table.Grains, false, 1, 1},
-		"a piece more, of a new host":  {map[Grain]int32{grain("198.51.100.1", 1024): 2, grain("198.51.100.1", 1088): 3, grain("198.51.100.1", 1152): 4}, true, 0, 5},
-		"a piece goes to another host": {map[Grain]int32{grain("198.51.100.1", 1024): 3, grain("198.51.100.1", 1088): 3}, true, 5, 4},
+		"nothing":                      {old.table.Grains, 0, 0},
+		"a piece more, of a new host":  {map[Grain]int32{grain("198.51.100.1", 1024): 2, grain("198.51.100.1", 1088): 3, grain("198.51.100.1", 1152): 4}, 0, 3},
+		"a piece goes to another host": {map[Grain]int32{grain("198.51.100.1", 1024): 3, grain("198.51.100.1", 1088): 3}, 3, 1},
 	} {
-		if gone, added := count(rulesFor(&Table{History: "one", Grains: c.now}, DefaultLimits, c.answers, old)); gone != c.gone || added != c.added {
+		if gone, added := count(rulesFor(&Table{History: "one", Grains: c.now}, DefaultLimits, old)); gone != c.gone || added != c.added {
 			t.Errorf("%s: %d flows go and %d come, not %d and %d", name, gone, added, c.gone, c.added)
 		}
 	}

@@ -47,7 +47,7 @@ const (
 	lookAt = 4
 )
 
-// Edge passes packets on (forward.Linux). One of its methods runs at a time, but for Settled and the looks.
+// Edge passes packets on (forward.Linux). One of Found, Write and Remove runs at a time, and the others at any.
 type Edge interface {
 	Found(ctx context.Context) (forward.Found, error)
 	Write(ctx context.Context, want *forward.Table) (changed bool, err error)
@@ -202,8 +202,11 @@ type ForwarderAgent struct {
 	// asking is held while it asks: an answer from before a restore must not come after one from after it.
 	asking sync.Mutex
 
-	// edge is held while one of the methods of cfg.Edge runs that need it. Take it before mu.
+	// edge is held while one of the methods of cfg.Edge runs that need it. With very many flows that takes seconds. Take it before the next ones.
 	edge sync.Mutex
+
+	// telling is held while it decides what the outside hears and says it. Take it before mu.
+	telling sync.Mutex
 
 	// mu is for what follows.
 	mu      sync.Mutex
@@ -342,10 +345,19 @@ func (f *ForwarderAgent) ask(ctx context.Context) error {
 	return nil
 }
 
-// edged calls f while nobody else uses the Edge. Something that hangs ends after a while, and is tried again.
+// edged calls f while nobody else writes to the Edge. Something that hangs ends after a while, and is tried again.
 func (f *ForwarderAgent) edged(ctx context.Context, do func(context.Context) error) error {
-	f.edge.Lock()
-	defer f.edge.Unlock()
+	return f.alone(ctx, &f.edge, do)
+}
+
+// told is the same for what the outside hears.
+func (f *ForwarderAgent) told(ctx context.Context, do func(context.Context) error) error {
+	return f.alone(ctx, &f.telling, do)
+}
+
+func (f *ForwarderAgent) alone(ctx context.Context, held *sync.Mutex, do func(context.Context) error) error {
+	held.Lock()
+	defer held.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, f.cfg.Patience)
 	defer cancel()
 	return do(ctx)
@@ -479,7 +491,7 @@ func (f *ForwarderAgent) leave(ctx context.Context) error {
 	f.s, f.reason, f.trouble = steady{}, "Deleted", "its Forwarder is deleted, and it passes on what still comes"
 	public := f.public
 	f.mu.Unlock()
-	return f.edged(ctx, func(ctx context.Context) error { return f.cfg.Edge.Announce(ctx, false, public) })
+	return f.told(ctx, func(ctx context.Context) error { return f.cfg.Edge.Announce(ctx, false, public) })
 }
 
 // stop passes nothing on from now on, and takes everything away.
@@ -492,13 +504,10 @@ func (f *ForwarderAgent) stop(ctx context.Context) error {
 		if err := f.edged(ctx, func(ctx context.Context) error {
 			// Without entries nothing gets through. That comes first, and waits for nothing.
 			_, err := f.cfg.Edge.Write(ctx, &forward.Table{History: table, Public: public})
-			if err != nil && !errors.Is(err, forward.ErrNoDevice) {
-				return err
+			if errors.Is(err, forward.ErrNoDevice) {
+				err = nil
 			}
-			if err := f.cfg.Edge.Announce(ctx, false, nil); err != nil {
-				return err
-			}
-			return nil
+			return errors.Join(err, f.told(ctx, func(ctx context.Context) error { return f.cfg.Edge.Announce(ctx, false, nil) }))
 		}); err != nil {
 			return err
 		}
@@ -627,7 +636,7 @@ func (l *looks) round(ctx context.Context) error {
 	if ready == was && slices.Equal(public, l.told) && time.Since(l.announced) < f.cfg.Repair {
 		return nil
 	}
-	return f.edged(ctx, func(ctx context.Context) error {
+	return f.told(ctx, func(ctx context.Context) error {
 		f.mu.Lock()
 		k := f.k
 		f.mu.Unlock()
@@ -688,9 +697,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	if router != nil {
 		l.hops = nil // the operator may have another one by now
 	}
-	f.edge.Lock()
 	there, err := f.cfg.Edge.There(ctx)
-	f.edge.Unlock()
 	if err == nil && !there {
 		err = errors.New("its flows are not in Open vSwitch")
 		f.work.ring()

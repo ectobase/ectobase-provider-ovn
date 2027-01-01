@@ -16,7 +16,10 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 )
 
@@ -184,4 +187,96 @@ func TestForwarderStartsWithoutVswitchd(t *testing.T) {
 	})
 	w.says(true)
 	w.e.getsOut()
+}
+
+// ovs-vswitchd goes, and comes back. What the kernel remembers still passes, and nothing new, until all flows are in again: with many pieces that takes seconds. So meanwhile the
+// outside and the hosts have to take other forwarders.
+func TestForwarderVswitchdAway(t *testing.T) {
+	w := newEdgeWorld(t, false)
+	const many = "a.many" // a host with 50 times all ports of an address, which are 50,400 pieces of 64
+	w.create(&v1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: many}, Spec: v1alpha1.TunnelHostSpec{Address: "10.9.0.77", Number: 77}})
+	w.create(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: many}})
+	w.edit(&v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: many}}, func(o client.Object) {
+		for i := range 50 {
+			for n := int32(1024); n < 1<<16; n *= 2 {
+				s := &o.(*v1alpha1.HostPorts).Spec
+				s.Pieces = append(s.Pieces, v1alpha1.HostPiece{Address: netip.AddrFrom4([4]byte{192, 0, 2, byte(100 + i)}).String(), First: n, Ports: n, Giving: int64(len(s.Pieces) + 1), Endpoint: "x", State: v1alpha1.PieceOpen})
+			}
+		}
+	})
+	flows := func() int {
+		n := regexp.MustCompile(`flow_count=(\d+)`).FindStringSubmatch(output("lab", "on", "h2", "ovs-ofctl", "-O", "OpenFlow15", "dump-aggregate", "br-edge"))
+		if n == nil {
+			return 0
+		}
+		count, _ := strconv.Atoi(n[1])
+		return count
+	}
+	eventually(t, "it has all flows", func() error {
+		if n := flows(); n < 50_400 {
+			return fmt.Errorf("%d", n)
+		}
+		return nil
+	})
+	w.says(true)
+	all := flows()
+	look := func() error {
+		return ping("h1", dataplane.PublicAddress(w.tunnel.Spec.ForwarderNumber), 1000, "-I", "pub0", "-W", "0.2")
+	}
+	must(t, look())
+
+	// away has ovs-vswitchd go, and start again after a while.
+	away := func(t *testing.T, pause time.Duration) {
+		began := time.Now()
+		since := func() time.Duration { return time.Since(began).Round(10 * time.Millisecond) }
+		run(t, "systemctl", "kill", "--signal=KILL", "h2-ovs-vswitchd")
+		started := make(chan struct{})
+		go func() {
+			defer close(started)
+			time.Sleep(pause)
+			for output("systemctl", "is-active", "h2-ovs-vswitchd") == "active\n" {
+				time.Sleep(20 * time.Millisecond)
+			}
+			run(t, "lab", "start", "h2", "ovs-vswitchd")
+		}()
+		var route, answer time.Duration
+		eventually(t, "the outside and the hosts hear it", func() error {
+			if route == 0 && w.announced() == 0 {
+				route = since()
+			}
+			if answer == 0 && look() != nil {
+				answer = since()
+			}
+			if route == 0 || answer == 0 {
+				return errors.New("not yet")
+			}
+			return nil
+		})
+		<-started
+		eventually(t, "the routes come", func() error {
+			if w.announced() == 0 {
+				return errors.New("none")
+			}
+			return nil
+		})
+		back := since()
+		if n := flows(); n < all {
+			t.Errorf("it has a route, and only %d of %d flows", n, all)
+		}
+		t.Logf("%d flows: the routes went after %s, the hosts got no answer from %s on, and the routes came after %s", all, route, answer, back)
+		if most := 3 * time.Second; route > most || answer > most {
+			t.Errorf("that is later than %s", most)
+		}
+		w.e.getsOut()
+		eventually(t, "the hosts get answers again", look)
+	}
+	t.Run("it starts again at once", func(t *testing.T) { away(t, 0) })
+	t.Run("it is away for 5 s", func(t *testing.T) { away(t, 5*time.Second) })
+	t.Run("and the agent knows all only from the flows", func(t *testing.T) {
+		w.stop() // the provider
+		w.edge.kill()
+		w.edge.start()
+		time.Sleep(2 * time.Second)
+		away(t, 0)
+	})
 }

@@ -6,6 +6,7 @@ package vswitch
 import (
 	"encoding/binary"
 	"errors"
+	"math/bits"
 	"net"
 	"net/netip"
 	"strings"
@@ -229,6 +230,15 @@ func Set(f Field) Action {
 	return Action(append(b, make([]byte, all-size)...))
 }
 
+// CopyPort writes the bits of mask of the port that Source or DestinationPort names into a register. What Open vSwitch remembers then is for all ports with these bits, as with a
+// flow that has the mask itself. The protocol has to be known.
+func CopyPort(of func(protocol uint8, port, mask uint16) Field, protocol uint8, mask uint16, register uint8) Action {
+	low := bits.TrailingZeros16(mask)
+	b := []byte{0, byte(16 - low), 0, byte(low), 0, byte(low)}
+	b = append(b, of(protocol, 0, 0xffff)[:4]...)
+	return experimenter(moveOf, append(b, Register(register, 0)[:4]...))
+}
+
 // Goto goes on in a later table, after all other actions.
 func Goto(table uint8) Action { return Action([]byte{0, 1, 0, 8, table, 0, 0, 0}) }
 
@@ -239,6 +249,7 @@ func Limit(meter uint32) Action {
 
 // The actions that only Open vSwitch has.
 const (
+	moveOf  = 6
 	noteOf  = 8
 	trackOf = 35
 )
@@ -273,6 +284,17 @@ func (m Match) Address(of func(netip.Prefix) Field) (a netip.Addr, ok bool) {
 		}
 	}
 	return a, false
+}
+
+// Register is the value that a register has to have.
+func (m Match) Register(number uint8) (value uint32, ok bool) {
+	want := Register(number, 0)[:4]
+	for b := []byte(m); len(b) >= 4 && 4+int(b[3]) <= len(b); b = b[4+int(b[3]):] {
+		if string(b[:4]) == string(want) {
+			return binary.BigEndian.Uint32(b[4:]), true
+		}
+	}
+	return 0, false
 }
 
 // Seen is a flow as the bridge has it.

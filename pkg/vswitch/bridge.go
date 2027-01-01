@@ -60,6 +60,7 @@ type Bridge struct {
 	conn   *Conn
 	news   chan struct{} // closed when conn is another one
 	has    *Conn         // the connection on which the bridge got all of the last Write. nil: none
+	passes *Conn         // the same for that Write or an earlier one: until all of the next one is there, those count
 	missed uint64        // of the connections before
 }
 
@@ -120,7 +121,7 @@ func (b *Bridge) keep(ctx context.Context) {
 			<-c.done
 		}
 		b.mu.Lock()
-		b.conn, b.has = nil, nil
+		b.conn, b.has, b.passes = nil, nil, nil
 		b.missed += c.missed
 		b.mu.Unlock()
 	}
@@ -280,7 +281,7 @@ func (b *Bridge) bring(ctx context.Context, c *Conn, meters []Meter, flows func(
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.has = c
+	b.has, b.passes = c, c
 	return nil
 }
 
@@ -304,12 +305,30 @@ func (b *Bridge) Adopt(ctx context.Context, read func() (func() Rules, error)) e
 	if b.conn != c || !c.alive() {
 		return fmt.Errorf("%s started again meanwhile", b.name)
 	}
-	b.all, b.has = all, c
+	b.all, b.has, b.passes = all, c, c
 	return nil
 }
 
 // There says whether the bridge has all of the last Write. Who changes flows of it is on their own.
 func (b *Bridge) There() bool { return b.holder() != nil }
+
+// Passes says whether the bridge has all of some Write, and does not wait for one that is on its way.
+func (b *Bridge) Passes() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.passes != nil && b.passes.alive()
+}
+
+// Has says whether the bridge has a flow of a kind. It asks by a connection of its own: on the other one the answer comes after all that is just written.
+func (b *Bridge) Has(ctx context.Context, kind Kind) (bool, error) {
+	c, err := Dial(ctx, SocketOf(b.dir, b.name))
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	flows, err := c.list(ctx, flowsOf, flowsRequest(uint64(kind), 0xff, nil))
+	return len(flows) > 0, err
+}
 
 // Settled returns once no packet goes by flows from before the last Write. It fails if the bridge does not have all of that, or if Open vSwitch
 // started again meanwhile: what the datapath remembers then is from before.

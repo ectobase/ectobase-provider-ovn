@@ -27,7 +27,16 @@ const (
 	toHost                 // from Linux: which host has the address and port?
 	fromHost               // from a host: has that one the address and port?
 	wholeKind              // for a whole address: is it something that we pass on?
-	goes                   // to the host in the register, or to Linux if that is 0
+	pieces                 // which host has the piece in the registers?
+	goes                   // to that host, or to Linux
+)
+
+// The registers. Table pieces is for both ways and both protocols, so there is one flow for each piece. With many, that is most of them.
+const (
+	hostIs    = iota // the host that has the address or the piece. 0: it goes to Linux
+	addressIs        // the number of a shared address, which is that of its meter
+	portIs           // the first port of the piece
+	outwards         // 1: a host sent it
 )
 
 // What the flows are for.
@@ -38,13 +47,16 @@ const (
 	unknown                // and as Unsupported
 	host                   // one for each host, with its number
 	note                   // does nothing. It says from which life of the store the flows are
-	answering              // is there while the hosts get answers to their looks
-	piece                  // of TCP for a piece: its first port, and its host
+	piece                  // one for each piece: its first port, and its host
+	shared                 // for what comes for a shared address: its number
 	target                 // who gets what comes for a whole address
 	owner                  // who may send as one
 )
 
 var reasonOf = map[vswitch.Kind]string{wrong: WrongSender, nobodyHas: NoPiece, unknown: Unsupported}
+
+// grid are the bits of a port that say in which piece it is.
+const grid = uint16(0x10000 - dataplane.SmallestPiece)
 
 // fragments is the zone in which the parts of a packet are put together. Nothing stays in it. A host uses others.
 const fragments = 65534
@@ -79,28 +91,27 @@ func (l Limits) Check() error {
 
 // rules are all of a bridge. Nobody changes them once they are made.
 type rules struct {
-	table   *Table
-	limits  Limits
-	answers bool                  // the hosts get answers to their looks
-	meters  map[netip.Addr]uint32 // of each shared address
+	table  *Table
+	limits Limits
+	meters map[netip.Addr]uint32 // of each shared address, and its number in the flows
 }
 
 // rulesFor are those for a table. Each shared address keeps its meter of before.
-func rulesFor(t *Table, limits Limits, answers bool, old *rules) *rules {
-	r := &rules{table: t, limits: limits, answers: answers, meters: map[netip.Addr]uint32{}}
-	shared, taken := map[netip.Addr]bool{}, map[uint32]bool{}
+func rulesFor(t *Table, limits Limits, old *rules) *rules {
+	r := &rules{table: t, limits: limits, meters: map[netip.Addr]uint32{}}
+	addresses, taken := map[netip.Addr]bool{}, map[uint32]bool{}
 	for g := range t.Grains {
-		shared[g.Address] = true
+		addresses[g.Address] = true
 	}
 	if old != nil {
 		for a, m := range old.meters {
-			if shared[a] {
+			if addresses[a] {
 				r.meters[a], taken[m] = m, true
 			}
 		}
 	}
 	next := uint32(firstShared)
-	for _, a := range slices.SortedFunc(maps.Keys(shared), netip.Addr.Compare) {
+	for _, a := range slices.SortedFunc(maps.Keys(addresses), netip.Addr.Compare) {
 		if r.meters[a] != 0 {
 			continue
 		}
@@ -175,6 +186,9 @@ func (r *rules) fixed() iter.Seq[vswitch.Flow] {
 			flow(t, 0, unknown, nil)
 		}
 		flow(wholeKind, 0, unknown, nil)
+		flow(pieces, 0, nobodyHas, nil)
+		flow(pieces, 50, wrong, fields{vswitch.Register(outwards, 1)})
+		flow(goes, 5, wrong, fields{vswitch.Register(outwards, 1)}) // somebody else has the piece
 		for family, icmp := range icmpOf {
 			flow(fromWhere, 10, passes, fields{ovn, family}, vswitch.Goto(fromHost))
 			flow(fromWhere, 10, passes, fields{linux, family}, vswitch.Goto(toHost))
@@ -201,7 +215,7 @@ func (r *rules) fixed() iter.Seq[vswitch.Flow] {
 		// A later part has no type. With IPv6, Open vSwitch does not even say of which protocol it is: without the first part nobody can do anything with it.
 		flow(wholeKind, 20, passes, fields{vswitch.IPv4, vswitch.Protocol(vswitch.ICMP), vswitch.LaterFragment}, vswitch.Goto(goes))
 		flow(wholeKind, 20, passes, fields{vswitch.IPv6, vswitch.Protocol(vswitch.FragmentHeader), vswitch.LaterFragment}, vswitch.Goto(goes))
-		flow(goes, 10, passes, fields{vswitch.Register(0, 0)}, vswitch.Output(ovnlocal.ForwarderToLinux))
+		flow(goes, 10, passes, fields{vswitch.Register(hostIs, 0)}, vswitch.Output(ovnlocal.ForwarderToLinux))
 	}
 }
 
@@ -212,10 +226,7 @@ func (r *rules) changing(other *rules) iter.Seq[vswitch.Flow] {
 		flow := func(f vswitch.Flow) bool { more = more && yield(f); return more }
 		if other == nil || other.table.History != r.table.History {
 			// No packet has this number in the register.
-			flow(vswitch.NewFlow(goes, 20, note, 0, fields{vswitch.Register(0, 0xffffffff)}, vswitch.Note(r.table.History)))
-		}
-		if other == nil || other.answers != r.answers {
-			flow(r.look())
+			flow(vswitch.NewFlow(goes, 20, note, 0, fields{vswitch.Register(hostIs, 0xffffffff)}, vswitch.Note(r.table.History)))
 		}
 		was := &Table{}
 		meters := map[netip.Addr]uint32{}
@@ -224,8 +235,12 @@ func (r *rules) changing(other *rules) iter.Seq[vswitch.Flow] {
 		}
 		had := was.hosts()
 		for h := range r.table.hosts() {
-			if !had[h] && !flow(vswitch.NewFlow(goes, 10, host, uint64(h), fields{vswitch.Register(0, uint32(h))}, //nolint:gosec // up to dataplane.LastPort
-				vswitch.Set(vswitch.EthDst(macOf(h))), vswitch.Output(ovnlocal.ForwarderToOVN))) {
+			if had[h] {
+				continue
+			}
+			is := vswitch.Register(hostIs, uint32(h)) //nolint:gosec // up to dataplane.LastPort
+			if !flow(vswitch.NewFlow(goes, 10, host, uint64(h), fields{is, vswitch.Register(outwards, 0)}, vswitch.Set(vswitch.EthDst(macOf(h))), vswitch.Output(ovnlocal.ForwarderToOVN))) ||
+				!flow(vswitch.NewFlow(goes, 10, passes, 0, fields{is, vswitch.Register(outwards, 1), vswitch.EthSrc(macOf(h))}, vswitch.Output(ovnlocal.ForwarderToLinux))) {
 				return
 			}
 		}
@@ -242,11 +257,20 @@ func (r *rules) changing(other *rules) iter.Seq[vswitch.Flow] {
 					}
 				}
 			}
+			for _, p := range []uint8{vswitch.TCP, vswitch.UDP} {
+				number := vswitch.Set(vswitch.Register(addressIs, m))
+				if !flow(vswitch.NewFlow(toHost, 100, shared, uint64(m), fields{vswitch.Family(a), vswitch.Destination(single(a)), vswitch.Protocol(p)},
+					number, vswitch.CopyPort(vswitch.DestinationPort, p, grid, portIs), vswitch.Goto(pieces))) ||
+					!flow(vswitch.NewFlow(fromHost, 100, passes, 0, fields{vswitch.Family(a), vswitch.Source(single(a)), vswitch.Protocol(p)},
+						number, vswitch.CopyPort(vswitch.SourcePort, p, grid, portIs), vswitch.Set(vswitch.Register(outwards, 1)), vswitch.Goto(pieces))) {
+					return
+				}
+			}
 		}
 		for a, w := range r.table.Whole {
 			before := was.Whole[a]
 			if w.To != 0 && w.To != before.To && !flow(vswitch.NewFlow(toHost, 200, target, uint64(w.To), fields{vswitch.Family(a), vswitch.Destination(single(a))},
-				vswitch.Set(vswitch.Register(0, uint32(w.To))), vswitch.Goto(wholeKind))) { //nolint:gosec // as above
+				vswitch.Set(vswitch.Register(hostIs, uint32(w.To))), vswitch.Goto(wholeKind))) { //nolint:gosec // as above
 				return
 			}
 			for _, h := range w.From {
@@ -255,32 +279,15 @@ func (r *rules) changing(other *rules) iter.Seq[vswitch.Flow] {
 				}
 			}
 		}
-		const grid = uint16(0x10000 - dataplane.SmallestPiece)
 		for g, h := range r.table.Grains {
-			if was.Grains[g] == h {
+			m := r.meters[g.Address]
+			if was.Grains[g] == h && meters[g.Address] == m {
 				continue
 			}
-			for _, p := range []uint8{vswitch.TCP, vswitch.UDP} {
-				kind := passes
-				if p == vswitch.TCP {
-					kind = piece
-				}
-				if !flow(vswitch.NewFlow(toHost, 100, kind, uint64(h)<<16|uint64(g.First), fields{vswitch.Family(g.Address), vswitch.Destination(single(g.Address)), vswitch.Protocol(p), vswitch.DestinationPort(p, g.First, grid)},
-					vswitch.Set(vswitch.Register(0, uint32(h))), vswitch.Goto(goes))) || //nolint:gosec // as above
-					!flow(vswitch.NewFlow(fromHost, 100, passes, 0, fields{vswitch.EthSrc(macOf(h)), vswitch.Family(g.Address), vswitch.Source(single(g.Address)), vswitch.Protocol(p), vswitch.SourcePort(p, g.First, grid)},
-						vswitch.Output(ovnlocal.ForwarderToLinux))) {
-					return
-				}
+			if !flow(vswitch.NewFlow(pieces, 100, piece, uint64(h)<<16|uint64(g.First), fields{vswitch.Register(addressIs, m), vswitch.Register(portIs, uint32(g.First))},
+				vswitch.Set(vswitch.Register(hostIs, uint32(h))), vswitch.Goto(goes))) { //nolint:gosec // as above
+				return
 			}
 		}
 	}
-}
-
-// look is the flow for a look of a host: Linux answers it only while this forwarder is ready.
-func (r *rules) look() vswitch.Flow {
-	match := fields{vswitch.InPort(ovnlocal.ForwarderToOVN), vswitch.IPv6, vswitch.Protocol(vswitch.ICMPv6), vswitch.Destination(linkLocal), vswitch.ICMPType(vswitch.ICMPv6, 128)}
-	if !r.answers {
-		return vswitch.NewFlow(fromWhere, 40, passes, 0, match)
-	}
-	return vswitch.NewFlow(fromWhere, 40, answering, 0, match, vswitch.Output(ovnlocal.ForwarderToLinux))
 }
