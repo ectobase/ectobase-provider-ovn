@@ -76,6 +76,8 @@ func TestWhoGetsIn(t *testing.T) {
 		"the controller, everything":              {ctl, "GET", all, nil, "", 200},
 		"the controller, the metrics":             {ctl, "GET", u + "/metrics", nil, "", 200},
 		"a host, the metrics":                     {host, "GET", u + "/metrics", nil, "", 403},
+		"a host, the ports of all":                {host, "GET", u + plane + "/hostports", nil, "", 403},
+		"a host, its ports":                       {host, "GET", u + plane + "/hostports?fieldSelector=metadata.name%3Da.who", nil, "", 200},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if code, body := c.who.do(c.method, c.url, c.body, c.headers); code != c.want {
@@ -157,7 +159,8 @@ func TestNotServed(t *testing.T) {
 	}
 	defer set(true)
 	pair := hostPair(t, env.a, "served")
-	host, proxy := env.http(t, &pair), env.http(t, &env.frontProxy)
+	edgePair := env.edge.Issue(t, "forwarder:served")
+	host, proxy, edge := env.http(t, &pair), env.http(t, &env.frontProxy), env.http(t, &edgePair)
 	u := env.server.url
 	alice, admin := map[string]string{"X-Remote-User": "alice"}, map[string]string{"X-Remote-User": "root", "X-Remote-Group": "system:masters"}
 	merge := map[string]string{"Content-Type": "application/merge-patch+json"}
@@ -180,6 +183,8 @@ func TestNotServed(t *testing.T) {
 			"a host, its orders":     {host, "GET", plane + "/hoststates?fieldSelector=metadata.name%3Da.served", nil, "", gated},
 			"a host, the history":    {host, "GET", record + "/histories/history", nil, "", 200},
 			"a host says it is done": {host, "PATCH", plane + "/hoststates/a.served/status", merge, `{"status":{"renewTime":"2026-12-28T12:00:00.000000Z","closed":["x"]}}`, gated},
+			"a forwarder, all ports": {edge, "GET", plane + "/hostports", nil, "", gated},
+			"a forwarder, history":   {edge, "GET", record + "/histories/history", nil, "", 200},
 			"an administrator":       {proxy, "GET", users + "/vpcs", admin, "", 200},
 			"central asks for kinds": {proxy, "GET", users, alice, "", 200},
 		} {

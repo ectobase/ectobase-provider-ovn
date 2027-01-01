@@ -97,15 +97,18 @@ func (f *fleet) moveOffline(names ...string) {
 	for _, name := range names {
 		m := f.machines[name]
 		f.w.ok(f.w.central.Get(f.w.t.Context(), client.ObjectKeyFromObject(m), m))
-		was := m.Status.Host
+		was := m.Status
 		f.w.ok(f.w.central.Patch(f.w.t.Context(), m, client.RawPatch("application/merge-patch+json", fmt.Appendf(nil, `{"metadata":{"annotations":{%q:"%d",%q:%q}}}`,
 			computev1alpha1.AnnotationMigrate, m.Status.Epoch, computev1alpha1.AnnotationMigrateMode, computev1alpha1.MigrationModeOffline))))
-		f.w.until(name+" is elsewhere", func(ctx context.Context) error {
-			if err := f.w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil || m.Status.Host == was || m.Status.State != computev1alpha1.MachineStateRunning {
-				return fmt.Errorf("it is %s on %s: %w", m.Status.State, m.Status.Host, err)
+		f.w.until(name+" has moved", func(ctx context.Context) error {
+			if err := f.w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil || m.Status.Epoch <= was.Epoch || m.Status.State != computev1alpha1.MachineStateRunning {
+				return fmt.Errorf("it is %s on %s at epoch %d, after %d: %w", m.Status.State, m.Status.Host, m.Status.Epoch, was.Epoch, err)
 			}
 			return nil
 		})
+		if m.Status.Host == was.Host { // where to is core's choice
+			f.w.t.Logf("%s stopped, and started again on %s", name, was.Host)
+		}
 	}
 }
 

@@ -25,11 +25,11 @@ import (
 const hostWatchSeconds = 300
 
 // gate stands between the checks of who may do what and the storage:
-//   - Before the History is served, only the controller and administrators get anything. A host still
-//     gets the History, and leaves everything as it is.
-//   - A host reads nothing that may be older than what others have read: another server may be
+//   - Before the History is served, only the controller and administrators get anything. A host or a forwarder
+//     still gets the History, and leaves everything as it is.
+//   - They read nothing that may be older than what others have read: another server may be
 //     behind.
-//   - A watch of a host ends.
+//   - A watch of theirs ends.
 func gate(next http.Handler, codecs runtime.NegotiatedSerializer, served func(context.Context) (bool, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info, ok := request.RequestInfoFrom(r.Context())
@@ -42,6 +42,9 @@ func gate(next http.Handler, codecs runtime.NegotiatedSerializer, served func(co
 			responsewriters.ErrorNegotiated(err, codecs, schema.GroupVersion{Group: info.APIGroup, Version: info.APIVersion}, w, r)
 		}
 		_, host := authn.HostName(u)
+		if _, forwarder := authn.ForwarderName(u); forwarder {
+			host = true
+		}
 		always := slices.Contains(u.GetGroups(), authn.GroupController) || slices.Contains(u.GetGroups(), authn.GroupAdmins) ||
 			host && info.APIGroup == record.GroupName && info.Resource == "histories"
 		if !always {

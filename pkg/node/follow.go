@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/resourceversion"
+	backoff "k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +56,12 @@ func Mapper() meta.RESTMapper {
 	}
 	m.Add(recordv1alpha1.SchemeGroupVersion.WithKind("History"), meta.RESTScopeRoot)
 	return m
+}
+
+// HistoryBackoff is how often a host asks for the History while the API server is away: every 5 to 10 s. After a restore, everything waits
+// for that. client-go would ask only every 30 to 60 s, and the controller gives others the ports that the host may still have after 30 s.
+func HistoryBackoff() *backoff.Backoff {
+	return &backoff.Backoff{Duration: 800 * time.Millisecond, Cap: 5 * time.Second, Steps: 10, Factor: 2, Jitter: 1}
 }
 
 // feed is a list and a watch, kept up by client-go. It begins with the present state, from the store:
@@ -140,6 +147,10 @@ func (f *follower) feed(ctx context.Context, what string, one client.Object, lis
 			return f.api.Watch(ctx, list.DeepCopyObject().(client.ObjectList), options(o))
 		},
 	}
+	opts := cache.ReflectorOptions{Name: what}
+	if anew {
+		opts.Backoff = HistoryBackoff()
+	}
 	read := func() copied {
 		ctx, end := context.WithCancel(ctx)
 		items := cache.NewStore(cache.MetaNamespaceKeyFunc)
@@ -147,7 +158,7 @@ func (f *follower) feed(ctx context.Context, what string, one client.Object, lis
 			f.changes.Add(1)
 			also()
 			f.changed()
-		}}, cache.ReflectorOptions{Name: what})
+		}}, opts)
 		go r.RunWithContext(ctx)
 		return copied{items, r, end}
 	}

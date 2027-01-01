@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -29,6 +28,9 @@ var (
 // ScopeNumbers is the scope of the numbers of routers and switches.
 const ScopeNumbers = "numbers"
 
+// ScopePorts is the scope of the numbers of the ports in the switch public: those of hosts and those of forwarders.
+const ScopePorts = "public-ports"
+
 // ScopePublic is the scope of all public addresses, whichever AddressPool has them: so none has two owners.
 const ScopePublic = "public"
 
@@ -42,11 +44,24 @@ func AddressScope(subnet types.UID) string { return addressScope + string(subnet
 
 // ClaimName is the name of the claim of a value. An IPv6 address is written out in it, with
 // dashes, as a name has no colons.
-func ClaimName(scope, value string) string {
+func ClaimName(scope, value string) string { return scope + "." + inName(value) }
+
+func inName(value string) string {
 	if a, err := netip.ParseAddr(value); err == nil && a.Is6() {
-		value = strings.ReplaceAll(a.StringExpanded(), ":", "-")
+		return strings.ReplaceAll(a.StringExpanded(), ":", "-")
 	}
-	return scope + "." + value
+	return value
+}
+
+func validateOwner(owner, object string) field.ErrorList {
+	var errs field.ErrorList
+	if owner == "" {
+		errs = append(errs, field.Required(specPath.Child("owner"), ""))
+	}
+	if parts := strings.Split(object, "/"); len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+		errs = append(errs, field.Invalid(specPath.Child("object"), object, "must be <kind>/<namespace>/<name>, the namespace empty for what is in none"))
+	}
+	return errs
 }
 
 // ClaimObject is Claim.spec.object.
@@ -61,12 +76,7 @@ func (o *Claim) Validate(context.Context) field.ErrorList {
 	if want := ClaimName(o.Spec.Scope, o.Spec.Value); o.Name != want {
 		errs = append(errs, field.Invalid(namePath, o.Name, "must be "+want))
 	}
-	if o.Spec.Owner == "" {
-		errs = append(errs, field.Required(specPath.Child("owner"), ""))
-	}
-	if parts := strings.Split(o.Spec.Object, "/"); len(parts) != 3 || slices.Contains(parts, "") {
-		errs = append(errs, field.Invalid(specPath.Child("object"), o.Spec.Object, "must be <kind>/<namespace>/<name>"))
-	}
+	errs = append(errs, validateOwner(o.Spec.Owner, o.Spec.Object)...)
 	p := specPath.Child("value")
 	number := func(check func(int32, *field.Path) field.ErrorList) {
 		n, err := strconv.ParseInt(o.Spec.Value, 10, 32)
@@ -79,7 +89,7 @@ func (o *Claim) Validate(context.Context) field.ErrorList {
 	switch s := o.Spec.Scope; {
 	case s == ScopeNumbers:
 		number(dataplane.ValidateNumber)
-	case strings.HasPrefix(s, portScope):
+	case s == ScopePorts, strings.HasPrefix(s, portScope):
 		number(dataplane.ValidatePort)
 	case s == ScopePublic, strings.HasPrefix(s, addressScope):
 		if _, _, err := ovn.ParseAddress(o.Spec.Value); err != nil {
@@ -190,6 +200,99 @@ func (o *History) ValidateUpdate(ctx context.Context, old runtime.Object) field.
 	errs := o.Validate(ctx)
 	if o.Spec.ID != was.Spec.ID && o.Spec.Served {
 		errs = append(errs, field.Invalid(specPath.Child("served"), true, "a new history is served only once the controller knows what central says"))
+	}
+	return errs
+}
+
+// AddressPortsName is the name of the AddressPorts of a public address.
+func AddressPortsName(address string) string { return inName(address) }
+
+// Validate checks an AddressPorts.
+func (o *AddressPorts) Validate(context.Context) field.ErrorList {
+	var errs field.ErrorList
+	if want := AddressPortsName(o.Spec.Address); o.Name != want {
+		errs = append(errs, field.Invalid(namePath, o.Name, "must be "+want))
+	}
+	if _, _, err := ovn.ParseAddress(o.Spec.Address); err != nil {
+		errs = append(errs, field.Invalid(specPath.Child("address"), o.Spec.Address, err.Error()))
+	}
+	errs = append(errs, validateOwner(o.Spec.Owner, o.Spec.Object)...)
+	taken, givings := map[int32]bool{}, map[int64]bool{}
+	for i, x := range o.Spec.Pieces {
+		p := specPath.Child("pieces").Index(i)
+		errs = append(errs, dataplane.ValidateHostName(x.Host, p.Child("host"))...)
+		if x.Endpoint == "" {
+			errs = append(errs, field.Required(p.Child("endpoint"), ""))
+		}
+		switch g := p.Child("giving"); {
+		case x.Giving < 1 || x.Giving > o.Spec.Given:
+			errs = append(errs, field.Invalid(g, x.Giving, fmt.Sprintf("must be from 1 to spec.given, %d", o.Spec.Given)))
+		case givings[x.Giving]:
+			errs = append(errs, field.Duplicate(g, x.Giving))
+		}
+		givings[x.Giving] = true
+		if wrong := dataplane.ValidatePiece(x.First, x.Ports, p); len(wrong) > 0 {
+			errs = append(errs, wrong...)
+			continue
+		}
+		twice := false
+		for at := x.First; at < x.First+x.Ports; at += dataplane.SmallestPiece {
+			twice, taken[at] = twice || taken[at], true
+		}
+		if twice {
+			errs = append(errs, field.Invalid(p, x.First, "another piece has some of these ports"))
+		}
+	}
+	return errs
+}
+
+// ValidateUpdate keeps the ports of a piece from everybody else until it has waited: it goes only once it waits, and that is a write of
+// its own. In the same write only the interface that had it gets some of these ports, on the same host.
+func (o *AddressPorts) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs, was, pieces := o.Validate(ctx), old.(*AddressPorts).Spec, specPath.Child("pieces")
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Owner, was.Owner, specPath.Child("owner"))...)
+	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.Object, was.Object, specPath.Child("object"))...)
+	if o.Spec.Given < was.Given {
+		errs = append(errs, field.Invalid(specPath.Child("given"), o.Spec.Given, fmt.Sprintf("it was %d already", was.Given)))
+	}
+	now, had := map[int64]int{}, map[int32]AddressPiece{} // by giving, and by each part of the grid
+	for i, x := range o.Spec.Pieces {
+		now[x.Giving] = i
+	}
+	before := map[int64]bool{}
+	for _, w := range was.Pieces {
+		before[w.Giving] = true
+		i, there := now[w.Giving]
+		if !there {
+			if !w.Waits {
+				errs = append(errs, field.Forbidden(pieces, fmt.Sprintf("giving %d does not wait, so it cannot go: its ports may be open", w.Giving)))
+			}
+			for at := w.First; at < w.First+w.Ports; at += dataplane.SmallestPiece {
+				had[at] = w
+			}
+			continue
+		}
+		x, p := o.Spec.Pieces[i], pieces.Index(i)
+		if w.Waits && !x.Waits {
+			errs = append(errs, field.Invalid(p.Child("waits"), false, "it is closed: it can only be given anew"))
+		}
+		if x.Waits = w.Waits; x != w {
+			errs = append(errs, field.Invalid(p, x.Giving, "this giving was another piece"))
+		}
+	}
+	for i, x := range o.Spec.Pieces {
+		if before[x.Giving] {
+			continue
+		}
+		if x.Giving <= was.Given {
+			errs = append(errs, field.Invalid(pieces.Index(i).Child("giving"), x.Giving, fmt.Sprintf("a new one is above %d", was.Given)))
+		}
+		for at := x.First; at < x.First+x.Ports && at < 65536; at += dataplane.SmallestPiece {
+			if w, ok := had[at]; ok && (w.Endpoint != x.Endpoint || w.Host != x.Host) {
+				errs = append(errs, field.Forbidden(pieces.Index(i), fmt.Sprintf("the ports of giving %d are not free yet", w.Giving)))
+				break
+			}
+		}
 	}
 	return errs
 }

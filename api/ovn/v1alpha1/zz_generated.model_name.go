@@ -44,6 +44,31 @@ func (in EgressRule) OpenAPIModelName() string {
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.
+func (in Forwarder) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.Forwarder"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForwarderList) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.ForwarderList"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForwarderSpec) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.ForwarderSpec"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForwarderStatus) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.ForwarderStatus"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in ForwarderTable) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.ForwarderTable"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
 func (in HealthCheck) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.HealthCheck"
 }
@@ -111,6 +136,11 @@ func (in LocalReference) OpenAPIModelName() string {
 // OpenAPIModelName returns the OpenAPI model name for this type.
 func (in NATGateway) OpenAPIModelName() string {
 	return "dev.ectobase.ovn.v1alpha1.NATGateway"
+}
+
+// OpenAPIModelName returns the OpenAPI model name for this type.
+func (in NATGatewayAddress) OpenAPIModelName() string {
+	return "dev.ectobase.ovn.v1alpha1.NATGatewayAddress"
 }
 
 // OpenAPIModelName returns the OpenAPI model name for this type.

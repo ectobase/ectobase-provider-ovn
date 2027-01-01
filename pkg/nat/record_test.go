@@ -167,6 +167,20 @@ func TestTwoAddresses(t *testing.T) {
 	}
 }
 
+// The ports of a VM wait for it on the host where it had them, not on another one.
+func TestAnotherHost(t *testing.T) {
+	all, r := room(2), &Record{}
+	at := func(host string) Owner { o := run("a", "x"); o.Host = host; return o }
+	r.Give(all, 64, at("h1"))
+	r.Release(time.Hour, func(Lease) bool { return false })
+	if b, _ := r.Give(all, 64, at("h2")); b != part(1, 64) {
+		t.Errorf("on another host it has %s", b)
+	}
+	if b, _ := r.Give(all, 64, at("h1")); b != part(0, 64) {
+		t.Errorf("on the same host it has %s", b)
+	}
+}
+
 // A block that rests is still the VM's, until it is released. Then it waits like all others.
 func TestRest(t *testing.T) {
 	all, r := room(3), &Record{}

@@ -37,6 +37,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&BalancerState{}, &BalancerStateList{},
 		&TunnelHost{}, &TunnelHostList{},
 		&HostState{}, &HostStateList{},
+		&HostPorts{}, &HostPortsList{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil

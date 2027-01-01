@@ -93,6 +93,9 @@ type Config struct {
 	// Groups are the security groups that a network interface has now, for its new Endpoint. Without it
 	// there are none.
 	Groups func(ctx context.Context, network ovncontext.Context) ([]string, error)
+	// Number is the number of a host's port in the switch public (TunnelHost.spec.number). It is the same each time while the host has
+	// its HostState or its TunnelHost. Without it a host has none.
+	Number func(ctx context.Context, hs *dataplanev1alpha1.HostState) (int32, error)
 	// CloseTimeout is how long a host has to close the port of a run that was fenced. Then it
 	// is dropped. Default 30 s.
 	CloseTimeout time.Duration
@@ -113,6 +116,10 @@ type Backend struct {
 	networkruntimev1alpha1.UnimplementedNetworkRuntimeServer
 	identity identity.Server
 	cfg      Config
+
+	// addresses is held from the look whether somebody has a tunnel address until it is written: hosts and forwarders get theirs from
+	// two controllers.
+	addresses sync.Mutex
 
 	// mu guards what follows. A new leader begins without it: it gives every host the whole
 	// of both limits again.

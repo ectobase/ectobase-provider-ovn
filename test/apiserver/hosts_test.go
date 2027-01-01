@@ -40,9 +40,12 @@ func vpcsOf(n int) []types.UID {
 
 func hostNumber(n int) string { return fmt.Sprintf("many-%d", n) }
 
+// watchFrom is how a watch begins with all there is.
+const watchFrom = "watch=1&sendInitialEvents=true&resourceVersionMatch=NotOlderThan&allowWatchBookmarks=true&fieldSelector="
+
 // watchesOf is all that a host follows.
 func watchesOf(n int) []string {
-	const from = "watch=1&sendInitialEvents=true&resourceVersionMatch=NotOlderThan&allowWatchBookmarks=true&fieldSelector="
+	const from = watchFrom
 	all := []string{plane + "/tunnelhosts?" + from, plane + "/hoststates?" + from + "metadata.name%3Da." + hostNumber(n)}
 	for _, v := range vpcsOf(n) {
 		all = append(all, plane+"/vpcstates?"+from+"metadata.name%3D"+string(v), plane+"/endpoints?"+from+"spec.vpc%3D"+string(v))

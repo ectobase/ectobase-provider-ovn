@@ -3,7 +3,8 @@
 
 // Package authz says who may do what. For a user central's API server has asked before it
 // forwards, so that is not asked again: what is here holds for every user, whatever central's
-// roles say. A host reads what concerns it, and writes only the status of its own HostState.
+// roles say. A host reads what concerns it, and writes only the status of its own HostState and HostPorts. A forwarder
+// reads where the hosts are and which ports they have, and writes only the status of its own Forwarder.
 package authz
 
 import (
@@ -34,11 +35,14 @@ func New(vpcs VPCs) authorizer.Authorizer {
 		ok, why, err := false, "", error(nil)
 		groups := a.GetUser().GetGroups()
 		host, isHost := authn.HostName(a.GetUser())
+		forwarder, isForwarder := authn.ForwarderName(a.GetUser())
 		switch {
 		case slices.Contains(groups, authn.GroupController), slices.Contains(groups, authn.GroupAdmins):
 			ok = true
 		case isHost:
 			ok, why, err = hostMay(ctx, host, vpcs, a)
+		case isForwarder:
+			ok, why = forwarderMay(forwarder, a)
 		case slices.Contains(groups, user.AllUnauthenticated):
 			ok = !a.IsResourceRequest() && slices.Contains(authn.HealthPaths, a.GetPath())
 		default:
@@ -73,6 +77,31 @@ func userMay(a authorizer.Attributes) (bool, string) {
 	return false, ""
 }
 
+// own says whether a is about the one object that belongs to name: it may read it, by its name or by a selector for that, and write its
+// status.
+func own(name string, a authorizer.Attributes) bool {
+	verb := a.GetVerb()
+	if a.GetSubresource() == "status" {
+		return a.GetName() == name && slices.Contains([]string{"get", "update", "patch"}, verb)
+	}
+	// A list by name has the name here too.
+	follows := verb == "list" || verb == "watch"
+	return a.GetSubresource() == "" && reads(a) && (a.GetName() == name || follows && selected(a, "metadata.name") == name)
+}
+
+func forwarderMay(name string, a authorizer.Attributes) (bool, string) {
+	if !a.IsResourceRequest() {
+		return discovery(a), ""
+	}
+	switch a.GetAPIGroup() + "/" + a.GetResource() {
+	case ovn.GroupName + "/forwarders":
+		return own(name, a), "a forwarder reads only its own Forwarder, and writes only the status of that"
+	case dataplane.GroupName + "/tunnelhosts", dataplane.GroupName + "/hostports", ovn.GroupName + "/addresspools", record.GroupName + "/histories":
+		return a.GetSubresource() == "" && reads(a), "a forwarder only reads it"
+	}
+	return false, "a forwarder may not do that"
+}
+
 func hostMay(ctx context.Context, host string, vpcs VPCs, a authorizer.Attributes) (bool, string, error) {
 	if !a.IsResourceRequest() {
 		return discovery(a), "", nil
@@ -80,12 +109,8 @@ func hostMay(ctx context.Context, host string, vpcs VPCs, a authorizer.Attribute
 	verb, name := a.GetVerb(), a.GetName()
 	follows := verb == "list" || verb == "watch"
 	switch a.GetAPIGroup() + "/" + a.GetResource() {
-	case dataplane.GroupName + "/hoststates":
-		if a.GetSubresource() == "status" {
-			return name == host && slices.Contains([]string{"get", "update", "patch"}, verb), "a host writes only its own status", nil
-		}
-		// A list by name has the name here too.
-		return a.GetSubresource() == "" && reads(a) && (name == host || follows && selected(a, "metadata.name") == host), "a host reads only its own HostState", nil
+	case dataplane.GroupName + "/hoststates", dataplane.GroupName + "/hostports":
+		return own(host, a), "a host reads only what is its own there, and writes only the status of that", nil
 	case dataplane.GroupName + "/tunnelhosts", record.GroupName + "/histories":
 		return a.GetSubresource() == "" && reads(a), "a host only reads it", nil
 	case dataplane.GroupName + "/vpcstates", dataplane.GroupName + "/endpoints", dataplane.GroupName + "/groupstates", dataplane.GroupName + "/balancerstates":

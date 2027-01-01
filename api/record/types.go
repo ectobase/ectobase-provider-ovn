@@ -73,8 +73,8 @@ type InterfaceRecordList struct {
 
 // ClaimSpec is one address or number, and who has it.
 type ClaimSpec struct {
-	// Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePublic
-	// for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector
+	// Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePorts
+	// for those of the ports in the switch public, ScopePublic for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector
 	// spec.scope).
 	Scope string
 	// Value is the address or the number.
@@ -140,4 +140,58 @@ type HistoryList struct {
 	metav1.ListMeta
 
 	Items []History
+}
+
+// AddressPiece is a piece of a public address, for as long as nobody else may have its ports.
+type AddressPiece struct {
+	// First is the first port, and Ports how many there are (dataplane.HostPiece).
+	First int32
+	Ports int32
+	// Giving is the number of this giving.
+	Giving int64
+	// Host is the name of the TunnelHost that has it, or had it last.
+	Host string
+	// Endpoint is the UID of the NetworkInterface that has it, or had it last.
+	Endpoint types.UID
+	// Waits: the host said that it is closed, or was deleted. Outside, somebody may still answer to it, so it goes only some time
+	// later. There is no time here, as clocks need not agree: a controller that starts anew waits the whole time again.
+	// Until then only the same interface gets it on the same host, by another giving.
+	Waits bool
+}
+
+// AddressPortsSpec is who has which ports of a public address.
+type AddressPortsSpec struct {
+	// Address is the public address.
+	Address string
+	// Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a
+	// NATGateway. They cannot be changed: for somebody else the last piece has to be gone, and this object with it.
+	Owner  string
+	Object string
+	// Given is the number of the last giving. It begins anywhere, so that one that somebody still has from an earlier
+	// object of this name does not come again.
+	Given int64
+	// Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free.
+	Pieces []AddressPiece
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddressPorts is the provider's own record of a public address that several interfaces share by its ports. It decides, and the
+// HostPorts follow from it. It is one object for each address, as pieces have different sizes: so two that overlap are one
+// write that fails, also if two controllers believe that they lead. Its name is that of the address (AddressPortsName).
+type AddressPorts struct {
+	metav1.TypeMeta
+	metav1.ObjectMeta
+
+	Spec AddressPortsSpec
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// AddressPortsList is a list of AddressPorts.
+type AddressPortsList struct {
+	metav1.TypeMeta
+	metav1.ListMeta
+
+	Items []AddressPorts
 }

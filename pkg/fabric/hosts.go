@@ -66,6 +66,9 @@ func (b *Backend) hear(hs *dataplanev1alpha1.HostState) (until time.Time) {
 	return s.at.Add(b.cfg.ContactTimeout)
 }
 
+// Contact says whether the host gave a sign of life within ContactTimeout.
+func (b *Backend) Contact(hs *dataplanev1alpha1.HostState) bool { return b.contact(hs) }
+
 // contact says whether the host gave a sign of life within ContactTimeout.
 func (b *Backend) contact(hs *dataplanev1alpha1.HostState) bool {
 	return b.cfg.Clock.Now().Before(b.hear(hs)) && !hs.Status.RenewTime.IsZero()
@@ -154,6 +157,9 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 	if err := b.leading(); err != nil {
 		return 0, err
 	}
+	if _, _, host := dataplane.SplitHostName(name); !host {
+		return 0, nil // a forwarder (SetForwarder)
+	}
 	key := client.ObjectKey{Name: name}
 	hs := &dataplanev1alpha1.HostState{}
 	if err := b.cfg.Client.Get(ctx, key, hs); apierrors.IsNotFound(err) {
@@ -186,6 +192,14 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 	case err != nil:
 		return 0, err
 	}
+	if th.Name != "" && th.Spec.Number == 0 { // from before there were numbers
+		if th.Spec.Number, err = b.number(ctx, hs); err != nil {
+			return 0, err
+		}
+		if th.Spec.Number != 0 {
+			return 0, b.cfg.Client.Update(ctx, th) // and that comes as an event
+		}
+	}
 	if err := b.order(ctx, hs, th, open); err != nil {
 		return 0, err
 	}
@@ -197,6 +211,8 @@ func (b *Backend) ReconcileHost(ctx context.Context, name string) (time.Duration
 		return after, b.takeBack(ctx, hs, th)
 	}
 	if a := hs.Status.TunnelAddress; th.Name != "" && a != "" && a != th.Spec.Address && b.contact(hs) {
+		b.addresses.Lock()
+		defer b.addresses.Unlock()
 		if err := b.addressFree(ctx, name, a); err != nil {
 			return after, err
 		}
@@ -257,11 +273,24 @@ func (b *Backend) newHost(ctx context.Context, hs *dataplanev1alpha1.HostState) 
 	if a == "" {
 		return &dataplanev1alpha1.TunnelHost{}, nil // it did not say yet
 	}
+	number, err := b.number(ctx, hs)
+	if err != nil {
+		return nil, err
+	}
+	b.addresses.Lock()
+	defer b.addresses.Unlock()
 	if err := b.addressFree(ctx, hs.Name, a); err != nil {
 		return nil, err
 	}
-	th := &dataplanev1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: hs.Name}, Spec: dataplanev1alpha1.TunnelHostSpec{Address: a, DroppedFor: []string{string(hs.UID)}}}
+	th := &dataplanev1alpha1.TunnelHost{ObjectMeta: metav1.ObjectMeta{Name: hs.Name}, Spec: dataplanev1alpha1.TunnelHostSpec{Address: a, Number: number, DroppedFor: []string{string(hs.UID)}}}
 	return th, b.cfg.Client.Create(ctx, th)
+}
+
+func (b *Backend) number(ctx context.Context, hs *dataplanev1alpha1.HostState) (int32, error) {
+	if b.cfg.Number == nil {
+		return 0, nil
+	}
+	return b.cfg.Number(ctx, hs)
 }
 
 // addressFree refuses an address that another host has: who drops one would drop both.
@@ -276,7 +305,7 @@ func (b *Backend) addressFree(ctx context.Context, name, address string) error {
 	}
 	for _, th := range all.Items {
 		if a, err := netip.ParseAddr(th.Spec.Address); err == nil && a == want && th.Name != name {
-			return fmt.Errorf("host %s says that it has the tunnel address %s, which is that of host %s", name, address, th.Name)
+			return fmt.Errorf("%s says that it has the tunnel address %s, which is that of %s", name, address, th.Name)
 		}
 	}
 	return nil
@@ -378,6 +407,8 @@ func (b *Backend) takeBack(ctx context.Context, hs *dataplanev1alpha1.HostState,
 	th = th.DeepCopy()
 	th.Spec.DroppedFor = nil
 	if a := hs.Status.TunnelAddress; a != "" && a != th.Spec.Address {
+		b.addresses.Lock()
+		defer b.addresses.Unlock()
 		if err := b.addressFree(ctx, th.Name, a); err != nil {
 			return err
 		}

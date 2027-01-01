@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -27,6 +29,8 @@ import (
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/claims"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/fabric"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
 const (
@@ -35,6 +39,9 @@ const (
 	kindInterface = ovnv1alpha1.KindNetworkInterface
 	kindAddress   = "IPAddress"
 	kindBalancer  = "LoadBalancer"
+	kindGateway   = "NATGateway"
+	kindForwarder = "Forwarder"
+	kindHost      = "TunnelHost"
 )
 
 // again is how soon something is looked at again whose end no event tells, and unready how soon what
@@ -64,6 +71,9 @@ const (
 	refuses   = "status.refused" // the BalancerStates whose connections a host refuses
 	byTarget  = "spec.targets"   // the Endpoints that a BalancerState has
 	onHost    = "spec.place.host"
+	isA       = "spec.forwarder" // the TunnelHosts of a Forwarder, and with "" all that are one
+	atHost    = "spec.host"      // the Forwarders of a host
+	byType    = "spec.type"
 )
 
 // network has what the controllers of the users' objects share.
@@ -80,6 +90,17 @@ type network struct {
 	plugin     string
 	mtu        int32
 	log        *slog.Logger
+
+	// Of dedicated NAT. ports says how many a VM gets, and how long they wait. served: the VMs have their places (restore).
+	backend *fabric.Backend
+	book    *book
+	tables  *tables
+	ports   nat.Config
+	served  atomic.Bool
+	leaving sync.Map // since when a Forwarder is gone, by its name
+	// identity has the Lease while this process leads. No name: there is no election.
+	lease    client.ObjectKey
+	identity string
 }
 
 // index adds the indexes that c needs.
@@ -125,6 +146,15 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 		{&ovnv1alpha1.NetworkInterface{}, inGroup, func(o client.Object) []string { return o.(*ovnv1alpha1.NetworkInterface).Spec.SecurityGroups }},
 		{&ovnv1alpha1.SecurityGroup{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.SecurityGroup).Spec.VPCRef.Name} }},
 		{&ovnv1alpha1.NATGateway{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name} }},
+		{&ovnv1alpha1.NATGateway{}, byType, func(o client.Object) []string { return []string{string(o.(*ovnv1alpha1.NATGateway).Spec.Type)} }},
+		{&ovnv1alpha1.NATGateway{}, byName, func(o client.Object) []string { return o.(*ovnv1alpha1.NATGateway).Spec.Addresses }},
+		{&ovnv1alpha1.Forwarder{}, atHost, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.Forwarder).Spec.Host} }},
+		{&dataplanev1alpha1.TunnelHost{}, isA, func(o client.Object) []string {
+			if f := o.(*dataplanev1alpha1.TunnelHost).Spec.Forwarder; f != "" {
+				return []string{f, ""}
+			}
+			return nil
+		}},
 		{&ovnv1alpha1.SecurityGroup{}, byPeer, func(o client.Object) []string {
 			g, names := o.(*ovnv1alpha1.SecurityGroup).Spec, sets.New[string]()
 			add := func(p ovnv1alpha1.Peer) {
@@ -242,6 +272,8 @@ const (
 	reasonNoTarget  = "NoTarget"
 	reasonUnhealthy = "NoHealthyTarget"
 	reasonAvailable = "Available"
+	// reasonNoForwarder: nothing passes on what goes to the outside or comes from there.
+	reasonNoForwarder = string(dataplanev1alpha1.WayOutNoForwarder)
 )
 
 // ready sets the condition Ready by err: nil, or a why. It returns any other error.

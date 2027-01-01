@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -28,11 +29,15 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,6 +58,7 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/claims"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/fabric"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
 // The defaults.
@@ -61,6 +67,9 @@ const (
 	// DefaultMTU fits hosts whose network has 1500: Geneve takes 58 bytes, and 78 over IPv6.
 	DefaultMTU = 1422
 )
+
+// DefaultNAT is how dedicated NAT gives out ports.
+var DefaultNAT = nat.Config{StartPorts: nat.DefaultConfig.StartPorts, MaxPorts: nat.DefaultConfig.MaxPorts, Wait: nat.DefaultConfig.Wait}
 
 // LeaderElectionID is the name of the Lease of the leader, in the provider's own API.
 const LeaderElectionID = "ectobase-ovn-controller"
@@ -77,6 +86,8 @@ type Options struct {
 	MTU int32
 	// CloseTimeout and ContactTimeout are those of fabric.Config.
 	CloseTimeout, ContactTimeout time.Duration
+	// NAT is how dedicated NAT gives out ports: StartPorts, MaxPorts and Wait. The rest of it is for the hosts.
+	NAT nat.Config
 	// ResyncInterval is that of core's networkprovider.
 	ResyncInterval time.Duration
 	// ProviderLeaseNamespace is where core looks for the Lease of the provider, in central.
@@ -101,6 +112,9 @@ func (o *Options) complete() error {
 	}
 	if o.MTU == 0 {
 		o.MTU = DefaultMTU
+	}
+	if o.NAT.StartPorts == 0 {
+		o.NAT = DefaultNAT
 	}
 	for s, def := range map[*string]string{&o.Namespace: DefaultNamespace, &o.MetricsBindAddress: "0", &o.HealthProbeBindAddress: "0"} {
 		if *s == "" {
@@ -152,10 +166,23 @@ func Run(ctx context.Context, o Options) error {
 	}
 	ctrl.SetLogger(logr.FromSlogHandler(o.Log.Handler()))
 	scheme := Scheme()
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	identity, lease := host+"_"+string(uuid.NewUUID()), client.ObjectKey{Namespace: o.Namespace, Name: LeaderElectionID}
+	elect := rest.AddUserAgent(o.Config, "leader-election")
+	elect.Timeout = 5 * time.Second // half the time in which it has to renew the Lease, as controller-runtime has it
+	leases, err := coordinationv1client.NewForConfig(elect)
+	if err != nil {
+		return err
+	}
 	m, err := ctrl.NewManager(o.Config, ctrl.Options{
 		Scheme: scheme, MapperProvider: kinds, Metrics: metricsserver.Options{BindAddress: o.MetricsBindAddress}, HealthProbeBindAddress: o.HealthProbeBindAddress,
-		LeaderElection: !o.DisableLeaderElection, LeaderElectionID: LeaderElectionID, LeaderElectionNamespace: o.Namespace, LeaderElectionReleaseOnCancel: true,
-		Controller: config.Controller{SkipNameValidation: ptr.To(true)}, // tests run more than one
+		LeaderElection: !o.DisableLeaderElection, LeaderElectionReleaseOnCancel: true,
+		// Our own, as the network has to know whether it still has it (leads).
+		LeaderElectionResourceLockInterface: &resourcelock.LeaseLock{LeaseMeta: metav1.ObjectMeta{Namespace: lease.Namespace, Name: lease.Name}, Client: leases, LockConfig: resourcelock.ResourceLockConfig{Identity: identity}},
+		Controller:                          config.Controller{SkipNameValidation: ptr.To(true)}, // tests run more than one
 	})
 	if err != nil {
 		return err
@@ -167,15 +194,20 @@ func Run(ctx context.Context, o Options) error {
 	l := &leader{Options: o, scheme: scheme, m: m, cells: providercell.New(o.Cells), there: &centralCells{}}
 	c, live := m.GetClient(), m.GetAPIReader()
 	l.hosts = &hosts{c: c, central: fromCentral, grants: newGrants(), cells: l.cells, log: o.Log}
-	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, mtu: o.MTU, log: o.Log}
+	l.network = &network{c: c, live: live, central: fromCentral, grants: l.hosts.grants, machines: &machines{}, namespaces: &namespaces{}, plugin: o.Plugin, mtu: o.MTU, log: o.Log,
+		book: newBook(c, live), tables: &tables{log: o.Log}, ports: o.NAT}
 	l.backend, err = fabric.New(fabric.Config{Client: c, Live: live, Groups: l.network.groupsOf, CloseTimeout: o.CloseTimeout, ContactTimeout: o.ContactTimeout, Wait: 2 * time.Second, Log: o.Log.With("component", "backend"),
 		CellName: func(uid string) (string, bool) { name := l.hosts.cellName(types.UID(uid)); return name, name != "" },
 		Machines: func(ctx context.Context) (map[string]bool, error) { return machineUIDs(ctx, fromCentral) },
+		Number:   l.network.hostNumber,
 	})
 	if err != nil {
 		return err
 	}
-	l.hosts.forget = l.backend.ForgetHost
+	l.hosts.forget, l.network.backend = l.backend.ForgetHost, l.backend
+	if !o.DisableLeaderElection {
+		l.network.lease, l.network.identity = lease, identity
+	}
 	l.network.claims = claims.New(claims.Config{Client: c, Live: live, Used: l.network.claimUsed, Waiting: l.backend.Waiting, CatchUp: l.hosts.catchUp})
 	l.restore = &restore{network: l.network, c: c, live: live, central: fromCentral, backend: l.backend.Restore, plugin: o.Plugin, log: o.Log}
 	i := m.GetFieldIndexer()
@@ -193,6 +225,10 @@ func (l *leader) Start(ctx context.Context) error {
 	if err != nil {
 		return nil // ctx is done
 	}
+	if err := errors.Join(l.network.book.load(ctx), l.network.tables.load(ctx, l.network.live)); err != nil {
+		return err
+	}
+	l.network.served.Store(served)
 	if err := l.network.controllers(l.m, l.hosts, l.there); err != nil {
 		return err
 	}
@@ -205,9 +241,14 @@ func (l *leader) Start(ctx context.Context) error {
 	defer all.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if !served {
-		all.Go(func() { l.restore.open(ctx, placed) })
-	}
+	all.Go(func() {
+		if !served {
+			l.restore.open(ctx, placed)
+			l.network.served.Store(ctx.Err() == nil)
+		}
+		l.network.tables.end(ctx) // a forwarder too reads nothing before it is served
+		l.network.book.news.tell([]string{everything})
+	})
 	g, plugin := l.network.grants, l.Plugin
 	all.Go(func() {
 		follow(ctx, l.Log, "central", l.scheme, []func() watched{

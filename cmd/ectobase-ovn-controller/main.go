@@ -104,6 +104,10 @@ func run(ctx context.Context, fs *flag.FlagSet, args []string) error {
 	fs.DurationVar(&o.CloseTimeout, "close-timeout", 30*time.Second, "How long a host has to close the port of a VM that left, before the others drop it.")
 	fs.DurationVar(&o.ContactTimeout, "contact-timeout", 10*time.Second, "How long after its last sign of life a host gets no VM.")
 	fs.DurationVar(&o.ResyncInterval, "resync-interval", 10*time.Second, "How often the grants of the VMs are looked at again.")
+	o.NAT = controller.DefaultNAT
+	fs.IntVar(&o.NAT.StartPorts, "nat-start-ports", o.NAT.StartPorts, "Dedicated NAT, which is not offered yet: how many ports each interface of a VM gets at first, a power of two from 64 to 4096. When half of them are in use for one destination, it gets as many again as it has.")
+	fs.IntVar(&o.NAT.MaxPorts, "nat-max-ports", o.NAT.MaxPorts, "Dedicated NAT, which is not offered yet: how many it can have at most, for each address family.")
+	fs.DurationVar(&o.NAT.Wait, "nat-wait", o.NAT.Wait, "Dedicated NAT, which is not offered yet: how long nobody else gets ports that are closed. An answer that comes later than that can reach the next VM that has them.")
 	fs.StringVar(&o.ProviderLeaseNamespace, "provider-lease-namespace", runtimev1alpha1.DefaultProviderLeaseNamespace, "Namespace in central where core looks for the Lease of the provider.")
 	fs.StringVar(&o.Namespace, "namespace", controller.DefaultNamespace, "Namespace of the Lease of the leader, in the provider's own API.")
 	elect := fs.Bool("leader-elect", true, "Elect a leader. Only it works.")
@@ -120,6 +124,10 @@ func run(ctx context.Context, fs *flag.FlagSet, args []string) error {
 		return usage{errors.New("--api-kubeconfig is required")}
 	case *mtu < 1280 || *mtu > 65535:
 		return usage{fmt.Errorf("--mtu %d: want 1280, the least that IPv6 allows, to 65535", *mtu)}
+	case o.NAT.CheckSizes() != nil:
+		return usage{fmt.Errorf("--nat-start-ports and --nat-max-ports: %w", o.NAT.CheckSizes())}
+	case o.NAT.Wait <= 0:
+		return usage{fmt.Errorf("--nat-wait %v: it has to be more than 0", o.NAT.Wait)}
 	case o.CloseTimeout <= 0 || o.ContactTimeout <= 0 || o.ResyncInterval <= 0:
 		return usage{errors.New("--close-timeout, --contact-timeout and --resync-interval have to be more than 0")}
 	case o.Cells.CertificateDir == "" || o.Cells.KnownCells == "" || o.Cells.ConfigMap.Name == "":

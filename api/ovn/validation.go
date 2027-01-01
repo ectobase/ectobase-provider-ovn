@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -45,6 +46,8 @@ const (
 	MaxRules  = 200 // of a group, in each direction
 	MaxPorts  = 50  // of a rule
 	MaxRanges = 100 // of a pool
+	// MaxNATAddresses is how many public addresses a NATGateway may have.
+	MaxNATAddresses = 64
 
 	MaxBalancerPorts = 16  // of a load balancer
 	MaxTargets       = 250 // of a load balancer. The rest of those that it selects get nothing
@@ -284,15 +287,15 @@ func (o *NetworkInterface) SelectableFields() fields.Set {
 func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
 	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
 	errs = append(errs, validateGroups(o.Spec.SecurityGroups)...)
-	return append(errs, validateAddressNames(o.Spec.Addresses)...)
+	return append(errs, validateAddressNames(o.Spec.Addresses, 2)...)
 }
 
 // validateAddressNames checks the names of IPAddresses: one of each family at most.
-func validateAddressNames(names []string) field.ErrorList {
+func validateAddressNames(names []string, most int) field.ErrorList {
 	var errs field.ErrorList
 	p := specPath.Child("addresses")
-	if n := len(names); n > 2 {
-		errs = append(errs, field.TooMany(p, n, 2))
+	if n := len(names); n > most {
+		return append(errs, field.TooMany(p, n, most))
 	}
 	for i, name := range names {
 		for _, msg := range validation.IsDNS1123Subdomain(name) {
@@ -491,7 +494,7 @@ func (o *LoadBalancer) Validate(context.Context) field.ErrorList {
 	for _, msg := range validation.IsDNS1123Label(o.Name) { // its IPAddresses have it in their names
 		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
 	}
-	errs = append(errs, validateAddressNames(o.Spec.Addresses)...)
+	errs = append(errs, validateAddressNames(o.Spec.Addresses, 2)...)
 	errs = append(errs, ValidateBalancerPorts(o.Spec.Ports, specPath.Child("ports"))...)
 	targets := specPath.Child("targets")
 	if s := o.Spec.Targets; len(s.MatchLabels) == 0 && len(s.MatchExpressions) == 0 {
@@ -560,22 +563,45 @@ func (o *NATGateway) SelectableFields() fields.Set {
 // Validate checks a NATGateway alone, and not whether its VPC is there or has another one.
 func (o *NATGateway) Validate(context.Context) field.ErrorList {
 	errs, p := validateRef(o.Spec.VPCRef, specPath.Child("vpcRef")), specPath.Child("type")
-	switch o.Spec.Type {
-	case NATGatewayShared:
-	case "":
-		errs = append(errs, field.Required(p, "Shared"))
-	default:
-		errs = append(errs, field.NotSupported(p, o.Spec.Type, []NATGatewayType{NATGatewayShared}))
+	types := []NATGatewayType{NATGatewayShared}
+	if OffersDedicatedNAT {
+		types = append(types, NATGatewayDedicated)
 	}
-	return errs
+	switch t := o.Spec.Type; {
+	case t == "":
+		return append(errs, field.Required(p, "Shared"))
+	case !slices.Contains(types, t):
+		return append(errs, field.NotSupported(p, t, types))
+	}
+	addresses, drain := specPath.Child("addresses"), specPath.Child("drainSeconds")
+	if o.Spec.Type == NATGatewayShared {
+		const why = "only the type Dedicated has it"
+		if len(o.Spec.Addresses) > 0 {
+			errs = append(errs, field.Forbidden(addresses, why))
+		}
+		if o.Spec.DrainSeconds != nil {
+			errs = append(errs, field.Forbidden(drain, why))
+		}
+		return errs
+	}
+	if len(o.Spec.Addresses) == 0 {
+		errs = append(errs, field.Required(addresses, "the names of IPAddresses of an AddressPool"))
+	}
+	if s := o.Spec.DrainSeconds; s != nil && (*s < 0 || *s > 86400) {
+		errs = append(errs, field.Invalid(drain, *s, "must be from 0 to 86400"))
+	}
+	return append(errs, validateAddressNames(o.Spec.Addresses, MaxNATAddresses)...)
 }
 
-// ValidateUpdate lets nothing change.
+// ValidateUpdate lets the addresses and drainSeconds change.
 func (o *NATGateway) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
 	errs, was := o.Validate(ctx), old.(*NATGateway).Spec
 	errs = append(errs, apivalidation.ValidateImmutableField(o.Spec.VPCRef, was.VPCRef, specPath.Child("vpcRef"))...)
 	return append(errs, apivalidation.ValidateImmutableField(o.Spec.Type, was.Type, specPath.Child("type"))...)
 }
+
+// OffersDedicatedNAT says whether a NATGateway may be Dedicated. Nothing passes packets on for one yet. Tests of what is there set it.
+var OffersDedicatedNAT = false
 
 // PrepareForCreate drops a status: only the provider writes one. The pool stays until every address was given back.
 func (o *AddressPool) PrepareForCreate(context.Context) { o.Status = AddressPoolStatus{}; inUse(o) }
@@ -618,4 +644,53 @@ func (o *AddressPool) Validate(context.Context) field.ErrorList {
 // ValidateUpdate lets all of it change.
 func (o *AddressPool) ValidateUpdate(ctx context.Context, _ runtime.Object) field.ErrorList {
 	return o.Validate(ctx)
+}
+
+// PrepareForCreate drops a status: only the forwarder writes one.
+func (o *Forwarder) PrepareForCreate(context.Context) { o.Status = ForwarderStatus{} }
+
+// Validate checks a Forwarder alone, and not whether another one is at the same place.
+func (o *Forwarder) Validate(context.Context) field.ErrorList {
+	var errs field.ErrorList
+	for _, msg := range validation.IsDNS1123Label(o.Name) {
+		errs = append(errs, field.Invalid(field.NewPath("metadata", "name"), o.Name, msg))
+	}
+	s := o.Spec
+	switch {
+	case s.Address == "" && s.Host == "":
+		errs = append(errs, field.Required(specPath, "address or host"))
+	case s.Address != "" && s.Host != "":
+		errs = append(errs, field.Invalid(specPath, s.Address, "address or host, and not both"))
+	case s.Host != "":
+		if cell, host, _ := strings.Cut(s.Host, "."); cell == "" || host == "" {
+			errs = append(errs, field.Invalid(specPath.Child("host"), s.Host, "must be <cell>.<host>"))
+		}
+	default:
+		p := specPath.Child("address")
+		a, _, err := ParseAddress(s.Address)
+		if err != nil {
+			return append(errs, field.Invalid(p, s.Address, err.Error()))
+		}
+		for _, u := range unroutable {
+			if u.Contains(a) {
+				errs = append(errs, field.Invalid(p, s.Address, fmt.Sprintf("%s cannot be used", u)))
+			}
+		}
+	}
+	return errs
+}
+
+// ValidateUpdate lets nothing change: at another place it is another one.
+func (o *Forwarder) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	errs := append(o.Validate(ctx), apivalidation.ValidateImmutableField(o.Spec, old.(*Forwarder).Spec, specPath)...)
+	if a := o.Status.Applied; a != nil {
+		p := field.NewPath("status", "applied")
+		if a.History == "" {
+			errs = append(errs, field.Required(p.Child("history"), ""))
+		}
+		if _, err := resourceversion.CompareResourceVersion(a.ResourceVersion, a.ResourceVersion); err != nil {
+			errs = append(errs, field.Invalid(p.Child("resourceVersion"), a.ResourceVersion, err.Error()))
+		}
+	}
+	return errs
 }

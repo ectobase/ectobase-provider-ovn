@@ -103,6 +103,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*ClosedPiece)(nil), (*dataplane.ClosedPiece)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_ClosedPiece_To_dataplane_ClosedPiece(a.(*ClosedPiece), b.(*dataplane.ClosedPiece), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.ClosedPiece)(nil), (*ClosedPiece)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_ClosedPiece_To_v1alpha1_ClosedPiece(a.(*dataplane.ClosedPiece), b.(*ClosedPiece), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*Endpoint)(nil), (*dataplane.Endpoint)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_Endpoint_To_dataplane_Endpoint(a.(*Endpoint), b.(*dataplane.Endpoint), scope)
 	}); err != nil {
@@ -173,6 +183,56 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.AddGeneratedConversionFunc((*HostPiece)(nil), (*dataplane.HostPiece)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostPiece_To_dataplane_HostPiece(a.(*HostPiece), b.(*dataplane.HostPiece), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.HostPiece)(nil), (*HostPiece)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_HostPiece_To_v1alpha1_HostPiece(a.(*dataplane.HostPiece), b.(*HostPiece), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostPorts)(nil), (*dataplane.HostPorts)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostPorts_To_dataplane_HostPorts(a.(*HostPorts), b.(*dataplane.HostPorts), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.HostPorts)(nil), (*HostPorts)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_HostPorts_To_v1alpha1_HostPorts(a.(*dataplane.HostPorts), b.(*HostPorts), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostPortsList)(nil), (*dataplane.HostPortsList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostPortsList_To_dataplane_HostPortsList(a.(*HostPortsList), b.(*dataplane.HostPortsList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.HostPortsList)(nil), (*HostPortsList)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_HostPortsList_To_v1alpha1_HostPortsList(a.(*dataplane.HostPortsList), b.(*HostPortsList), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostPortsSpec)(nil), (*dataplane.HostPortsSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostPortsSpec_To_dataplane_HostPortsSpec(a.(*HostPortsSpec), b.(*dataplane.HostPortsSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.HostPortsSpec)(nil), (*HostPortsSpec)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_HostPortsSpec_To_v1alpha1_HostPortsSpec(a.(*dataplane.HostPortsSpec), b.(*HostPortsSpec), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*HostPortsStatus)(nil), (*dataplane.HostPortsStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_HostPortsStatus_To_dataplane_HostPortsStatus(a.(*HostPortsStatus), b.(*dataplane.HostPortsStatus), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.HostPortsStatus)(nil), (*HostPortsStatus)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_HostPortsStatus_To_v1alpha1_HostPortsStatus(a.(*dataplane.HostPortsStatus), b.(*HostPortsStatus), scope)
+	}); err != nil {
+		return err
+	}
 	if err := s.AddGeneratedConversionFunc((*HostState)(nil), (*dataplane.HostState)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_v1alpha1_HostState_To_dataplane_HostState(a.(*HostState), b.(*dataplane.HostState), scope)
 	}); err != nil {
@@ -240,6 +300,16 @@ func RegisterConversions(s *runtime.Scheme) error {
 	}
 	if err := s.AddGeneratedConversionFunc((*dataplane.PortRange)(nil), (*PortRange)(nil), func(a, b interface{}, scope conversion.Scope) error {
 		return Convert_dataplane_PortRange_To_v1alpha1_PortRange(a.(*dataplane.PortRange), b.(*PortRange), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*PortsNeed)(nil), (*dataplane.PortsNeed)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_v1alpha1_PortsNeed_To_dataplane_PortsNeed(a.(*PortsNeed), b.(*dataplane.PortsNeed), scope)
+	}); err != nil {
+		return err
+	}
+	if err := s.AddGeneratedConversionFunc((*dataplane.PortsNeed)(nil), (*PortsNeed)(nil), func(a, b interface{}, scope conversion.Scope) error {
+		return Convert_dataplane_PortsNeed_To_v1alpha1_PortsNeed(a.(*dataplane.PortsNeed), b.(*PortsNeed), scope)
 	}); err != nil {
 		return err
 	}
@@ -524,6 +594,26 @@ func Convert_dataplane_Checked_To_v1alpha1_Checked(in *dataplane.Checked, out *C
 	return autoConvert_dataplane_Checked_To_v1alpha1_Checked(in, out, s)
 }
 
+func autoConvert_v1alpha1_ClosedPiece_To_dataplane_ClosedPiece(in *ClosedPiece, out *dataplane.ClosedPiece, s conversion.Scope) error {
+	*out = *(*dataplane.ClosedPiece)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_ClosedPiece_To_dataplane_ClosedPiece is an autogenerated conversion function.
+func Convert_v1alpha1_ClosedPiece_To_dataplane_ClosedPiece(in *ClosedPiece, out *dataplane.ClosedPiece, s conversion.Scope) error {
+	return autoConvert_v1alpha1_ClosedPiece_To_dataplane_ClosedPiece(in, out, s)
+}
+
+func autoConvert_dataplane_ClosedPiece_To_v1alpha1_ClosedPiece(in *dataplane.ClosedPiece, out *ClosedPiece, s conversion.Scope) error {
+	*out = *(*ClosedPiece)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_ClosedPiece_To_v1alpha1_ClosedPiece is an autogenerated conversion function.
+func Convert_dataplane_ClosedPiece_To_v1alpha1_ClosedPiece(in *dataplane.ClosedPiece, out *ClosedPiece, s conversion.Scope) error {
+	return autoConvert_dataplane_ClosedPiece_To_v1alpha1_ClosedPiece(in, out, s)
+}
+
 func autoConvert_v1alpha1_Endpoint_To_dataplane_Endpoint(in *Endpoint, out *dataplane.Endpoint, s conversion.Scope) error {
 	out.ObjectMeta = in.ObjectMeta
 	if err := Convert_v1alpha1_EndpointSpec_To_dataplane_EndpointSpec(&in.Spec, &out.Spec, s); err != nil {
@@ -680,6 +770,120 @@ func Convert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(in *dataplane.G
 	return autoConvert_dataplane_GroupStateSpec_To_v1alpha1_GroupStateSpec(in, out, s)
 }
 
+func autoConvert_v1alpha1_HostPiece_To_dataplane_HostPiece(in *HostPiece, out *dataplane.HostPiece, s conversion.Scope) error {
+	*out = *(*dataplane.HostPiece)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_HostPiece_To_dataplane_HostPiece is an autogenerated conversion function.
+func Convert_v1alpha1_HostPiece_To_dataplane_HostPiece(in *HostPiece, out *dataplane.HostPiece, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostPiece_To_dataplane_HostPiece(in, out, s)
+}
+
+func autoConvert_dataplane_HostPiece_To_v1alpha1_HostPiece(in *dataplane.HostPiece, out *HostPiece, s conversion.Scope) error {
+	*out = *(*HostPiece)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_HostPiece_To_v1alpha1_HostPiece is an autogenerated conversion function.
+func Convert_dataplane_HostPiece_To_v1alpha1_HostPiece(in *dataplane.HostPiece, out *HostPiece, s conversion.Scope) error {
+	return autoConvert_dataplane_HostPiece_To_v1alpha1_HostPiece(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostPorts_To_dataplane_HostPorts(in *HostPorts, out *dataplane.HostPorts, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_v1alpha1_HostPortsSpec_To_dataplane_HostPortsSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_v1alpha1_HostPortsStatus_To_dataplane_HostPortsStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_v1alpha1_HostPorts_To_dataplane_HostPorts is an autogenerated conversion function.
+func Convert_v1alpha1_HostPorts_To_dataplane_HostPorts(in *HostPorts, out *dataplane.HostPorts, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostPorts_To_dataplane_HostPorts(in, out, s)
+}
+
+func autoConvert_dataplane_HostPorts_To_v1alpha1_HostPorts(in *dataplane.HostPorts, out *HostPorts, s conversion.Scope) error {
+	out.ObjectMeta = in.ObjectMeta
+	if err := Convert_dataplane_HostPortsSpec_To_v1alpha1_HostPortsSpec(&in.Spec, &out.Spec, s); err != nil {
+		return err
+	}
+	if err := Convert_dataplane_HostPortsStatus_To_v1alpha1_HostPortsStatus(&in.Status, &out.Status, s); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Convert_dataplane_HostPorts_To_v1alpha1_HostPorts is an autogenerated conversion function.
+func Convert_dataplane_HostPorts_To_v1alpha1_HostPorts(in *dataplane.HostPorts, out *HostPorts, s conversion.Scope) error {
+	return autoConvert_dataplane_HostPorts_To_v1alpha1_HostPorts(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostPortsList_To_dataplane_HostPortsList(in *HostPortsList, out *dataplane.HostPortsList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]dataplane.HostPorts)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_v1alpha1_HostPortsList_To_dataplane_HostPortsList is an autogenerated conversion function.
+func Convert_v1alpha1_HostPortsList_To_dataplane_HostPortsList(in *HostPortsList, out *dataplane.HostPortsList, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostPortsList_To_dataplane_HostPortsList(in, out, s)
+}
+
+func autoConvert_dataplane_HostPortsList_To_v1alpha1_HostPortsList(in *dataplane.HostPortsList, out *HostPortsList, s conversion.Scope) error {
+	out.ListMeta = in.ListMeta
+	out.Items = *(*[]HostPorts)(unsafe.Pointer(&in.Items))
+	return nil
+}
+
+// Convert_dataplane_HostPortsList_To_v1alpha1_HostPortsList is an autogenerated conversion function.
+func Convert_dataplane_HostPortsList_To_v1alpha1_HostPortsList(in *dataplane.HostPortsList, out *HostPortsList, s conversion.Scope) error {
+	return autoConvert_dataplane_HostPortsList_To_v1alpha1_HostPortsList(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostPortsSpec_To_dataplane_HostPortsSpec(in *HostPortsSpec, out *dataplane.HostPortsSpec, s conversion.Scope) error {
+	*out = *(*dataplane.HostPortsSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_HostPortsSpec_To_dataplane_HostPortsSpec is an autogenerated conversion function.
+func Convert_v1alpha1_HostPortsSpec_To_dataplane_HostPortsSpec(in *HostPortsSpec, out *dataplane.HostPortsSpec, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostPortsSpec_To_dataplane_HostPortsSpec(in, out, s)
+}
+
+func autoConvert_dataplane_HostPortsSpec_To_v1alpha1_HostPortsSpec(in *dataplane.HostPortsSpec, out *HostPortsSpec, s conversion.Scope) error {
+	*out = *(*HostPortsSpec)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_HostPortsSpec_To_v1alpha1_HostPortsSpec is an autogenerated conversion function.
+func Convert_dataplane_HostPortsSpec_To_v1alpha1_HostPortsSpec(in *dataplane.HostPortsSpec, out *HostPortsSpec, s conversion.Scope) error {
+	return autoConvert_dataplane_HostPortsSpec_To_v1alpha1_HostPortsSpec(in, out, s)
+}
+
+func autoConvert_v1alpha1_HostPortsStatus_To_dataplane_HostPortsStatus(in *HostPortsStatus, out *dataplane.HostPortsStatus, s conversion.Scope) error {
+	*out = *(*dataplane.HostPortsStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_HostPortsStatus_To_dataplane_HostPortsStatus is an autogenerated conversion function.
+func Convert_v1alpha1_HostPortsStatus_To_dataplane_HostPortsStatus(in *HostPortsStatus, out *dataplane.HostPortsStatus, s conversion.Scope) error {
+	return autoConvert_v1alpha1_HostPortsStatus_To_dataplane_HostPortsStatus(in, out, s)
+}
+
+func autoConvert_dataplane_HostPortsStatus_To_v1alpha1_HostPortsStatus(in *dataplane.HostPortsStatus, out *HostPortsStatus, s conversion.Scope) error {
+	*out = *(*HostPortsStatus)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_HostPortsStatus_To_v1alpha1_HostPortsStatus is an autogenerated conversion function.
+func Convert_dataplane_HostPortsStatus_To_v1alpha1_HostPortsStatus(in *dataplane.HostPortsStatus, out *HostPortsStatus, s conversion.Scope) error {
+	return autoConvert_dataplane_HostPortsStatus_To_v1alpha1_HostPortsStatus(in, out, s)
+}
+
 func autoConvert_v1alpha1_HostState_To_dataplane_HostState(in *HostState, out *dataplane.HostState, s conversion.Scope) error {
 	out.ObjectMeta = in.ObjectMeta
 	if err := Convert_v1alpha1_HostStateSpec_To_dataplane_HostStateSpec(&in.Spec, &out.Spec, s); err != nil {
@@ -832,6 +1036,26 @@ func autoConvert_dataplane_PortRange_To_v1alpha1_PortRange(in *dataplane.PortRan
 // Convert_dataplane_PortRange_To_v1alpha1_PortRange is an autogenerated conversion function.
 func Convert_dataplane_PortRange_To_v1alpha1_PortRange(in *dataplane.PortRange, out *PortRange, s conversion.Scope) error {
 	return autoConvert_dataplane_PortRange_To_v1alpha1_PortRange(in, out, s)
+}
+
+func autoConvert_v1alpha1_PortsNeed_To_dataplane_PortsNeed(in *PortsNeed, out *dataplane.PortsNeed, s conversion.Scope) error {
+	*out = *(*dataplane.PortsNeed)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_v1alpha1_PortsNeed_To_dataplane_PortsNeed is an autogenerated conversion function.
+func Convert_v1alpha1_PortsNeed_To_dataplane_PortsNeed(in *PortsNeed, out *dataplane.PortsNeed, s conversion.Scope) error {
+	return autoConvert_v1alpha1_PortsNeed_To_dataplane_PortsNeed(in, out, s)
+}
+
+func autoConvert_dataplane_PortsNeed_To_v1alpha1_PortsNeed(in *dataplane.PortsNeed, out *PortsNeed, s conversion.Scope) error {
+	*out = *(*PortsNeed)(unsafe.Pointer(in))
+	return nil
+}
+
+// Convert_dataplane_PortsNeed_To_v1alpha1_PortsNeed is an autogenerated conversion function.
+func Convert_dataplane_PortsNeed_To_v1alpha1_PortsNeed(in *dataplane.PortsNeed, out *PortsNeed, s conversion.Scope) error {
+	return autoConvert_dataplane_PortsNeed_To_v1alpha1_PortsNeed(in, out, s)
 }
 
 func autoConvert_v1alpha1_SubnetState_To_dataplane_SubnetState(in *SubnetState, out *dataplane.SubnetState, s conversion.Scope) error {

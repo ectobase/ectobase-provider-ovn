@@ -1,8 +1,9 @@
-# Central's part with certificates and an etcd of the operator's own.
+# Central's part with certificates, an etcd and a CA for forwarders of the operator's own.
 image: {tag: e2e}
 server: https://ovn.example.org
 apiserver:
   service: {type: LoadBalancer}
   etcdServers: [https://etcd.example.org:2379]
   etcdSecret: ovn-etcd
+  forwarderCASecret: ovn-forwarder-ca
 etcd: {enabled: false}

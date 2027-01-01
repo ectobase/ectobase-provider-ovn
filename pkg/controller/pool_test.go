@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -389,7 +390,9 @@ func TestPoolClaimWithoutStatus(t *testing.T) {
 	w.create(one)
 	claims := &recordv1alpha1.ClaimList{}
 	eventually(t, "it has a claim", func() error {
-		if err := w.own.List(t.Context(), claims); err != nil || len(claims.Items) != 1 {
+		err := w.own.List(t.Context(), claims)
+		claims.Items = slices.DeleteFunc(claims.Items, func(c recordv1alpha1.Claim) bool { return c.Spec.Scope != record.ScopePublic }) // the hosts have some too
+		if err != nil || len(claims.Items) != 1 {
 			return fmt.Errorf("%d claims, %w", len(claims.Items), err)
 		}
 		return nil

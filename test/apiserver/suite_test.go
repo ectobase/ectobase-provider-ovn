@@ -6,6 +6,7 @@
 package apiserver_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -45,15 +46,18 @@ const (
 
 // site is a central and the provider, shared by the tests. Each test has objects of its own.
 type site struct {
-	dir, binary string
-	scheme      *runtime.Scheme
-	// CAs of central's front proxy, of the provider, and of the hosts of the cells a and b.
-	front, own, a, b *pkitest.CA
-	frontProxy       pkitest.Pair
-	central          *envtest.Environment
-	admin            *rest.Config // central's administrator
-	etcd             *envtest.Etcd
-	server           *server
+	api string // another package for the API server
+	// controllerPID is that of the last one that leader started.
+	controllerPID int
+	dir, binary   string
+	scheme        *runtime.Scheme
+	// CAs of central's front proxy, of the provider, of the hosts of the cells a and b, and of the forwarders.
+	front, own, a, b, edge *pkitest.CA
+	frontProxy             pkitest.Pair
+	central                *envtest.Environment
+	admin                  *rest.Config // central's administrator
+	etcd                   *envtest.Etcd
+	server                 *server
 }
 
 var env *site
@@ -100,7 +104,7 @@ func (s *site) start() {
 	s.dir, err = os.MkdirTemp("", "ovn-apiserver")
 	check(err)
 	s.binary = filepath.Join(s.dir, "ectobase-ovn-apiserver")
-	out, err := exec.Command("go", "build", "-o", s.binary, "../../cmd/ectobase-ovn-apiserver").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", s.binary, cmp.Or(s.api, "../../cmd/ectobase-ovn-apiserver")).CombinedOutput()
 	if err != nil {
 		panic(string(out))
 	}
@@ -108,7 +112,9 @@ func (s *site) start() {
 	t := &panics{}
 	s.front, s.own, s.a, s.b = pkitest.New(t, "front"), pkitest.New(t, "own"), pkitest.New(t, "cell"), pkitest.New(t, "cell")
 	s.frontProxy = s.front.Issue(t, "front-proxy-client")
+	s.edge = pkitest.New(t, "edge")
 	s.write("controller-ca.pem", s.own.PEM)
+	s.write("forwarder-ca.pem", s.edge.PEM)
 	serving := s.own.Issue(t, "ectobase-ovn-apiserver")
 	s.write("serving.pem", serving.Cert)
 	s.write("serving.key", serving.Key)
@@ -232,7 +238,7 @@ func (s *site) serveAt(t testing.TB, port int, etcd, kubeconfig string) *server 
 	}
 	r.cmd = exec.Command(s.binary, "--etcd-servers="+etcd, "--bind-address=127.0.0.1", "--secure-port="+strconv.Itoa(r.port), "--cert-dir="+s.dir,
 		"--tls-cert-file="+filepath.Join(s.dir, "serving.pem"), "--tls-private-key-file="+filepath.Join(s.dir, "serving.key"),
-		"--controller-ca-file="+filepath.Join(s.dir, "controller-ca.pem"), "--central-kubeconfig="+filepath.Join(s.dir, kubeconfig))
+		"--controller-ca-file="+filepath.Join(s.dir, "controller-ca.pem"), "--forwarder-ca-file="+filepath.Join(s.dir, "forwarder-ca.pem"), "--central-kubeconfig="+filepath.Join(s.dir, kubeconfig))
 	r.cmd.Dir = s.dir // it writes a certificate there before it reads its flags
 	r.cmd.Stdout, r.cmd.Stderr = r.log, r.log
 	if err := r.cmd.Start(); err != nil {

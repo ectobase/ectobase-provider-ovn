@@ -85,7 +85,13 @@ func (o *SecurityGroup) ConvertToTable(context.Context, runtime.Object) (*metav1
 
 // ConvertToTable is what kubectl get shows.
 func (o *NATGateway) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
-	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"VPC", "The VPC that it is of.", o.Spec.VPCRef.Name}, column{"Type", "By which address its VMs get out.", string(o.Spec.Type)})
+	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"VPC", "The VPC that it is of.", o.Spec.VPCRef.Name}, column{"Type", "By which address its VMs get out.", string(o.Spec.Type)},
+		column{"Addresses", "Its own public addresses, by name.", strings.Join(o.Spec.Addresses, ",")})
+}
+
+// ConvertToTable is what kubectl get shows.
+func (o *Forwarder) ConvertToTable(context.Context, runtime.Object) (*metav1.Table, error) {
+	return table(o, &o.ObjectMeta, o.Status.Conditions, column{"Address", "Where it gets the tunnels.", o.Spec.Address}, column{"Host", "Or the host that it is on.", o.Spec.Host})
 }
 
 // ConvertToTable is what kubectl get shows.

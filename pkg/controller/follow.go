@@ -54,12 +54,16 @@ func (t *topic) hear(f func(key string)) {
 }
 
 // events are all keys that there are, and then the changes, for a controller: requests says whom a
-// key is about.
-func (t *topic) events(all func() []string, requests func(key string) []reconcile.Request) source.Source {
+// key is about. It hears of the changes that much later, so that many at once are one.
+func (t *topic) events(all func() []string, requests func(key string) []reconcile.Request, later ...time.Duration) source.Source {
 	return source.Func(func(_ context.Context, q workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
 		hear := func(key string) {
 			for _, r := range requests(key) {
-				q.Add(r)
+				if len(later) > 0 && later[0] > 0 {
+					q.AddAfter(r, later[0])
+				} else {
+					q.Add(r)
+				}
 			}
 		}
 		t.hear(hear)

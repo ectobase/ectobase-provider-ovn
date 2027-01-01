@@ -55,6 +55,7 @@ type world struct {
 	env     *sim.Env
 	dir     string // of the programs, their certificates and their logs
 	own     *pkitest.CA
+	edge    *pkitest.CA      // of the forwarders
 	central client.WithWatch // as central's administrator
 	ours    client.WithWatch // the provider's own API, as the controller
 
@@ -68,15 +69,21 @@ type world struct {
 // start starts the simulator and the provider, with this many replicas of the controller, and flags for each.
 func start(t *testing.T, o sim.Options, replicas int, flags ...string) *world {
 	t.Helper()
+	return startWith(t, "../../cmd/ectobase-ovn-apiserver", o, replicas, flags...)
+}
+
+// startWith is start with another API server.
+func startWith(t *testing.T, api string, o sim.Options, replicas int, flags ...string) *world {
+	t.Helper()
 	bin := os.Getenv("ECTOBASE_SIM_KUBERNETES_BINARIES")
 	if bin == "" {
 		t.Skip("without core's simulator: make test-sim")
 	}
 	t.Parallel() // it mostly waits
-	w := &world{t: t, dir: t.TempDir(), own: pkitest.New(t, "own")}
+	w := &world{t: t, dir: t.TempDir(), own: pkitest.New(t, "own"), edge: pkitest.New(t, "edge")}
 	t.Cleanup(w.keepLogs) // the last one: everything has ended by then
-	for _, name := range []string{"ectobase-ovn-apiserver", "ectobase-ovn-controller"} {
-		if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(w.dir, name), "../../cmd/"+name).CombinedOutput(); err != nil {
+	for name, from := range map[string]string{"ectobase-ovn-apiserver": api, "ectobase-ovn-controller": "../../cmd/ectobase-ovn-controller"} {
+		if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(w.dir, name), from).CombinedOutput(); err != nil {
 			t.Fatalf("%v\n%s", err, out)
 		}
 	}
@@ -244,7 +251,7 @@ func (w *world) startAPI() {
 	port := w.port()
 	w.api = w.program("apiserver", filepath.Join(w.dir, "ectobase-ovn-apiserver"), "--etcd-servers="+w.etcdURL(), "--bind-address=127.0.0.1", "--secure-port="+port,
 		"--cert-dir="+w.dir, "--tls-cert-file="+w.file("serving.pem", serving.Cert), "--tls-private-key-file="+w.file("serving.key", serving.Key),
-		"--controller-ca-file="+w.file("own-ca.pem", w.own.PEM), "--central-kubeconfig="+filepath.Join(w.env.Dir(), "central.kubeconfig"))
+		"--controller-ca-file="+w.file("own-ca.pem", w.own.PEM), "--forwarder-ca-file="+w.file("edge-ca.pem", w.edge.PEM), "--central-kubeconfig="+filepath.Join(w.env.Dir(), "central.kubeconfig"))
 
 	k := clientcmdapi.NewConfig()
 	k.Clusters["own"] = &clientcmdapi.Cluster{Server: "https://127.0.0.1:" + port, CertificateAuthorityData: w.own.PEM}

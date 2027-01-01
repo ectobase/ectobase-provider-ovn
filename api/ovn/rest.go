@@ -289,3 +289,36 @@ func (o *AddressPool) SpecChanged(old runtime.Object) bool {
 	was, ok := old.(*AddressPool)
 	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
 }
+
+var (
+	_ resource.Object      = &Forwarder{}
+	_ rest.Validater       = &Forwarder{}
+	_ rest.ValidateUpdater = &Forwarder{}
+)
+
+// GetObjectMeta returns the metadata.
+func (o *Forwarder) GetObjectMeta() *metav1.ObjectMeta { return &o.ObjectMeta }
+
+// NamespaceScoped says whether it is in a namespace.
+func (o *Forwarder) NamespaceScoped() bool { return false }
+
+// New returns an empty one.
+func (o *Forwarder) New() runtime.Object { return &Forwarder{} }
+
+// NewList returns an empty list.
+func (o *Forwarder) NewList() runtime.Object { return &ForwarderList{} }
+
+// GetSingularName is the name of one.
+func (o *Forwarder) GetSingularName() string { return "forwarder" }
+
+// GetGroupResource is its resource.
+func (o *Forwarder) GetGroupResource() schema.GroupResource { return groupResource("forwarders") }
+
+// CopyStatusTo keeps the status when the spec is written, and the other way round.
+func (o *Forwarder) CopyStatusTo(obj runtime.Object) { obj.(*Forwarder).Status = o.Status }
+
+// SpecChanged counts metadata.generation, which a condition says it is about.
+func (o *Forwarder) SpecChanged(old runtime.Object) bool {
+	was, ok := old.(*Forwarder)
+	return !ok || !equality.Semantic.DeepEqual(o.Spec, was.Spec)
+}

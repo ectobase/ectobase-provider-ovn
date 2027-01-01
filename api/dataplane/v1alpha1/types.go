@@ -27,8 +27,13 @@ type VPCStateSpec struct {
 // NATType is how VMs get out of their VPC. For one that a host does not know, nobody gets out there.
 type NATType string
 
-// NATShared is by an address of the host.
-const NATShared NATType = "Shared"
+const (
+	// NATShared is by an address of the host.
+	NATShared NATType = "Shared"
+	// NATDedicated is by the pieces of public addresses that the interface has in the HostPorts of its host, through any forwarder. Without a piece
+	// or a forwarder an interface does not get out, and never by another address.
+	NATDedicated NATType = "Dedicated"
+)
 
 // SubnetState is a subnet as a host needs it. The gateway's addresses and MAC follow from it
 // (Gateway, MAC).
@@ -288,24 +293,47 @@ type BalancerStateList struct {
 	Items []BalancerState `json:"items"`
 }
 
-// TunnelHostSpec is what the other hosts need to know of a host.
+// TunnelHostSpec is what the others need to know of a host or a forwarder.
 type TunnelHostSpec struct {
 	// Address is the one that the host sends from, and gets tunnels at. It does not change
 	// while the host is dropped.
 	Address string `json:"address"`
 	// DroppedFor are the attachments that the host is dropped for: it did not say in time
-	// that it closed them. While there is one, no other host sends to it or takes a packet
+	// that it closed them. While there is one, no other host and no forwarder sends to it or takes a packet
 	// from it. They go all at once, when the host has closed them all and is up to date.
 	// A new host begins with one entry, the UID of its HostState, and gets in the same way.
 	// +optional
 	// +listType=set
 	DroppedFor []string `json:"droppedFor,omitempty"`
+	// Number is that of the host's port in the switch public (PublicNumber), pub0, from FirstPort to LastPort. Its MAC there is
+	// PublicMAC(number), and its link-local address follows from that. Forwarders send there what is for a VM of the host. 0: it has none
+	// yet, or is a forwarder alone, and gets nothing from them. Once it is there it stays.
+	//
+	// No two ports of the switch have the same one, whether it is here or in forwarderNumber. It goes to another machine once this one is
+	// deleted and every host with contact knows. A forwarder that does not know then sends to the new one what is for the old one,
+	// and the new one drops it: a host takes from a forwarder only what belongs to a connection that it knows.
+	// +optional
+	Number int32 `json:"number,omitempty"`
+	// Forwarder is the name of the Forwarder that this is. Empty: it is none. Hosts send what goes to the outside by a public address to all that
+	// are, and take what comes from there only from them.
+	// +optional
+	Forwarder string `json:"forwarder,omitempty"`
+	// ForwarderNumber is as Number that of the forwarder's port there, edge0, and it is there if forwarder is. Hosts send there, and take
+	// what comes from outside only from there. A machine that is both has two ports, as OVN never sends a packet out of the port that it
+	// came from: with one, the host would not reach its own forwarder. If the host is no forwarder any more, only this number goes back.
+	// +optional
+	ForwarderNumber int32 `json:"forwarderNumber,omitempty"`
+	// ForwarderMTU is that of edge0, and is there if forwarder is: the largest packet that fits into the tunnels to the hosts, as VPCState.spec.mtu. A
+	// forwarder reads no VPC, so it learns it here. It can change.
+	// +optional
+	ForwarderMTU int32 `json:"forwarderMTU,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// TunnelHost is a host, for all others. Every host has all of them. Its name is
-// <cell>.<host> (HostName).
+// TunnelHost is a host or a forwarder, for all others. Every host and forwarder has all of them. Its name is
+// <cell>.<host> (HostName), or that of the Forwarder, which has no dot. A host that is a forwarder too has one, by the
+// name of the host.
 type TunnelHost struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -397,6 +425,8 @@ const (
 	WayOutHostAddress WayOutReason = "HostAddress"
 	// WayOutNotOffered: the host has no way out for that family. It is switched off there, or it lacks an address or does not forward.
 	WayOutNotOffered WayOutReason = "NotOffered"
+	// WayOutNoForwarder: its VPC has dedicated NAT, and there is no TunnelHost that is a forwarder.
+	WayOutNoForwarder WayOutReason = "NoForwarder"
 )
 
 // WithoutWayOut is an interface on the host whose VPC has a way out, and that has none itself, or not everywhere.
@@ -443,7 +473,7 @@ type HostStateStatus struct {
 	// +listType=set
 	Closed []string `json:"closed,omitempty"`
 	// Applied is the version up to which everything that the host may read is in effect, in
-	// the kernel too.
+	// the kernel too. Its HostPorts count: what they do not name is closed by then.
 	// +optional
 	Applied *Version `json:"applied,omitempty"`
 	// Ready: the host can take a VM.
@@ -495,4 +525,128 @@ type HostStateList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 
 	Items []HostState `json:"items"`
+}
+
+// PieceState says what a host does with a piece.
+type PieceState string
+
+const (
+	// PieceOpen: the interface opens connections by it.
+	PieceOpen PieceState = "Open"
+	// PieceResting: no new connection uses it, and the open ones go on. Its address was taken from the NATGateway.
+	PieceResting PieceState = "Resting"
+	// PieceClosing: the host closes it now, with every connection that uses it, and says so in status.closed. That is
+	// never taken back.
+	PieceClosing PieceState = "Closing"
+)
+
+// HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these
+// ports until the host said that it closed them, and some time after that.
+type HostPiece struct {
+	// Address is the public address.
+	Address string `json:"address"`
+	// First is the first port, a multiple of ports. For ping it is the ID.
+	First int32 `json:"first"`
+	// Ports is how many there are: a power of two, from 64 to 32768. So a forwarder finds a piece by a port without its last
+	// 6 bits: it has one entry for each 64 ports, whatever the sizes are.
+	Ports int32 `json:"ports"`
+	// Giving is the number of this giving. The same ports may come again with another one: that is another piece, and what
+	// was said of the one before does not count for it. The numbers of two addresses say nothing about each other.
+	Giving int64 `json:"giving"`
+	// Endpoint is the name of the Endpoint of the interface. A forwarder does not need it.
+	Endpoint types.UID `json:"endpoint"`
+	// State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as
+	// the piece is here.
+	State PieceState `json:"state"`
+}
+
+// HostPortsSpec has the pieces of a host. Two of them never overlap.
+type HostPortsSpec struct {
+	// Restored: the pieces are those of a backup, and a forwarder may still have the table from before the restore. The host goes on with
+	// each piece that it has already, also for new connections, and opens none of the others until this is false. It closes what is not
+	// here as always. A forwarder does not look at it.
+	// +optional
+	Restored bool `json:"restored,omitempty"`
+	// +optional
+	// +listType=atomic
+	Pieces []HostPiece `json:"pieces,omitempty"`
+}
+
+// PortsNeed is an interface that needs more ports of a family.
+type PortsNeed struct {
+	// Endpoint is the name of its Endpoint.
+	Endpoint types.UID `json:"endpoint"`
+	// Family is IPv4 or IPv6.
+	Family string `json:"family"`
+	// Has is how many ports of that family the host has open for it. If the provider has given more since, it waits until the host
+	// says something else. So it can be said again and again, and counts once.
+	Has int32 `json:"has"`
+}
+
+// ClosedPiece is a piece that the host closed.
+type ClosedPiece struct {
+	// Address, First and Giving are those of the piece in spec.
+	Address string `json:"address"`
+	First   int32  `json:"first"`
+	Giving  int64  `json:"giving"`
+}
+
+// HostPortsStatus is what the host says of its pieces.
+type HostPortsStatus struct {
+	// Needs are the interfaces that need more: half of what they have is in use for one destination.
+	// +optional
+	// +listType=map
+	// +listMapKey=endpoint
+	// +listMapKey=family
+	Needs []PortsNeed `json:"needs,omitempty"`
+	// Closed are the pieces of spec that are closed, in the kernel too: those that had to be, those that the host closed as they were
+	// empty for some time, those of an interface that does not run there any more, and all of them after the machine was started again.
+	// The host never opens one of them again, whatever spec still says. It takes one out of this list once it is not in spec
+	// any more.
+	// +optional
+	// +listType=atomic
+	Closed []ClosedPiece `json:"closed,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostPorts has the pieces of public addresses that the VMs of a host get out by (NATDedicated). There is one for each host, also
+// for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a
+// HostState is written every few seconds.
+//
+// The host goes by its own one alone:
+//   - It opens a piece that is new here for that interface, and for no other.
+//   - It closes at once what it has and this does not name with the same address, ports, giving and endpoint. That comes before
+//     it says in HostState.status.applied that it is up to the version of this: so whoever reads there that a host has
+//     applied something of this life of the store knows that it has nothing left from another life.
+//   - Without contact it keeps what it has, and says later what it closed.
+//   - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.
+//
+// A forwarder follows all of them, and goes by nothing else to find a host:
+//   - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.
+//   - From a host, it lets out only what has an address and a port of a piece of that host as its source.
+//   - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that
+//     has not yet closed what it had before.
+//   - What it has may be old: then a host drops what is for no connection that it knows. So nobody waits for a forwarder, but for one
+//     time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).
+//   - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner
+//     when its range is taken from the pool.
+type HostPorts struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// +optional
+	Spec HostPortsSpec `json:"spec,omitempty"`
+	// +optional
+	Status HostPortsStatus `json:"status,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+
+// HostPortsList is a list of HostPorts.
+type HostPortsList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+
+	Items []HostPorts `json:"items"`
 }

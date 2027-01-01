@@ -26,13 +26,19 @@ func kinds(*rest.Config, *http.Client) (meta.RESTMapper, error) {
 	// The mapper would guess "natgatewaies".
 	users := ovnv1alpha1.SchemeGroupVersion
 	m.AddSpecific(users.WithKind("NATGateway"), users.WithResource("natgateways"), users.WithResource("natgateway"), meta.RESTScopeNamespace)
-	m.Add(users.WithKind("AddressPool"), meta.RESTScopeRoot)
+	for _, kind := range []string{"AddressPool", "Forwarder"} {
+		m.Add(users.WithKind(kind), meta.RESTScopeRoot)
+	}
 	for _, kind := range []string{"VPCState", "Endpoint", "GroupState", "BalancerState", "TunnelHost", "HostState"} {
 		m.Add(dataplanev1alpha1.SchemeGroupVersion.WithKind(kind), meta.RESTScopeRoot)
 	}
 	for _, kind := range []string{"InterfaceRecord", "Claim", "History", "ClientCA"} {
 		m.Add(recordv1alpha1.SchemeGroupVersion.WithKind(kind), meta.RESTScopeRoot)
 	}
+	// These are plural already.
+	ports, addresses := dataplanev1alpha1.SchemeGroupVersion, recordv1alpha1.SchemeGroupVersion
+	m.AddSpecific(ports.WithKind("HostPorts"), ports.WithResource("hostports"), ports.WithResource("hostports"), meta.RESTScopeRoot)
+	m.AddSpecific(addresses.WithKind("AddressPorts"), addresses.WithResource("addressports"), addresses.WithResource("addressports"), meta.RESTScopeRoot)
 	m.Add(coordinationv1.SchemeGroupVersion.WithKind("Lease"), meta.RESTScopeNamespace)
 	return m, nil
 }

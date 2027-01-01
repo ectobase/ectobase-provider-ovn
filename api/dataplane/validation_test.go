@@ -30,7 +30,7 @@ func TestMAC(t *testing.T) {
 	}{
 		{FirstNumber, RouterPort, "02:0f:42:40:00:01"},
 		{FirstNumber + 1, FirstPort, "02:0f:42:41:00:02"},
-		{LastNumber, LastPort, "02:ff:00:00:7f:ff"},
+		{LastNumber, LastPort, "02:fe:ff:ff:7f:ff"},
 	} {
 		got := MAC(c.subnet, c.port)
 		if got != c.want {
@@ -75,7 +75,8 @@ func TestVPCState(t *testing.T) {
 		"no range":              {func(s *VPCStateSpec) { s.Subnets[0].IPv4 = "" }, "spec.subnets[0]"},
 		"a bad range":           {func(s *VPCStateSpec) { s.Subnets[0].IPv4 = "10.0.1.1/24" }, "spec.subnets[0].ipv4"},
 		"a way out":             {func(s *VPCStateSpec) { s.NAT = NATShared }, ""},
-		"a way out unknown":     {func(s *VPCStateSpec) { s.NAT = "Dedicated" }, "spec.nat: Unsupported"},
+		"another way out":       {func(s *VPCStateSpec) { s.NAT = NATDedicated }, ""},
+		"a way out unknown":     {func(s *VPCStateSpec) { s.NAT = "Other" }, "spec.nat: Unsupported"},
 		"too small an MTU":      {func(s *VPCStateSpec) { s.MTU = 1000 }, "spec.mtu"},
 	} {
 		t.Run(name, func(t *testing.T) {

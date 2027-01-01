@@ -31,6 +31,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.Check{}.OpenAPIModelName():                     schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Check(ref),
 		v1alpha1.CheckSource{}.OpenAPIModelName():               schema_ectobase_provider_ovn_api_dataplane_v1alpha1_CheckSource(ref),
 		v1alpha1.Checked{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Checked(ref),
+		v1alpha1.ClosedPiece{}.OpenAPIModelName():               schema_ectobase_provider_ovn_api_dataplane_v1alpha1_ClosedPiece(ref),
 		v1alpha1.Endpoint{}.OpenAPIModelName():                  schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Endpoint(ref),
 		v1alpha1.EndpointList{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointList(ref),
 		v1alpha1.EndpointSpec{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_dataplane_v1alpha1_EndpointSpec(ref),
@@ -38,6 +39,11 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.GroupState{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupState(ref),
 		v1alpha1.GroupStateList{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateList(ref),
 		v1alpha1.GroupStateSpec{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateSpec(ref),
+		v1alpha1.HostPiece{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref),
+		v1alpha1.HostPorts{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPorts(ref),
+		v1alpha1.HostPortsList{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPortsList(ref),
+		v1alpha1.HostPortsSpec{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPortsSpec(ref),
+		v1alpha1.HostPortsStatus{}.OpenAPIModelName():           schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPortsStatus(ref),
 		v1alpha1.HostState{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostState(ref),
 		v1alpha1.HostStateList{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateList(ref),
 		v1alpha1.HostStateSpec{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateSpec(ref),
@@ -45,6 +51,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		v1alpha1.LeftOut{}.OpenAPIModelName():                   schema_ectobase_provider_ovn_api_dataplane_v1alpha1_LeftOut(ref),
 		v1alpha1.Place{}.OpenAPIModelName():                     schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Place(ref),
 		v1alpha1.PortRange{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_PortRange(ref),
+		v1alpha1.PortsNeed{}.OpenAPIModelName():                 schema_ectobase_provider_ovn_api_dataplane_v1alpha1_PortsNeed(ref),
 		v1alpha1.SubnetState{}.OpenAPIModelName():               schema_ectobase_provider_ovn_api_dataplane_v1alpha1_SubnetState(ref),
 		v1alpha1.TunnelHost{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHost(ref),
 		v1alpha1.TunnelHostList{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostList(ref),
@@ -63,6 +70,11 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		ovnv1alpha1.AddressPoolUsage{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressPoolUsage(ref),
 		ovnv1alpha1.AddressUser{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref),
 		ovnv1alpha1.EgressRule{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref),
+		ovnv1alpha1.Forwarder{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_Forwarder(ref),
+		ovnv1alpha1.ForwarderList{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderList(ref),
+		ovnv1alpha1.ForwarderSpec{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderSpec(ref),
+		ovnv1alpha1.ForwarderStatus{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderStatus(ref),
+		ovnv1alpha1.ForwarderTable{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderTable(ref),
 		ovnv1alpha1.HealthCheck{}.OpenAPIModelName():            schema_ectobase_provider_ovn_api_ovn_v1alpha1_HealthCheck(ref),
 		ovnv1alpha1.IPAddress{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddress(ref),
 		ovnv1alpha1.IPAddressList{}.OpenAPIModelName():          schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressList(ref),
@@ -77,6 +89,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		ovnv1alpha1.LoadBalancerStatus{}.OpenAPIModelName():     schema_ectobase_provider_ovn_api_ovn_v1alpha1_LoadBalancerStatus(ref),
 		ovnv1alpha1.LocalReference{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_LocalReference(ref),
 		ovnv1alpha1.NATGateway{}.OpenAPIModelName():             schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGateway(ref),
+		ovnv1alpha1.NATGatewayAddress{}.OpenAPIModelName():      schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayAddress(ref),
 		ovnv1alpha1.NATGatewayList{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayList(ref),
 		ovnv1alpha1.NATGatewaySpec{}.OpenAPIModelName():         schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewaySpec(ref),
 		ovnv1alpha1.NATGatewayStatus{}.OpenAPIModelName():       schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayStatus(ref),
@@ -97,6 +110,10 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		ovnv1alpha1.VPC{}.OpenAPIModelName():                    schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPC(ref),
 		ovnv1alpha1.VPCList{}.OpenAPIModelName():                schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCList(ref),
 		ovnv1alpha1.VPCStatus{}.OpenAPIModelName():              schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref),
+		recordv1alpha1.AddressPiece{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPiece(ref),
+		recordv1alpha1.AddressPorts{}.OpenAPIModelName():        schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPorts(ref),
+		recordv1alpha1.AddressPortsList{}.OpenAPIModelName():    schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsList(ref),
+		recordv1alpha1.AddressPortsSpec{}.OpenAPIModelName():    schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsSpec(ref),
 		recordv1alpha1.Claim{}.OpenAPIModelName():               schema_ectobase_provider_ovn_api_record_v1alpha1_Claim(ref),
 		recordv1alpha1.ClaimList{}.OpenAPIModelName():           schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimList(ref),
 		recordv1alpha1.ClaimSpec{}.OpenAPIModelName():           schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref),
@@ -597,6 +614,42 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Checked(ref common.Refe
 	}
 }
 
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_ClosedPiece(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ClosedPiece is a piece that the host closed.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"address": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Address, First and Giving are those of the piece in spec.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"first": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"giving": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int64",
+						},
+					},
+				},
+				Required: []string{"address", "first", "giving"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_Endpoint(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -991,6 +1044,257 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_GroupStateSpec(ref comm
 	}
 }
 
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPiece(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostPiece is a range of ports of a public address that one interface has on one host. Nobody else has any of these ports until the host said that it closed them, and some time after that.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"address": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Address is the public address.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"first": {
+						SchemaProps: spec.SchemaProps{
+							Description: "First is the first port, a multiple of ports. For ping it is the ID.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"ports": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Ports is how many there are: a power of two, from 64 to 32768. So a forwarder finds a piece by a port without its last 6 bits: it has one entry for each 64 ports, whatever the sizes are.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"giving": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Giving is the number of this giving. The same ports may come again with another one: that is another piece, and what was said of the one before does not count for it. The numbers of two addresses say nothing about each other.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is the name of the Endpoint of the interface. A forwarder does not need it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"state": {
+						SchemaProps: spec.SchemaProps{
+							Description: "State is Open, Resting or Closing. A forwarder does not look at it: it passes on what belongs to a piece as long as the piece is here.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"address", "first", "ports", "giving", "endpoint", "state"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPorts(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostPorts has the pieces of public addresses that the VMs of a host get out by (NATDedicated). There is one for each host, also for one without a piece, and its name is that of the HostState. It is an object of its own as all forwarders follow it, and a HostState is written every few seconds.\n\nThe host goes by its own one alone:\n  - It opens a piece that is new here for that interface, and for no other.\n  - It closes at once what it has and this does not name with the same address, ports, giving and endpoint. That comes before\n    it says in HostState.status.applied that it is up to the version of this: so whoever reads there that a host has\n    applied something of this life of the store knows that it has nothing left from another life.\n  - Without contact it keeps what it has, and says later what it closed.\n  - While there is no HostPorts for it, it leaves everything as it is, and is up to no version.\n\nA forwarder follows all of them, and goes by nothing else to find a host:\n  - From outside, it sends what comes for a port of a piece to the TunnelHost with the name of this, at its number. All else is dropped.\n  - From a host, it lets out only what has an address and a port of a piece of that host as its source.\n  - It has no entry for a host whose TunnelHost has something in droppedFor, or is not there: after a restore that is each host that\n    has not yet closed what it had before.\n  - What it has may be old: then a host drops what is for no connection that it knows. So nobody waits for a forwarder, but for one\n    time: after a restore nothing is given out until each has the new table, or 30 s are over (Forwarder.status.applied).\n  - An address with a piece here that is in no range of an AddressPool gets a route of its own: it stays with its owner\n    when its range is taken from the pool.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.HostPortsSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(v1alpha1.HostPortsStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.HostPortsSpec{}.OpenAPIModelName(), v1alpha1.HostPortsStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPortsList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostPortsList is a list of HostPorts.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.HostPorts{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.HostPorts{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPortsSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostPortsSpec has the pieces of a host. Two of them never overlap.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"restored": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Restored: the pieces are those of a backup, and a forwarder may still have the table from before the restore. The host goes on with each piece that it has already, also for new connections, and opens none of the others until this is false. It closes what is not here as always. A forwarder does not look at it.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"pieces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.HostPiece{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.HostPiece{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostPortsStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "HostPortsStatus is what the host says of its pieces.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"needs": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"endpoint",
+									"family",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Needs are the interfaces that need more: half of what they have is in use for one destination.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.PortsNeed{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+					"closed": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Closed are the pieces of spec that are closed, in the kernel too: those that had to be, those that the host closed as they were empty for some time, those of an interface that does not run there any more, and all of them after the machine was started again. The host never opens one of them again, whatever spec still says. It takes one out of this list once it is not in spec any more.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(v1alpha1.ClosedPiece{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			v1alpha1.ClosedPiece{}.OpenAPIModelName(), v1alpha1.PortsNeed{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostState(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1186,7 +1490,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_HostStateStatus(ref com
 					},
 					"applied": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Applied is the version up to which everything that the host may read is in effect, in the kernel too.",
+							Description: "Applied is the version up to which everything that the host may read is in effect, in the kernel too. Its HostPorts count: what they do not name is closed by then.",
 							Ref:         ref(v1alpha1.Version{}.OpenAPIModelName()),
 						},
 					},
@@ -1386,6 +1690,44 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_PortRange(ref common.Re
 	}
 }
 
+func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_PortsNeed(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "PortsNeed is an interface that needs more ports of a family.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is the name of its Endpoint.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"family": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Family is IPv4 or IPv6.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"has": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Has is how many ports of that family the host has open for it. If the provider has given more since, it waits until the host says something else. So it can be said again and again, and counts once.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+				},
+				Required: []string{"endpoint", "family", "has"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_SubnetState(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -1434,7 +1776,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHost(ref common.R
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "TunnelHost is a host, for all others. Every host has all of them. Its name is <cell>.<host> (HostName).",
+				Description: "TunnelHost is a host or a forwarder, for all others. Every host and forwarder has all of them. Its name is <cell>.<host> (HostName), or that of the Forwarder, which has no dot. A host that is a forwarder too has one, by the name of the host.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -1524,7 +1866,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostSpec(ref comm
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "TunnelHostSpec is what the other hosts need to know of a host.",
+				Description: "TunnelHostSpec is what the others need to know of a host or a forwarder.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"address": {
@@ -1542,7 +1884,7 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostSpec(ref comm
 							},
 						},
 						SchemaProps: spec.SchemaProps{
-							Description: "DroppedFor are the attachments that the host is dropped for: it did not say in time that it closed them. While there is one, no other host sends to it or takes a packet from it. They go all at once, when the host has closed them all and is up to date. A new host begins with one entry, the UID of its HostState, and gets in the same way.",
+							Description: "DroppedFor are the attachments that the host is dropped for: it did not say in time that it closed them. While there is one, no other host and no forwarder sends to it or takes a packet from it. They go all at once, when the host has closed them all and is up to date. A new host begins with one entry, the UID of its HostState, and gets in the same way.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -1552,6 +1894,34 @@ func schema_ectobase_provider_ovn_api_dataplane_v1alpha1_TunnelHostSpec(ref comm
 									},
 								},
 							},
+						},
+					},
+					"number": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Number is that of the host's port in the switch public (PublicNumber), pub0, from FirstPort to LastPort. Its MAC there is PublicMAC(number), and its link-local address follows from that. Forwarders send there what is for a VM of the host. 0: it has none yet, or is a forwarder alone, and gets nothing from them. Once it is there it stays.\n\nNo two ports of the switch have the same one, whether it is here or in forwarderNumber. It goes to another machine once this one is deleted and every host with contact knows. A forwarder that does not know then sends to the new one what is for the old one, and the new one drops it: a host takes from a forwarder only what belongs to a connection that it knows.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"forwarder": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Forwarder is the name of the Forwarder that this is. Empty: it is none. Hosts send what goes to the outside by a public address to all that are, and take what comes from there only from them.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"forwarderNumber": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ForwarderNumber is as Number that of the forwarder's port there, edge0, and it is there if forwarder is. Hosts send there, and take what comes from outside only from there. A machine that is both has two ports, as OVN never sends a packet out of the port that it came from: with one, the host would not reach its own forwarder. If the host is no forwarder any more, only this number goes back.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"forwarderMTU": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ForwarderMTU is that of edge0, and is there if forwarder is: the largest packet that fits into the tunnels to the hosts, as VPCState.spec.mtu. A forwarder reads no VPC, so it learns it here. It can change.",
+							Type:        []string{"integer"},
+							Format:      "int32",
 						},
 					},
 				},
@@ -2112,7 +2482,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_AddressUser(ref common.Refere
 				Properties: map[string]spec.Schema{
 					"kind": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Kind is NetworkInterface or LoadBalancer, or Subnet for its gateway and its health checks.",
+							Description: "Kind is NetworkInterface, LoadBalancer or NATGateway, or Subnet for its gateway and its health checks.",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",
@@ -2179,6 +2549,201 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_EgressRule(ref common.Referen
 		},
 		Dependencies: []string{
 			ovnv1alpha1.Peer{}.OpenAPIModelName(), ovnv1alpha1.PortRange{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_Forwarder(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "Forwarder is a machine between the hosts and the outside, for public addresses. It is the operator's, and in no namespace. All of them do the same work at the same time, and none has an address of its own to pass on: so one more or one less needs no change elsewhere.\n\nIts name is a DNS label, and has to be in its certificate as forwarder:<name>, from the CA for forwarders. It reads its own Forwarder, every TunnelHost, HostPorts and AddressPool, and the History, and writes only the status of its own Forwarder.\n\nThe hosts know it by a TunnelHost of the same name, or by that of its host. It stops when this object is deleted: it takes its routes back at once, passes packets on for 10 more seconds, and its TunnelHost goes after that. If there is none for it after a restore, its table is an old one that nobody waits for: it passes nothing on from the moment it sees that.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.ForwarderSpec{}.OpenAPIModelName()),
+						},
+					},
+					"status": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(ovnv1alpha1.ForwarderStatus{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.ForwarderSpec{}.OpenAPIModelName(), ovnv1alpha1.ForwarderStatus{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForwarderList is a list of Forwarders.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.Forwarder{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.Forwarder{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForwarderSpec says where a forwarder is. It has an address or a host, and cannot be changed.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"address": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Address is the one that it gets the tunnels at, for a machine that is no host of ectobase. All hosts have to reach it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"host": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Host is the name of a host of ectobase that is a forwarder too: <cell>.<host>.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForwarderStatus is what a forwarder says of itself.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"applied": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Applied is the table that the forwarder goes by: up to this version, all that it reads is in effect, and nothing from before. It says so once that is true, also in the kernel. After a restore it reads everything anew, and goes by its old table until it has all of the new one: then it changes to that as a whole, and names the new life here. While one names another life, the controller gives no ports out, for 30 s at most. One that names none has no table yet, and nobody waits for it.",
+							Ref:         ref(ovnv1alpha1.ForwarderTable{}.OpenAPIModelName()),
+						},
+					},
+					"conditions": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"type",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Conditions has Ready: it passes packets on. Its reason and message say what is missing. If the machine is off, it still says what was so before.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(metav1.Condition{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			ovnv1alpha1.ForwarderTable{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_ForwarderTable(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ForwarderTable is a state of the provider's store, as a forwarder goes by it.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"history": {
+						SchemaProps: spec.SchemaProps{
+							Description: "History names the life of the store (spec.id of the one History). A restore gives it another one.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"resourceVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "ResourceVersion is the store's, and says something only within that life.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"history", "resourceVersion"},
+			},
+		},
 	}
 }
 
@@ -2856,6 +3421,70 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGateway(ref common.Referen
 	}
 }
 
+func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayAddress(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "NATGatewayAddress is a public address of a NATGateway, with how many of its ports are where. Together they are 64512.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"name": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Name is that of the IPAddress.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"address": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Address is the address. Empty: the IPAddress is not there, or not Ready.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"inUse": {
+						SchemaProps: spec.SchemaProps{
+							Description: "InUse is how many ports VMs have.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"silent": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Silent is how many of these are on hosts without contact. They come back once the host does, or is deleted.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"waiting": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Waiting is how many are not in use any more, and that no other VM gets yet, as late answers may come.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"free": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Free is how many a VM can get.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"draining": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Draining: it is not in spec.addresses any more, and stays until its last port has waited.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"name"},
+			},
+		},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayList(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -2926,6 +3555,32 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewaySpec(ref common.Ref
 							Format:      "",
 						},
 					},
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are for the type Dedicated, which cannot be used yet: the names of IPAddresses of an AddressPool. They can be changed. A VM may get ports of any of them. When they are full, nothing is added by itself.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"drainSeconds": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DrainSeconds is for the type Dedicated: how long the connections of an address go on after it was taken from addresses. New ones do not use it from then on. Default 300. 0: they end at once. At most 86400.",
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
 				},
 				Required: []string{"vpcRef", "type"},
 			},
@@ -2942,6 +3597,27 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayStatus(ref common.R
 				Description: "NATGatewayStatus is what the provider says of a NATGateway.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
+					"addresses": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-map-keys": []interface{}{
+									"name",
+								},
+								"x-kubernetes-list-type": "map",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Addresses are those of the type Dedicated: of spec, and those that are not out of use yet.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(ovnv1alpha1.NATGatewayAddress{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
 					"conditions": {
 						VendorExtensible: spec.VendorExtensible{
 							Extensions: spec.Extensions{
@@ -2967,7 +3643,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_NATGatewayStatus(ref common.R
 			},
 		},
 		Dependencies: []string{
-			metav1.Condition{}.OpenAPIModelName()},
+			ovnv1alpha1.NATGatewayAddress{}.OpenAPIModelName(), metav1.Condition{}.OpenAPIModelName()},
 	}
 }
 
@@ -3766,6 +4442,220 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_VPCStatus(ref common.Referenc
 	}
 }
 
+func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPiece(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPiece is a piece of a public address, for as long as nobody else may have its ports.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"first": {
+						SchemaProps: spec.SchemaProps{
+							Description: "First is the first port, and Ports how many there are (dataplane.HostPiece).",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"ports": {
+						SchemaProps: spec.SchemaProps{
+							Default: 0,
+							Type:    []string{"integer"},
+							Format:  "int32",
+						},
+					},
+					"giving": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Giving is the number of this giving.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"host": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Host is the name of the TunnelHost that has it, or had it last.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"endpoint": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Endpoint is the UID of the NetworkInterface that has it, or had it last.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"waits": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Waits: the host said that it is closed, or was deleted. Outside, somebody may still answer to it, so it goes only some time later. There is no time here, as clocks need not agree: a controller that starts anew waits the whole time again. Until then only the same interface gets it on the same host, by another giving.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"first", "ports", "giving", "host", "endpoint"},
+			},
+		},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPorts(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPorts is the provider's own record of a public address that several interfaces share by its ports. It decides, and the HostPorts follow from it. It is one object for each address, as pieces have different sizes: so two that overlap are one write that fails, also if two controllers believe that they lead. Its name is that of the address (AddressPortsName).",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ObjectMeta{}.OpenAPIModelName()),
+						},
+					},
+					"spec": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(recordv1alpha1.AddressPortsSpec{}.OpenAPIModelName()),
+						},
+					},
+				},
+				Required: []string{"spec"},
+			},
+		},
+		Dependencies: []string{
+			recordv1alpha1.AddressPortsSpec{}.OpenAPIModelName(), metav1.ObjectMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsList(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPortsList is a list of AddressPorts.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"metadata": {
+						SchemaProps: spec.SchemaProps{
+							Default: map[string]interface{}{},
+							Ref:     ref(metav1.ListMeta{}.OpenAPIModelName()),
+						},
+					},
+					"items": {
+						SchemaProps: spec.SchemaProps{
+							Type: []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(recordv1alpha1.AddressPorts{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"items"},
+			},
+		},
+		Dependencies: []string{
+			recordv1alpha1.AddressPorts{}.OpenAPIModelName(), metav1.ListMeta{}.OpenAPIModelName()},
+	}
+}
+
+func schema_ectobase_provider_ovn_api_record_v1alpha1_AddressPortsSpec(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "AddressPortsSpec is who has which ports of a public address.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"address": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Address is the public address.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"owner": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Owner is the UID of whom the address serves, and Object where that is: <kind>/<namespace>/<name> (ClaimObject), of a NATGateway. They cannot be changed: for somebody else the last piece has to be gone, and this object with it.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"object": {
+						SchemaProps: spec.SchemaProps{
+							Default: "",
+							Type:    []string{"string"},
+							Format:  "",
+						},
+					},
+					"given": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Given is the number of the last giving. It begins anywhere, so that one that somebody still has from an earlier object of this name does not come again.",
+							Type:        []string{"integer"},
+							Format:      "int64",
+						},
+					},
+					"pieces": {
+						VendorExtensible: spec.VendorExtensible{
+							Extensions: spec.Extensions{
+								"x-kubernetes-list-type": "atomic",
+							},
+						},
+						SchemaProps: spec.SchemaProps{
+							Description: "Pieces are those that somebody has, and those that wait. All other ports from 1024 on are free.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref(recordv1alpha1.AddressPiece{}.OpenAPIModelName()),
+									},
+								},
+							},
+						},
+					},
+				},
+				Required: []string{"address", "owner", "object"},
+			},
+		},
+		Dependencies: []string{
+			recordv1alpha1.AddressPiece{}.OpenAPIModelName()},
+	}
+}
+
 func schema_ectobase_provider_ovn_api_record_v1alpha1_Claim(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -3865,7 +4755,7 @@ func schema_ectobase_provider_ovn_api_record_v1alpha1_ClaimSpec(ref common.Refer
 				Properties: map[string]spec.Schema{
 					"scope": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePublic for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector spec.scope).",
+							Description: "Scope is where it is unique: ScopeNumbers for the numbers of routers and switches, ScopePorts for those of the ports in the switch public, ScopePublic for public addresses, or one of a subnet (AddressScope, PortScope). The provider lists by it (the field selector spec.scope).",
 							Default:     "",
 							Type:        []string{"string"},
 							Format:      "",

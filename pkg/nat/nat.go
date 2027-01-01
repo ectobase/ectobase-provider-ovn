@@ -175,6 +175,19 @@ var private = []netip.Prefix{
 // smallest is how few ports a block may have, and largest how many an interface.
 const smallest, largest = 64, 32768
 
+// CheckSizes says what is wrong with StartPorts and MaxPorts. The controller has only these, and Wait.
+func (c Config) CheckSizes() error {
+	var errs []error
+	power := func(n int) bool { return n > 0 && bits.OnesCount(uint(n)) == 1 }
+	if !power(c.StartPorts) || c.StartPorts < smallest || c.StartPorts > 4096 {
+		errs = append(errs, fmt.Errorf("%d ports for each VM at first: it has to be a power of two from %d to 4096", c.StartPorts, smallest))
+	}
+	if !power(c.MaxPorts) || c.MaxPorts < c.StartPorts || c.MaxPorts > largest {
+		errs = append(errs, fmt.Errorf("%d ports for each VM at most: it has to be a power of two, from what it has at first, %d, to %d", c.MaxPorts, c.StartPorts, largest))
+	}
+	return errors.Join(errs...)
+}
+
 // Check says what is wrong with it. Whether there are enough blocks depends on the host: see Fits.
 func (c Config) Check() error {
 	if !c.On() {
@@ -184,13 +197,7 @@ func (c Config) Check() error {
 	if c.First < 1024 || c.Last < c.First {
 		errs = append(errs, fmt.Errorf("ports %d-%d: they have to be from 1024 on, the lower one first", c.First, c.Last))
 	}
-	power := func(n int) bool { return n > 0 && bits.OnesCount(uint(n)) == 1 }
-	if !power(c.StartPorts) || c.StartPorts < smallest || c.StartPorts > 4096 {
-		errs = append(errs, fmt.Errorf("%d ports for each VM at first: it has to be a power of two from %d to 4096", c.StartPorts, smallest))
-	}
-	if !power(c.MaxPorts) || c.MaxPorts < c.StartPorts || c.MaxPorts > largest {
-		errs = append(errs, fmt.Errorf("%d ports for each VM at most: it has to be a power of two, from what it has at first, %d, to %d", c.MaxPorts, c.StartPorts, largest))
-	}
+	errs = append(errs, c.CheckSizes())
 	if c.VMsPerHost < 1 {
 		errs = append(errs, fmt.Errorf("%d VMs for each host: at least one", c.VMsPerHost))
 	}

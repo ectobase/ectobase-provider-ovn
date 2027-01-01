@@ -29,6 +29,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&BalancerState{}, &BalancerStateList{},
 		&TunnelHost{}, &TunnelHostList{},
 		&HostState{}, &HostStateList{},
+		&HostPorts{}, &HostPortsList{},
 	)
 	return nil
 }
