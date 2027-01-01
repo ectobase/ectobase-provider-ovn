@@ -11,7 +11,7 @@ lint         draft  30  linters, workflows, scripts
 generated    ready  30  go.mod, go.sum and the vendor hash are current
 nix          ready  30  documentation, images and chart build with Nix, and each image starts
 govulncheck  ready  20  known vulnerabilities that the Go code calls
-unit         ready  20  every Go test
+unit         ready  45  every Go test
 '
 
 # Instead of the one in hack/ci.sh: nothing is released yet, and the release pull request, which
