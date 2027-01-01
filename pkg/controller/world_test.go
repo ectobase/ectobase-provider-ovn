@@ -61,7 +61,6 @@ var servers = map[string]*envtest.Environment{"central": {}, "a": {}, "b": {}}
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
-	ovn.OffersPublicAddresses = true
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		fmt.Fprintln(os.Stderr, "KUBEBUILDER_ASSETS is empty. make test sets it, or: export KUBEBUILDER_ASSETS=$(make -s envtest-assets)")
 		return 1

@@ -287,19 +287,8 @@ func (o *NetworkInterface) SelectableFields() fields.Set {
 func (o *NetworkInterface) Validate(context.Context) field.ErrorList {
 	errs := validateRef(o.Spec.SubnetRef, specPath.Child("subnetRef"))
 	errs = append(errs, validateGroups(o.Spec.SecurityGroups)...)
-	errs = append(errs, validatePublicAddresses(o.Spec.PublicAddresses)...)
+	errs = append(errs, validateAddressNames(o.Spec.PublicAddresses, 2, specPath.Child("publicAddresses"))...)
 	return append(errs, validateAddressNames(o.Spec.Addresses, 2, specPath.Child("addresses"))...)
-}
-
-// OffersPublicAddresses says whether a NetworkInterface may have publicAddresses. Nothing passes packets on for them yet. Tests of what is there set it.
-var OffersPublicAddresses = false
-
-func validatePublicAddresses(names []string) field.ErrorList {
-	p := specPath.Child("publicAddresses")
-	if len(names) > 0 && !OffersPublicAddresses {
-		return field.ErrorList{field.Forbidden(p, "this version does not offer public addresses of a VM's own yet")}
-	}
-	return validateAddressNames(names, 2, p)
 }
 
 // validateAddressNames checks the names of IPAddresses.
@@ -346,7 +335,7 @@ func (o *NetworkInterface) ValidateUpdate(_ context.Context, old runtime.Object)
 	spec.SecurityGroups, before.SecurityGroups = nil, nil
 	spec.PublicAddresses, before.PublicAddresses = nil, nil
 	errs := append(apivalidation.ValidateImmutableField(spec, before, specPath), validateGroups(o.Spec.SecurityGroups)...)
-	errs = append(errs, validatePublicAddresses(o.Spec.PublicAddresses)...)
+	errs = append(errs, validateAddressNames(o.Spec.PublicAddresses, 2, specPath.Child("publicAddresses"))...)
 	if o.Spec.Ephemeral && !was.Spec.Ephemeral {
 		errs = append(errs, field.Invalid(specPath.Child("ephemeral"), true, "an interface that is kept does not become ephemeral again. Delete it instead"))
 	}

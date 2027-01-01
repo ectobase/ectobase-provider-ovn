@@ -2881,7 +2881,7 @@ func schema_ectobase_provider_ovn_api_ovn_v1alpha1_IPAddressSpec(ref common.Refe
 					},
 					"poolRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PoolRef names the AddressPool that the address is from: a public address, which nothing uses yet. It cannot be changed.",
+							Description: "PoolRef names the AddressPool that the address is from: a public address, for the publicAddresses of a NetworkInterface or for a NATGateway. It cannot be changed.",
 							Default:     map[string]interface{}{},
 							Ref:         ref(ovnv1alpha1.LocalReference{}.OpenAPIModelName()),
 						},

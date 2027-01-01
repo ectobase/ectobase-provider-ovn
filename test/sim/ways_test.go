@@ -23,7 +23,6 @@ import (
 
 	"github.com/ectobase/ectobase/pkg/sim"
 
-	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
@@ -52,7 +51,7 @@ type ways struct {
 
 	applied bool
 	rules   []nat.Mapping
-	pieces  map[int]bool          // the VPCs that leave by pieces of public addresses: porttest.Net knows who may have these
+	pieces  map[int]bool          // the VPCs that never leave by the addresses of the host
 	turned  map[types.UID]bool    // the VPCs of which OVN knows that as well
 	ahead   map[string]time.Time  // since when a VM leaves by pieces and OVN does not know it yet
 	to      []nat.Forwarder       // where those go
@@ -74,6 +73,9 @@ type use struct {
 	who string
 	at  time.Time
 }
+
+// byForwarder says whether a block of a VPC is of a public address, and not of the host: porttest.Net knows who may have that.
+func (k *ways) byForwarder(vpc int, b nat.Block) bool { return k.pieces[vpc] || b.Whole() }
 
 func newWays(h *host, n int) *ways {
 	return &ways{h: h, outside: []netip.Addr{netip.MustParseAddr(fmt.Sprintf("203.0.113.%d", n)), netip.MustParseAddr(fmt.Sprintf("2001:db8::%d", n))},
@@ -124,6 +126,12 @@ func (k *ways) talkLocked() (wrong []string) {
 				if len(rules) == 0 {
 					continue
 				}
+				// While it has an address of its own, every new connection goes by that.
+				if i := slices.IndexFunc(rules, func(m nat.Mapping) bool { return m.Whole() }); i >= 0 {
+					for j := range rules {
+						rules[j].Rests = j != i
+					}
+				}
 				// It opens what it needs, by the blocks that take new ones, or closes some of the first ones.
 				// Now and then all connections of one that rests end by themselves, and new ones come in their place.
 				more, had := max(1, k.h.wire.needs[name]), map[nat.Block]int{}
@@ -149,7 +157,8 @@ func (k *ways) talkLocked() (wrong []string) {
 					if n == 0 {
 						continue
 					}
-					if is := map[bool]dataplanev1alpha1.NATType{true: dataplanev1alpha1.NATDedicated, false: dataplanev1alpha1.NATShared}[k.pieces[m.VPC]]; vpc.NAT != is {
+					// With an address of its own it gets out of any VPC.
+					if is := map[bool]dataplanev1alpha1.NATType{true: dataplanev1alpha1.NATDedicated, false: dataplanev1alpha1.NATShared}[k.pieces[m.VPC]]; !m.Whole() && vpc.NAT != is {
 						// Only on the way from the host to pieces, and only by ports that nobody else had just now. What leaves the other way, or gets no way out, is closed first.
 						if ahead[name] = k.ahead[name]; ahead[name].IsZero() {
 							ahead[name] = time.Now()
@@ -165,7 +174,7 @@ func (k *ways) talkLocked() (wrong []string) {
 					if open.n > 0 && open.who != name {
 						wrong = append(wrong, fmt.Sprintf("%s: %s has %s, and connections of %s are open", k.h.name, name, b, open.who))
 					}
-					if was := k.last[b]; was.who != "" && !k.pieces[m.VPC] && time.Since(was.at) < natConfig(fewBlocks).Wait {
+					if was := k.last[b]; was.who != "" && !k.byForwarder(m.VPC, b) && time.Since(was.at) < natConfig(fewBlocks).Wait {
 						if was.who != name {
 							wrong = append(wrong, fmt.Sprintf("%s: %s has %s %s after %s", k.h.name, name, b, time.Since(was.at), was.who))
 						} else if open.n == 0 {
@@ -280,7 +289,7 @@ func (k *ways) Apply(ctx context.Context, want nat.State) error {
 		return ctx.Err()
 	}
 	for b, t := range k.open {
-		if b.Size() == int(dataplane.AllPorts) {
+		if b.Whole() {
 			continue // an own address is closed at once, also if its VM is there
 		}
 		if there := slices.ContainsFunc(k.rules, func(m nat.Mapping) bool { return m.From() == t.from }); there && !blocks[b] {

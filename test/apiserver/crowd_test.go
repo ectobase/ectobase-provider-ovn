@@ -72,9 +72,9 @@ func (x *seen) look(endpoint types.UID) (ports int32, next chan struct{}) {
 	return x.ports[endpoint], x.next
 }
 
-// newCrowd starts all of it, with another API server than the real one if program is set.
-func newCrowd(t *testing.T, hosts int, program string) *crowd {
-	k := &crowd{site: &site{scheme: controller.Scheme(), program: program}, t: t, hosts: hosts, saw: make([]*seen, hosts), apis: make([]client.WithWatch, hosts)}
+// newCrowd starts all of it.
+func newCrowd(t *testing.T, hosts int) *crowd {
+	k := &crowd{site: &site{scheme: controller.Scheme()}, t: t, hosts: hosts, saw: make([]*seen, hosts), apis: make([]client.WithWatch, hosts)}
 	t.Cleanup(k.stop)
 	k.start()
 	k.controllerProgram(t)

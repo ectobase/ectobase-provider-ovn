@@ -156,8 +156,8 @@ type IPAddressSpec struct {
 	// SubnetRef names the Subnet that the address is from. It cannot be changed.
 	// +optional
 	SubnetRef LocalReference `json:"subnetRef,omitzero"`
-	// PoolRef names the AddressPool that the address is from: a public address, which nothing uses
-	// yet. It cannot be changed.
+	// PoolRef names the AddressPool that the address is from: a public address, for the
+	// publicAddresses of a NetworkInterface or for a NATGateway. It cannot be changed.
 	// +optional
 	PoolRef LocalReference `json:"poolRef,omitzero"`
 	// Family is IPv4 or IPv6. It can be left out if address is given. It cannot be changed.

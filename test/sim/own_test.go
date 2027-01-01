@@ -5,8 +5,11 @@ package sim_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/netip"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -29,23 +32,77 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/controller"
 )
 
-// These tests are of public addresses of single interfaces. The agents of the hosts take a whole address as one large piece of dedicated NAT, as they did
-// before they knew more of it, so each VPC has a NATGateway.
+// These tests are of public addresses of single interfaces. An interface has an address of IPv4, if any, so what it sends with IPv6 goes the usual way of
+// its VPC all the time.
 
 // owns has the VMs of a fleet with interfaces that can have public addresses.
 type owns struct {
 	*fleet
 	e   *edge
+	way ovnv1alpha1.NATGatewayType // of its VPC, or none
 	ids map[string]types.UID
 }
 
-func (e *edge) owns(prefix string, names ...string) *owns {
+const isolated ovnv1alpha1.NATGatewayType = ""
+
+func (e *edge) owns(prefix string, way ovnv1alpha1.NATGatewayType, names ...string) *owns {
 	e.w.t.Helper()
-	o := &owns{fleet: e.w.fleet(prefix), e: e, ids: map[string]types.UID{}}
-	_, err := e.open(e.w.t.Context(), o.ns.Name, 1)
-	e.w.ok(err)
+	o := &owns{fleet: e.w.fleet(prefix), e: e, way: way, ids: map[string]types.UID{}}
+	switch way {
+	case ovnv1alpha1.NATGatewayShared:
+		o.open()
+	case ovnv1alpha1.NATGatewayDedicated:
+		_, err := e.open(e.w.t.Context(), o.ns.Name, 1)
+		e.w.ok(err)
+	}
 	o.boot(names...)
 	return o
+}
+
+// leave waits until these VMs get out the usual way of their VPC, or not at all if it has none: with IPv6, and with IPv4 too unless they have an
+// address of their own, which is their way out then.
+func (o *owns) leave(own bool, names ...string) {
+	o.w.t.Helper()
+	for _, name := range names {
+		m := o.machines[name]
+		o.w.until(fmt.Sprintf("%s gets out, by an address of its own: %v", name, own), func(ctx context.Context) error {
+			if err := o.w.central.Get(ctx, client.ObjectKeyFromObject(m), m); err != nil {
+				return err
+			}
+			nic := &ovnv1alpha1.NetworkInterface{}
+			if err := o.w.central.Get(ctx, client.ObjectKeyFromObject(m), nic); err != nil {
+				return err
+			}
+			hosts := o.w.wire.all()
+			at := slices.IndexFunc(hosts, func(h *host) bool { return h.sim.Name() == m.Status.Host })
+			if at < 0 {
+				return errors.New("it runs nowhere")
+			}
+			o.e.look()
+			o.w.wire.mu.Lock()
+			defer o.w.wire.mu.Unlock()
+			for _, a := range nic.Status.Addresses {
+				in := netip.MustParseAddr(a)
+				by := map[bool]int{} // by the forwarders, and by the host
+				for uid, vpc := range hosts[at].sees.VPCs {
+					if _, there := vpc.Endpoints[string(nic.Status.ID)]; !there {
+						continue
+					}
+					for _, x := range hosts[at].ways.rulesLocked(uid, in) {
+						by[hosts[at].ways.byForwarder(x.VPC, x.Block)]++
+					}
+				}
+				public := own && in.Is4() || o.way == ovnv1alpha1.NATGatewayDedicated
+				if public && !o.e.net.Passes(o.e.hosts[hosts[at]], nic.Status.ID, in.Is4()) {
+					return fmt.Errorf("from %s it does not get out by a forwarder", a)
+				}
+				if !public && (by[true] > 0 || by[false] > 0 != (o.way == ovnv1alpha1.NATGatewayShared)) {
+					return fmt.Errorf("from %s it has %d blocks of public addresses and %d of the host, and its VPC has the way out %q", a, by[true], by[false], o.way)
+				}
+			}
+			return porttest.Check(ctx, o.w.ours)
+		})
+	}
 }
 
 // boot starts VMs that have a NetworkInterface of their name.
@@ -56,7 +113,7 @@ func (o *owns) boot(names ...string) {
 		o.startWith(name, ofInterface(name))
 	}
 	o.connected(names...)
-	o.e.out(o.fleet, names...)
+	o.leave(false, names...)
 	var ids []types.UID
 	for _, name := range names {
 		o.ids[name] = o.w.interfaceOf(o.machines[name]).Status.ID
@@ -152,10 +209,10 @@ func end(all ...*owns) {
 // TestOwn takes public addresses of single interfaces through all that happens to a VM and its host, while something of the provider dies every few
 // seconds. At each moment an answer from outside reaches its VM or nobody, and never one of another VPC. One forwarder never hears of anything.
 func TestOwn(t *testing.T) {
-	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{HostsPerCell: 3}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+	w := start(t, sim.Options{HostsPerCell: 3}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
 	pool, e := w.pool(), w.withEdge("e1", "e2", "deaf")
 	e.forwarders["deaf"].cut.Store(true)
-	a, b := e.owns("own-", "web", "db", "spare"), e.owns("other-", "far")
+	a, b := e.owns("own-", isolated, "web", "db", "spare"), e.owns("other-", ovnv1alpha1.NATGatewayShared, "far")
 	one, two := w.reserve(a.ns, "one", ""), w.reserve(a.ns, "two", "")
 
 	// Normal operation.
@@ -163,8 +220,8 @@ func TestOwn(t *testing.T) {
 	for began := time.Now(); ; {
 		a.names("web", "one") // added while it runs
 		a.reached(one, "web")
-		e.out(a.fleet, "web") // its ports of the NATGateway rest, and for IPv6 it still has some
-		a.moves("web")        // the drain of a host, so live
+		a.leave(true, "web")
+		a.moves("web") // the drain of a host, so live
 		a.reached(one, "web")
 		a.moveOffline("web")
 		a.reached(one, "web")
@@ -176,7 +233,7 @@ func TestOwn(t *testing.T) {
 		a.reached(one, "db")
 		a.names("db")
 		a.reached(one, "")
-		e.out(a.fleet, "web", "db")
+		a.leave(false, "web", "db")
 		if time.Since(began) > time.Minute {
 			break
 		}
@@ -226,6 +283,7 @@ func TestOwn(t *testing.T) {
 	w.reserve(b.ns, "moved", one)
 	b.names("far", "moved")
 	b.reached(one, "far")
+	b.leave(true, "far")
 
 	// The provider is away, and all goes on.
 	a.reached(two, "db")
@@ -312,10 +370,10 @@ func TestOwn(t *testing.T) {
 
 // TestOwnHostDeleted: an operator forces the deletion of a host that is off. The address follows its VM, and another VPC gets it only after the wait.
 func TestOwnHostDeleted(t *testing.T) {
-	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{BlockByAddress: true}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
+	w := start(t, sim.Options{BlockByAddress: true}, 1, "--leader-elect=false", "--nat-wait="+portsWait.String())
 	w.pool()
 	e := w.withEdge("e1", "e2")
-	a, b := e.owns("own-", "web"), e.owns("other-", "far")
+	a, b := e.owns("own-", ovnv1alpha1.NATGatewayShared, "web"), e.owns("other-", isolated, "far")
 	one := w.reserve(a.ns, "one", "")
 	a.names("web", "one")
 	a.reached(one, "web")
@@ -371,11 +429,11 @@ func TestOwnHostDeleted(t *testing.T) {
 
 // TestOwnLeaders: a controller stands still in the middle of its work on own addresses, until another one leads, and then goes on.
 func TestOwnLeaders(t *testing.T) {
-	w := startWith(t, "../../internal/porttest/apiserver", sim.Options{HostsPerCell: 2}, 1, "--nat-wait="+portsWait.String())
+	w := start(t, sim.Options{HostsPerCell: 2}, 1, "--nat-wait="+portsWait.String())
 	w.pool()
 	e := w.withEdge("e1", "e2")
 	w.controllers = append(w.controllers, w.controller(1, "--nat-wait="+portsWait.String()))
-	a, b := e.owns("own-", "web", "db"), e.owns("other-", "far")
+	a, b := e.owns("own-", ovnv1alpha1.NATGatewayDedicated, "web", "db"), e.owns("other-", isolated, "far")
 	one, two := w.reserve(a.ns, "one", ""), w.reserve(b.ns, "two", "")
 	lease := func() string {
 		t.Helper()
@@ -406,6 +464,8 @@ func TestOwnLeaders(t *testing.T) {
 		w.ok(old.signal(syscall.SIGCONT))
 		a.reached(one, next)
 		b.reached(two, map[bool]string{true: "far"}[i%2 == 0])
+		a.leave(true, next)
+		a.leave(false, has)
 		has, next = next, has
 		w.until("the old one learns it, and ends", func(context.Context) error { return old.over() })
 		old.kill()

@@ -73,8 +73,10 @@ func (n *Net) Reaches(forwarder, address string) types.UID {
 		if to, number, ok := f.finds(address, ownPort); ok && f.Name == forwarder {
 			for _, h := range n.hosts {
 				if !h.off && h.address == to && h.number == number && h.knows(f) {
-					vm, _ := h.conn(address, ownPort)
-					return vm
+					if x, there := h.conn(address, ownPort); there && x.State == dataplanev1alpha1.PieceOpen {
+						return x.Endpoint
+					}
+					return ""
 				}
 			}
 		}
@@ -155,7 +157,8 @@ func (n *Net) answer(f *Forwarder, to flow) {
 		if h.off || h.address != address || h.number != number || !h.knows(f) {
 			continue
 		}
-		vm, known := h.conn(to.address, to.port)
+		x, known := h.conn(to.address, to.port)
+		vm := x.Endpoint
 		switch {
 		case !known:
 			n.unknown++
@@ -226,7 +229,7 @@ func (h *Host) Off() {
 }
 
 // Has is for a host whose real agent runs, which does not call Step: its number, the forwarders that it sends to and hears, by their tunnel addresses with
-// the numbers of their ports, and the pieces by which a VM may send, or still has connections.
+// the numbers of their ports, and the pieces by which a VM may send, or still has connections. By a whole one somebody outside gets in only if it is open.
 func (h *Host) Has(number int32, known map[string]int32, pieces []dataplanev1alpha1.HostPiece) {
 	h.n.mu.Lock()
 	defer h.n.mu.Unlock()
@@ -299,13 +302,13 @@ func (h *Host) Keeps(vm types.UID) (end func(t testing.TB)) {
 	}
 }
 
-func (h *Host) conn(address string, port int32) (types.UID, bool) {
+func (h *Host) conn(address string, port int32) (dataplanev1alpha1.HostPiece, bool) {
 	for _, x := range h.held {
 		if x.Address == address && x.First <= port && port < x.First+x.Ports {
-			return x.Endpoint, true
+			return x, true
 		}
 	}
-	return "", false
+	return dataplanev1alpha1.HostPiece{}, false
 }
 
 // knows: a host sends to and hears only machines that are forwarders, and that nobody drops.
