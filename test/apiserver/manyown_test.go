@@ -22,19 +22,29 @@ import (
 )
 
 // TestManyOwnAddresses measures public addresses of single interfaces through the programs, with 10 VMs for each host that have one each: from the
-// change of an interface until its host is told that the address is open there. The first host has a tenth of all VMs.
+// change of an interface until its host is told that the address is open there. The first host has a tenth of all VMs. A Subnet has 100 of them, and a
+// VPC 1,000.
 func TestManyOwnAddresses(t *testing.T) {
 	hosts := manyHosts(t)
 	const perHost = 10
 	k := newCrowd(t, hosts, "../../internal/porttest/apiserver")
+	k.applies = true
 	ctx, ours, vms := t.Context(), k.ours, hosts*perHost
 	stop := k.leader(t)
 	at := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: "default", Name: name} }
 	pool := &ovnv1alpha1.AddressPool{ObjectMeta: metav1.ObjectMeta{Name: "internet"}, Spec: ovnv1alpha1.AddressPoolSpec{Ranges: []string{"2001:db8:f::/112"}, Namespaces: &metav1.LabelSelector{}}}
 	eventuallyOK(t, "there is a pool", func() error { return client.IgnoreAlreadyExists(ours.Create(ctx, pool.DeepCopy())) })
-	vpc := &ovnv1alpha1.VPC{ObjectMeta: at("main")}
-	ok(t, ours.Create(ctx, vpc))
-	ok(t, ours.Create(ctx, &ovnv1alpha1.Subnet{ObjectMeta: at("web"), Spec: ovnv1alpha1.SubnetSpec{VPCRef: ovnv1alpha1.LocalReference{Name: "main"}, IPv4: "10.0.0.0/16"}}))
+	const perSubnet, perVPC = 100, 1000
+	in := func(what string, i int) string { return fmt.Sprintf("%s-%d", what, i) }
+	vpcs := make([]*ovnv1alpha1.VPC, (vms+perVPC-1)/perVPC)
+	for v := range vpcs {
+		vpcs[v] = &ovnv1alpha1.VPC{ObjectMeta: at(in("vpc", v))}
+		ok(t, ours.Create(ctx, vpcs[v]))
+	}
+	for i := 0; i < vms; i += perSubnet {
+		ok(t, ours.Create(ctx, &ovnv1alpha1.Subnet{ObjectMeta: at(in("subnet", i/perSubnet)), Spec: ovnv1alpha1.SubnetSpec{
+			VPCRef: ovnv1alpha1.LocalReference{Name: in("vpc", i/perVPC)}, IPv4: fmt.Sprintf("10.0.%d.0/24", i/perSubnet)}}))
+	}
 	ok(t, ours.Create(ctx, &ovnv1alpha1.Forwarder{ObjectMeta: metav1.ObjectMeta{Name: "edge"}, Spec: ovnv1alpha1.ForwarderSpec{Address: "192.0.2.1"}}))
 	name := func(i int) string { return fmt.Sprintf("vm-%05d", i) }
 	crowded := vms / 10
@@ -44,11 +54,12 @@ func TestManyOwnAddresses(t *testing.T) {
 		}
 		return i % hosts
 	}
+	began := time.Now()
 	k.all(vms, func(i int) error {
 		if err := ours.Create(ctx, &ovnv1alpha1.IPAddress{ObjectMeta: at("own-" + name(i)), Spec: ovnv1alpha1.IPAddressSpec{PoolRef: ovnv1alpha1.LocalReference{Name: "internet"}, Family: ovnv1alpha1.IPv6}}); err != nil {
 			return err
 		}
-		return ours.Create(ctx, &ovnv1alpha1.NetworkInterface{ObjectMeta: at(name(i)), Spec: ovnv1alpha1.NetworkInterfaceSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: "web"}}})
+		return ours.Create(ctx, &ovnv1alpha1.NetworkInterface{ObjectMeta: at(name(i)), Spec: ovnv1alpha1.NetworkInterfaceSpec{SubnetRef: ovnv1alpha1.LocalReference{Name: in("subnet", i/perSubnet)}}})
 	})
 	ids := make([]types.UID, vms)
 	waitAll(t, "each interface and each address is ready", func() error {
@@ -80,8 +91,11 @@ func TestManyOwnAddresses(t *testing.T) {
 		}
 		return nil
 	})
+	t.Logf("%d interfaces and public addresses are ready after %v", 2*vms, time.Since(began).Round(time.Millisecond))
 	stop()
-	ok(t, ours.Get(ctx, client.ObjectKeyFromObject(vpc), vpc))
+	for _, v := range vpcs {
+		ok(t, ours.Get(ctx, client.ObjectKeyFromObject(v), v))
+	}
 	k.all(vms, func(i int) error { // as if they had been started
 		id, host := string(ids[i]), "a."+hostNumber(hostOf(i))
 		holder := dataplane.HolderName(name(i), "eth0")
@@ -89,7 +103,7 @@ func TestManyOwnAddresses(t *testing.T) {
 			Runs: []recordv1alpha1.Run{{Attachment: "att-" + name(i), Epoch: 2, Host: host, NetworkInterface: ids[i], State: recordv1alpha1.RunPlaced}}}}); err != nil {
 			return err
 		}
-		return ours.Create(ctx, &dataplanev1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: id}, Spec: dataplanev1alpha1.EndpointSpec{VPC: vpc.Status.ID, Subnet: "s", Number: 2,
+		return ours.Create(ctx, &dataplanev1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: id}, Spec: dataplanev1alpha1.EndpointSpec{VPC: vpcs[i/perVPC].Status.ID, Subnet: "s", Number: 2,
 			Addresses: []string{fmt.Sprintf("10.0.%d.%d", i/250, i%250+1)}, Holder: holder, Place: &dataplanev1alpha1.Place{Host: host, Attachment: "att-" + name(i)}}})
 	})
 	k.follow()
@@ -135,6 +149,7 @@ func TestManyOwnAddresses(t *testing.T) {
 		wg.Wait()
 		k.show("all others at once, from the first change on", each)
 	})
+	began = time.Now()
 	waitAll(t, "each says that its address is open", func() error {
 		l := &ovnv1alpha1.NetworkInterfaceList{}
 		if err := ours.List(ctx, l); err != nil {
@@ -146,12 +161,12 @@ func TestManyOwnAddresses(t *testing.T) {
 				says[c.Reason]++
 			}
 		}
-		// These hosts only listen: none says that it applied something.
-		if says["NotOpen"] != vms {
+		if says["Available"] != vms {
 			return fmt.Errorf("%v of %d", says, vms)
 		}
 		return nil
 	})
+	t.Logf("%v later each says that its address is open", time.Since(began).Round(time.Millisecond))
 	k.report("each VM has one, and nothing happens", func() { time.Sleep(10 * time.Second) })
 
 	stop()
@@ -162,7 +177,7 @@ func TestManyOwnAddresses(t *testing.T) {
 		}
 		return nil
 	})
-	began := time.Now()
+	began = time.Now()
 	stop = k.leader(t)
 	first := time.Duration(0)
 	waitAll(t, "each host has its addresses", func() error {

@@ -25,6 +25,7 @@ import (
 	runtimev1alpha1 "github.com/ectobase/ectobase/api/runtime/v1alpha1"
 
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/controller"
 )
 
@@ -47,6 +48,8 @@ type crowd struct {
 	ours  client.Client // as the controller
 	saw   []*seen
 	apis  []client.WithWatch // as each host
+	// applies has each host say too that it has done what it was told.
+	applies bool
 }
 
 // seen is what a host was told last.
@@ -54,6 +57,7 @@ type seen struct {
 	mu    sync.Mutex
 	ports map[types.UID]int32 // that are open, by endpoint
 	next  chan struct{}       // closed with the next word
+	last  string              // the version of it
 }
 
 func (x *seen) has(endpoint types.UID) int32 {
@@ -130,7 +134,7 @@ func (k *crowd) follow() {
 		k.saw[h], k.apis[h] = x, c
 		return watchPorts(ctx, c, []client.ListOption{client.MatchingFields{"metadata.name": "a." + hostNumber(h)}}, func(o *dataplanev1alpha1.HostPorts, gone bool) {
 			x.mu.Lock()
-			x.ports = map[types.UID]int32{}
+			x.ports, x.last = map[types.UID]int32{}, o.ResourceVersion
 			for _, p := range o.Spec.Pieces {
 				if !gone && p.State == dataplanev1alpha1.PieceOpen {
 					x.ports[p.Endpoint] += p.Ports
@@ -141,6 +145,8 @@ func (k *crowd) follow() {
 			x.mu.Unlock()
 		})
 	})
+	life := &recordv1alpha1.History{}
+	ok(k.t, k.ours.Get(ctx, client.ObjectKey{Name: recordv1alpha1.HistoryName}, life))
 	for h := range k.hosts {
 		go func() {
 			time.Sleep(time.Duration(h) * 4 * time.Second / time.Duration(k.hosts))
@@ -148,6 +154,13 @@ func (k *crowd) follow() {
 				hs := &dataplanev1alpha1.HostState{}
 				if err := k.apis[h].Get(ctx, client.ObjectKey{Name: "a." + hostNumber(h)}, hs); err == nil {
 					hs.Status.RenewTime, hs.Status.Ready, hs.Status.TunnelAddress = metav1.NowMicro(), true, fmt.Sprintf("10.1.%d.%d", h/250, h%250+1)
+					if x := k.saw[h]; k.applies {
+						x.mu.Lock()
+						if x.last != "" {
+							hs.Status.Applied = &dataplanev1alpha1.Version{History: life.Spec.ID, ResourceVersion: x.last}
+						}
+						x.mu.Unlock()
+					}
 					_ = k.apis[h].Status().Update(ctx, hs)
 				}
 				time.Sleep(4 * time.Second)
