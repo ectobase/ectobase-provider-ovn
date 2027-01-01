@@ -9,7 +9,7 @@ The commands have the names of [the installation](install.md): the release `ovn`
 
 ## Update { #update }
 
-Upgrade central's part first, then each cell. Running VMs keep their network.
+Upgrade central's part first, then each cell and the [forwarders](#forwarders). Running VMs keep their network.
 
 An agent from before the security groups refuses a VM with groups. But it does not see a group that you give to a VM that runs there already. So make the
 first `SecurityGroup` only once all cells are upgraded. The same goes for the first `LoadBalancer`: an agent from before knows none, so its VMs do not reach it, and targets on
@@ -52,7 +52,9 @@ Do not change anything in OVN by hand: the agent puts it back.
 
 ## The way out of the VMs { #way-out }
 
-Only VPCs with a [`NATGateway`](use.md#way-out) take part in this. To see which these are:
+This is about [shared NAT by the host](install.md#way-out). What leaves by public addresses needs no ports of a host: [watch the forwarders and the addresses](#dedicated-metrics) for that, also with [shared NAT from a pool](install.md#shared-pool).
+
+Only VPCs with a [`NATGateway`](use.md#way-out) of type `Shared` take part. To see which these are:
 
 ```sh
 kubectl --context central get natgateways.ovn.ectobase.dev -A
@@ -75,11 +77,11 @@ themselves when a wait ends, who has nothing first. To have more, name more addr
 | restart or update the agent, OVN or Open vSwitch | open connections go on |
 | change `nat.startPorts`, `nat.maxPorts` or `nat.ports` | it takes nothing from a VM that runs. The first counts for new VMs, the others also for what a VM gets from then on |
 | take away an address of the host, or leave it out of `nat.addressRanges` | the connections by that address end, and its VMs get ports of another one |
-| `nat.enabled: false` | all connections to the outside end, and all rules go. The interfaces of VPCs with a `NATGateway` say `NotOffered` |
+| `nat.enabled: false` | all connections by the addresses of the hosts end, and the interfaces that need them say `NotOffered`. What goes by forwarders goes on |
 
 | What a user does | What happens |
 |---|---|
-| make a `NATGateway` | all interfaces of the VPC get a block at once, on every host. Watch `free` if it is a large VPC |
+| make a `NATGateway` of type `Shared` | all interfaces of the VPC get a block at once, on every host. Watch `free` if it is a large VPC |
 | delete the last one of a VPC | its connections to the outside end, and its blocks wait for ten minutes |
 | make it again before that | each interface gets the block that it had |
 
@@ -175,6 +177,18 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 | delete the pool | it gives out nothing more, and goes once the last address was given back. Until then `Ready` says how many are left |
 | two pools have some of the same addresses | none is given out twice. The younger pool has the condition `Overlaps`. Both go on, and an address that is in both counts as in use in both |
 
+**With [shared NAT from a pool](install.md#shared-pool)**, the provider takes addresses of that pool itself. They count as in use, but they have no `IPAddress`, so the list above does not show them. This does, [as the controller](#as-controller):
+
+```sh
+ovn get addressports.record.ovn.ectobase.dev -o json | jq -r '.items[].spec | select(.object == "AddressPool//shared-nat") | .address'   # shared-nat is the pool
+```
+
+| What you do with that pool | What happens |
+|---|---|
+| add a range | VMs that wait for ports get some |
+| take a range away | the VMs get ports of other addresses. What is open goes on, and each address goes back once it is empty. Without another range, VMs that start later do not get out |
+| delete it | no further address is taken. Those in use go on, also for new VMs, so the pool stays for as long as a VM has ports of it. [Name another pool](install.md#shared-pool-change) first |
+
 **Customers must not write pools.** A pool is in no namespace, so a `RoleBinding` gives nobody a right to it, whatever its role says. A `ClusterRoleBinding` to a role with
 `resources: ["*"]` in `ovn.ectobase.dev` does. So give customers their rights with a `RoleBinding` in each of their namespaces.
 
@@ -199,7 +213,8 @@ kubectl --context central get ipaddresses.ovn.ectobase.dev -A                 # 
 
 ## Forwarders { #forwarders }
 
-[Forwarders](install.md#forwarders) pass on the packets of VPCs and of VMs with public addresses of their own ([of a VPC](use.md#dedicated), [of a VM](use.md#own)). All of them do the same, so one can go at any time if others are there.
+[Forwarders](install.md#forwarders) pass on all packets of public addresses: those [of a VPC](use.md#dedicated), those [of a VM](use.md#own), and those of [shared NAT from a pool](install.md#shared-pool). All of them do the same, so one can go at any time if others are there.
+**Run at least two, spread them over failure domains, and update them one after another, each once the one before is `Ready`.**
 
 ```sh
 kubectl --context central get forwarders.ovn.ectobase.dev       # which are ready, and why not
@@ -322,7 +337,7 @@ level=INFO msg="ports closed" address=203.0.113.7 ports=1024-1087 vpc=shop/main 
 ```
 
 `giving` is the same in both, and is never used again for that address. **Keep the log of both replicas for as long as you have to answer that question**, as the provider itself knows only who has the ports now:
-`kubectl logs` ends with the pod. Shared NAT by the addresses of the hosts has no such lines. A line can be missing if the controller is killed in the moment after it gave the ports. After a restore, lines that are newer than the backup are of
+`kubectl logs` ends with the pod. Shared NAT by the host has no such lines. A line can be missing if the controller is killed in the moment after it gave the ports. After a restore, lines that are newer than the backup are of
 ports that nobody has any more.
 
 ### When something fails { #dedicated-fails }

@@ -2,7 +2,7 @@
 # it, and nix run .#docs-serve serves it while you edit.
 [project]
 site_name = "ectobase-provider-ovn"
-site_description = "VPCs for the VMs of ectobase, on OVN. VPCs and subnets are built, and not released yet."
+site_description = "VPCs for the VMs of ectobase, on OVN, with ways in and out. Not released yet."
 site_url = "https://ovn.ectobase.dev/"
 repo_url = "https://github.com/ectobase/ectobase-provider-ovn"
 repo_name = "provider-ovn"

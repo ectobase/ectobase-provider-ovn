@@ -5,7 +5,7 @@ description: "What there is today, what was tried, and what is built in which or
 
 # Status and order
 
-**There is no release.** You can [build and install](install.md) steps 2 and 3 below: VPCs, subnets and addresses, with moves and the cut-off, security groups, load balancers inside a VPC, and from step 4 the way out, by an address of the host or by public ones of a VPC, and public addresses of single VMs, in and out.
+**There is no release.** You can [build and install](install.md) steps 2 and 3 below: VPCs, subnets and addresses, with moves and the cut-off, security groups, load balancers inside a VPC, and from step 4 the way out, by shared NAT or by public addresses of a VPC, and public addresses of single VMs, in and out.
 
 | Tested | How |
 |---|---|
@@ -38,7 +38,7 @@ Not tried: network cards that offload, an update from one version of OVN to anot
    [conformance suite](https://ectobase.dev/providers/) and the end-to-end tests that evpn passes. **Built. The first
    end-to-end tests pass, those of the live move among them.**
 3. Security groups, with a limit for the connections of a VM. **Built.** Not tried: network cards that track connections themselves.
-4. Load balancers inside a VPC. **Built.** The [shared way out](install.md#way-out), by an address of the host, for VPCs with a `NATGateway`. **Built.** [Public addresses](use.md#dedicated) for the way out of a VPC, with forwarders. **Built.** Not tried: real network
+4. Load balancers inside a VPC. **Built.** The way out for VPCs with a `NATGateway`: [shared NAT by the host](install.md#way-out). **Built.** With forwarders, [public addresses](use.md#dedicated) of a VPC, and [shared NAT from a pool](install.md#shared-pool). **Built.** Not tried: real network
    cards, routers other than Linux, and hosts or forwarders with real traffic. [A public address for a VM](use.md#own), in and out. **Built.** Then load balancers for the outside. **This is the first release.**
 5. Private service connect.
 6. Peering.

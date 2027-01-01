@@ -133,9 +133,10 @@ Then [make a VPC](use.md).
 
 ## 4. Let the VMs out { #way-out }
 
-A VM leaves its VPC only if **you** offer a way out on the hosts, and **the user** makes a [`NATGateway`](use.md#way-out) for the VPC. All other VPCs stay isolated. The host
-translates what the VMs send to the outside to an address of its own (shared NAT). Nobody outside can open a connection to a VM. To offer it, add this to the values of a cell, and
-upgrade its release:
+A VM leaves its VPC only if **you** offer a way out, and **the user** makes a [`NATGateway`](use.md#way-out) for the VPC. All other VPCs stay isolated. The simplest way is **shared NAT by the host**: the host
+translates what the VMs send to the outside to an address of its own. Nobody outside can open a connection to a VM. If you have [forwarders](#forwarders), you can offer [shared NAT from a pool](#shared-pool) in its place.
+
+For shared NAT by the host, add this to the values of a cell, and upgrade its release:
 
 ```yaml
 nat:
@@ -179,7 +180,7 @@ An address has 32,768 ports with the default of `nat.ports`. So this many interf
 | 128 | 256 | 512 | 1,024 |
 | 256 | 128 | 256 | 512 |
 
-**Size it like this.** Ports of an interface that is gone, or that gave them back, wait for ten minutes, as answers to them may still come. Only the same interface gets them back before that, for example when its VM starts again.
+**Size it like this.** Ports of an interface that is gone, or that gave them back, [wait for ten minutes](how-it-works/limits.md#wait). Only the same interface gets them back before that.
 So for each family:
 
 > ports = those of all interfaces of VPCs with a `NATGateway` on the host at the same time + those of different ones that went from it within ten minutes
@@ -245,7 +246,7 @@ flowchart LR
   classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
 ```
 
-A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a router without Kubernetes. The steps are the same but for the third.
+Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ectobase, or a router without Kubernetes. The steps are the same but for the third.
 
 1. **Make a CA for forwarders**, and name it in central. Take one of its own: whoever has a certificate `forwarder:<name>` from it can read which host has which public port.
 
@@ -300,18 +301,18 @@ A forwarder can be a node of the Kubernetes of a cell, a host of ectobase, or a 
 
 **Each host of the cells**, for both:
 
-- **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for the shared way out.
+- **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for shared NAT by the host.
 - **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if there is more than one forwarder. Otherwise all connections of a VM to one address take the same one. The chart sets both if they are 0.
   `node.multipathHashPolicy: false` leaves that to you.
-- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` are for the shared way out. It also says which clients with a private address get an answer from a VM with a public one.
-- **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own) go on after a live move. Nobody checks it.
+- **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` in a cell are for shared NAT by the host. It also says which clients with a private address get an answer from a VM with a public one.
+- **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own-move) go on after a live move. With 0 they end. Nobody checks it.
 
 **MTU:** a packet of a VM has to fit through the tunnel, as between hosts. Nothing else is to be set. If a packet from outside is too large for a VPC, the sender hears it from the forwarder.
 
 ### On a node, with the chart { #forwarder-chart }
 
 ```yaml
-# the values of a cell
+# the values of the release on the Kubernetes of these nodes
 certManager:
   enabled: true
 node:
@@ -321,6 +322,7 @@ node:
 ```
 
 - `name` is that of the `Forwarder`. Without `tunnelAddress` it is the IP of the node, and has to be `spec.address`.
+- **If that Kubernetes has no host of ectobase**, install a release there as for [the hosts of a cell](#hosts), but without `node.hosts`. The chart still asks for `node.cell`. Any name will do, as forwarders do not use it.
 - **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then.
 - `vrf` names the VRF with the way to the outside, if it is not in the main table.
 - `flags` has those of `node.flags` that differ on this machine.
@@ -359,12 +361,12 @@ Your router should spread connections over all forwarders (ECMP), by addresses a
 
 ### How many VMs one address of a VPC serves { #dedicated-size }
 
-An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with the shared way out. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
-`nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for the shared one. The customer names more addresses when one is too little.
+An address has 64,512 ports for each family, for all hosts together. An interface has 64 at first, and [gets more](#way-out) as it needs them, as with shared NAT by the host. So **one address is enough for about 1,000 interfaces** that need few. `controller.flags.nat-start-ports`,
+`nat-max-ports` and `nat-wait` are for this what `nat.startPorts`, `nat.maxPorts` and the ten minutes are for shared NAT by the host. The customer names more addresses when one is too little.
 
 ### Shared NAT from a pool { #shared-pool }
 
-The [shared way out](#way-out) is by an address of the host. With forwarders, it can be by public addresses of a pool instead. Make an [`AddressPool`](operate.md#pools) for it, and name it in the values of **central**:
+With [shared NAT by the host](#way-out), VMs leave by an address of their host. With forwarders, they can leave by public addresses of a pool instead. Make an [`AddressPool`](operate.md#pools) for it, and name it in the values of **central**:
 
 ```yaml
 nat:
@@ -375,7 +377,7 @@ nat:
 Nothing changes for the customers: their `NATGateway` is of type `Shared` as before. The controller takes an address from the pool when a VM needs ports and no address in use has any left, and gives it back once nobody has ports of it. VMs of several VPCs share an
 address, and a port belongs to one of them at a time. With 64 ports for each VM, 10,000 VMs need 10 addresses. Those that need more take more.
 
-| | By the address of the host | From a pool |
+| | Shared NAT by the host | Shared NAT from a pool |
 |---|---|---|
 | The hosts need | a public address each, and a way out of their own | the tunnel to the forwarders |
 | The outside sees | the address of a machine of yours | an address that is for VMs alone |
@@ -383,16 +385,19 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | All forwarders are away | nothing changes | no VM gets out |
 | Who had this address and port? | the host knows, as long as it is there | the log of the controller, [for all](operate.md#who-was-it) |
 
-- **A VM never leaves by the address of its host because the pool is full or a forwarder is away.** It has no way out then, and its interface and the `NATGateway` say why.
+- **If the pool is full or no forwarder is there, nobody goes back to the address of the host.** A VM without ports has no way out then, and its interface and the `NATGateway` say why. Only VMs from before the change [keep the old way](#shared-pool-change) for a while.
+- **How many ports a VM gets** is as for [the addresses of a VPC](#dedicated-size), by the same flags.
 - **Let the pool select no namespaces.** If it does, customers and shared NAT take from the same one. That is safe, but it is full sooner.
 - **Look at [how full it is](operate.md#pools)**, as no customer can add an address here.
 
-**You can turn it on and off while VMs run.** First check that the [forwarders](#forwarders) are `Ready`, and leave `nat.enabled` of the cells on. If you name another pool, what is open goes on as well.
+#### Turn it on and off { #shared-pool-change }
+
+You can do that while VMs run. First check that the [forwarders](#forwarders) are `Ready`, and leave `nat.enabled` of the cells on. If you name another pool, what is open goes on as well.
 
 - What a VM has open goes on by the old way. Everything new goes by the new way, as soon as the VM has ports there: within seconds, but not while the pool is full or not there. Until then a VM that ran before you turned it on
   goes on by the address of its host. One that starts later never does.
 - Its old ports are free once nobody has a connection by them. An open connection keeps them for as long as it lasts, or until the VM moves.
-- `nat.enabled: false` takes the address of the host away at once, with all connections by it. Once shared NAT comes from a pool, no VM needs it.
+- **Switch `nat.enabled` off only once the old ports are empty**: then `ectobase_ovn_way_out_ports{state="used"}` is 0 on [each host](operate.md#way-out-metrics). `nat.enabled: false` ends at once what still goes by the address of a host.
 
 ## Settings { #settings }
 
@@ -406,7 +411,8 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | `node.flags.vpc-group-flows` | 200000 | what the security groups and load balancers of one VPC may take of a host. What does not fit [stays closed](how-it-works/limits.md#groups) |
 | `node.flags.probe-*` | 2 seconds | [how fast a lost forwarder or router is noticed](operate.md#probes) |
 | `node.flags.metrics-bind-address` | 0, off | [the metrics of the agent](operate.md#way-out-metrics), on the host |
-| `nat.*` | off | [the way out of VMs](#way-out), for VPCs with a `NATGateway` |
+| `nat.*` | off | [shared NAT by the host](#way-out), in the values of a cell |
+| `nat.shared.pool` | none | [shared NAT from a pool](#shared-pool) in its place, in the values of central |
 | `controller.flags.default-dns-servers` | none | [the DNS servers](#dns) of VPCs that name none |
 | `controller.flags.metrics-bind-address` | "0", off | [how full the pools](operate.md#pools) and the [addresses of `NATGateway`s](operate.md#dedicated-metrics) are, and whether [those of VMs](operate.md#own-metrics) are open |
 | `apiserver.replicas` | 2 | take 3 in production |
@@ -414,7 +420,7 @@ address, and a port belongs to one of them at a time. With 64 ports for each VM,
 | `apiserver.forwarderCASecret` | none | the CAs of the [forwarders](#forwarders). Without it there are none |
 | `node.forwarders`, `node.forwarderIssuer` | none | [which machines are forwarders](#forwarder-chart), and who makes their certificates |
 | `node.multipathHashPolicy` | true | [spreads the connections over the forwarders](#forwarder-needs). It counts for all that the machine sends |
-| `controller.flags.nat-start-ports`, `nat-max-ports`, `nat-wait` | 64, 4096, 10m | [the ports of public addresses](#dedicated-size). A shorter wait lets late answers reach the next VM |
+| `controller.flags.nat-start-ports`, `nat-max-ports`, `nat-wait` | 64, 4096, 10m | [the ports of public addresses](#dedicated-size), for `Dedicated` and for shared NAT from a pool. A shorter wait lets late answers reach the next VM |
 | `certManager.enabled` | false | false: you fill three Secrets before the install. The comment in the values says which |
 
 ## Add a host or a cell later { #more }

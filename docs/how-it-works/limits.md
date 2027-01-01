@@ -170,7 +170,7 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 
 ## The way out { #way-out }
 
-[How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
+This is about shared NAT by the host. Most of it holds for public addresses too, and [what differs there](#dedicated) comes after it. [How many VMs get out](../install.md#way-out) is a question of ports. Beyond that:
 
 - **It is for a whole VPC.** A [`NATGateway`](../use.md#way-out) lets all its subnets out. To keep single VMs in, use [`egress`](../use.md#groups) of a security group.
 - **Which address a VM has outside is not fixed**, and several VMs share it. A VPC can have [addresses of its own](#dedicated), and [so can a single VM](#own).
@@ -188,7 +188,9 @@ open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.
 - **UDP to port 53 gives its port back after 5 seconds**, as a DNS client uses a new one for each question.
 - **Each connection to the outside takes two places** in [the host's table](#connections), one for OVN and one for the translation.
 
-**Who gets the ports of a VM that is gone.** Its connections are ended first. Then the ports are kept from everybody for ten minutes, as an answer may still come from outside, and must not reach another VM, also not one
+### Who gets the ports of a VM that is gone { #wait }
+
+Its connections are ended first. Then the ports are kept from everybody for ten minutes, as an answer may still come from outside, and must not reach another VM, also not one
 of the same VPC. Only the same interface gets them back at once, for example when its VM starts again. All others get the lowest block that is free, so that large ones stay whole. So [plan some room](../install.md#way-out)
 for new VMs. The same ten minutes are for a block that a running VM gives back. Three cases differ:
 
@@ -199,20 +201,25 @@ for new VMs. The same ten minutes are for a block that a running VM gives back. 
 An answer that comes after more than ten minutes may reach the next VM with these ports, if that asks the same destination from the same port. And if you give the `NetworkInterface` of a VM to another VM, that one gets
 its ports at once too, as it gets its addresses.
 
-What ends connections to the outside ([when something fails](../operate.md#way-out) says for how long, and who mends it):
+### What ends connections to the outside { #ends }
+
+[When something fails](../operate.md#way-out-fails) says for how long, and who mends it.
 
 | What happens | Open connections |
 |---|---|
 | the VM moves, also live, or starts elsewhere | end. If the VM sends, TCP gets a reset. If it only listens, it hears nothing |
 | the agent, OVN or Open vSwitch starts again | go on |
 | the provider is away | go on |
-| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway`. With addresses of its own they [stand still for about a minute](../operate.md#restore-forwarders) first |
+| its etcd is [restored](../operate.md#restore) | go on, if the backup has the network of the VM and the `NATGateway`. By forwarders they [stand still for about a minute](../operate.md#restore-forwarders) first |
 | a security group takes the right away | end, [as inside the VPC](#groups) |
 | the host is lost or starts again | end |
-| the `NATGateway` is deleted | end. If another one is there, they go on |
-| the way out is switched off, or the host loses the address | end |
+| the `NATGateway` is deleted | end. They go on if it is `Shared`, and the next one of the VPC is too |
+| `nat.enabled` is switched off, or the host loses the address | those by the address of the host end |
+| shared NAT [goes over to a pool or back](../install.md#shared-pool-change), or to another pool, or a pool loses a range | go on, if `nat.enabled` stays on |
 
-**What it costs**, measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
+### What it costs { #costs }
+
+Measured with `RUN=TestMeasureWayOut` in one VM with 4 CPUs on a laptop, with other work beside it. All hosts and the outside shared **one kernel**, so real hosts and cards may
 differ a lot. **With a kernel for each host, nothing of this was measured.**
 
 | Measured, one kernel | To the outside | Same host, inside the VPC | Another host, inside the VPC |
@@ -240,16 +247,17 @@ with a slower clock in the VM, showed no difference.
 
 ## Public addresses of a VPC { #dedicated }
 
-What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
+This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md#shared-pool). What [the way out](#way-out) says of protocols, of ports and of silent connections holds here too. Beyond that:
 
 - **Only the way out of a whole VPC.** Nobody outside can open a connection. For that, give a single VM [an address of its own](#own).
 - **The ports of an address are for all hosts together**, 64,512 for each family. Nothing is added by itself when they are full, but for shared NAT from a pool, for which the next address comes from the pool.
-- **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With the shared way out the host gives them out itself, so that one goes on.
+- **No new ports while the provider is away.** VMs keep those that they have. Once the provider is back, a host hears of what is new within a minute, of ports and of a new VM: after 23 and 51 seconds in two runs. If a VM starts before that, it has no network until then. With shared NAT by the host, VMs that run get more meanwhile, as the host gives them out itself.
 - **A host that is lost keeps its ports** until it is back or [you remove it](../operate.md#remove-host), however long that takes. Nobody can know whether it still runs.
 - **A host that does not reach one forwarder, which all others reach,** loses the answers that your router sends by that one. The host sends nothing by it, but cannot keep your router from it. An alert says so.
 - **A forwarder that announces and passes nothing on** takes its part of all packets with it. It looks at its router, at hosts, at OVN and at its rules, but not at a kernel that is broken in another way.
+- **A router of yours that goes on announcing and passes nothing on** is up to you. A forwarder sees only whether its next router answers.
 - **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
-- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With [shared NAT from a pool](../install.md#shared-pool) it may always be one of another customer, as with the shared way out by the addresses of the hosts.
+- **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With shared NAT, by the host or from a pool, it may always be one of another customer.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 
@@ -258,12 +266,9 @@ What [the way out](#way-out) says of protocols, of ports and of silent connectio
 [How to give a VM one](../use.md#own) has what every user should know. Beyond that:
 
 - **One of each family for each interface**, and no load balancer can have one yet.
-- **Only TCP, UDP and ping pass**, and the ICMP errors that belong to them. No GRE, ESP or SCTP. UDP to the ports 4789, 6081 and 8472 is refused on the way out, as hosts have their tunnels there: no VXLAN or Geneve from a VM at these
-  ports.
 - **Each connection takes two places** in [the host's table](#connections), as with the other ways out. There is no limit for new connections in a second. In an attack, the VM's own limit of connections is used up first, and the other VMs of the host go on. An attack that is more than your links carry hits all behind them, and only your network can stop it.
 - **The ports that the VM had before**, by shared NAT or of a `NATGateway`, take no new connections while it has the address, and go back once they are empty.
 - **The host is no hop in a traceroute from outside.** The way ends at the forwarder, and then the VM answers.
-- **The host needs `net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux. With 0, open connections end when the VM moves live.
 - **A forwarder that is cut off from the provider** goes by what it knows. What it sends to an address that came or moved since then is lost, until it hears again or you take it out. It never gets to another VPC.
 
 **Who can get what is for somebody else:**
@@ -282,7 +287,7 @@ What [the way out](#way-out) says of protocols, of ports and of silent connectio
 | Connection by the public address | After a live move |
 |---|---|
 | TCP that is open, from either side | goes on, whoever sends first |
-| **TCP on which nothing was sent since the move, and one side ends it** | the other side may not hear that, and takes it for open until it sends something itself, or until its keepalive gets no answer. **It is the same inside a VPC.** A keepalive in the program every few minutes helps. The default of Linux is 2 hours |
+| **TCP on which nothing was sent since the move, and one side ends it** | the other side may not hear that, [as inside a VPC](#live-move) |
 | new ones from outside | wait until the VM's port on the new host is open, which can be [some seconds after the VM goes on](#live-move). The forwarders did not add to that, also when one of them was cut off |
 | UDP from outside | goes on, but is a new connection for the security groups: if you took the right to it away since it began, it ends |
 | ping | goes on |
@@ -324,7 +329,7 @@ Most open connections go on, but not all:
 | one through private service connect | ends. A new one works at once |
 | one to the [outside](#way-out), by a `NATGateway` | ends. The new host has another address, or other ports |
 | one by [a public address of the VM](#own-move), to or from the outside | goes on |
-| any that was silent since the move, and then one side ends it | the other side may not hear it. It takes the connection for open until it sends something, or until its keepalive gets no answer |
+| any that was silent since the move, and then one side ends it | the other side may not hear it. It takes the connection for open until it sends something, or until its keepalive gets no answer. A keepalive in the program every few minutes helps. The default of Linux is 2 hours |
 | any other that a rule allows | goes on |
 
 ### The help for open TCP connections { #help }
