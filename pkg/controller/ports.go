@@ -55,7 +55,7 @@ func (n *network) reconcilePorts(ctx context.Context, key client.ObjectKey) (tim
 	if err := n.leads(ctx); err != nil { // else what the cache says may be from long ago, and the address somebody else's by now
 		return 0, err
 	}
-	p := &pass{n: n, object: objectKey(kindGateway, key), uses: sets.New[string](), now: time.Now()}
+	p := &pass{n: n, object: objectKey(kindGateway, key), uses: sets.New[string](), gone: map[string]bool{}, now: time.Now()}
 	if err := p.read(ctx, key); err != nil {
 		return 0, err
 	}
@@ -68,19 +68,29 @@ func (n *network) reconcilePorts(ctx context.Context, key client.ObjectKey) (tim
 	return p.next, p.end(ctx)
 }
 
-// pass is one look at the addresses of a NATGateway.
+// pass is one look at the addresses of a NATGateway, or at one own address of an interface (own.go).
 type pass struct {
 	n      *network
 	object string
+	own    string // that address, or empty
 	now    time.Time
 	next   time.Duration // when to come again
 
+	user    *own                    // of the own address. nil: there is none
 	gateway *ovnv1alpha1.NATGateway // nil: there is none that counts
 	uses    sets.Set[string]        // its addresses
 	vms     map[types.UID]dataplanev1alpha1.EndpointSpec
 	hosts   sets.Set[string]
 	says    map[string]dataplanev1alpha1.HostPortsStatus // by host
 	gone    map[string]bool                              // what central said of a host that has no HostState
+}
+
+// entries are those that it is about.
+func (p *pass) entries() []entry {
+	if p.own != "" {
+		return p.n.book.one(p.own)
+	}
+	return p.n.book.about(p.object)
 }
 
 // soon has it come again by then.
@@ -117,7 +127,7 @@ func (p *pass) read(ctx context.Context, key client.ObjectKey) error {
 	if err := errors.Join(n.c.List(ctx, hosts, client.UnsafeDisableDeepCopy), n.c.List(ctx, ports, client.UnsafeDisableDeepCopy)); err != nil {
 		return err
 	}
-	p.hosts, p.says, p.gone = sets.New[string](), map[string]dataplanev1alpha1.HostPortsStatus{}, map[string]bool{}
+	p.hosts, p.says = sets.New[string](), map[string]dataplanev1alpha1.HostPortsStatus{}
 	for i := range hosts.Items {
 		p.hosts.Insert(hosts.Items[i].Name)
 	}
@@ -162,6 +172,9 @@ func (p *pass) addresses(ctx context.Context) error {
 			}
 		}
 		mine, known := has[a.Status.Address]
+		if !known && len(n.book.one(a.Status.Address)) > 0 {
+			continue // an interface had it alone. The end of that is news
+		}
 		if !known {
 			o := &recordv1alpha1.AddressPorts{ObjectMeta: metav1.ObjectMeta{Name: record.AddressPortsName(a.Status.Address)},
 				Spec: recordv1alpha1.AddressPortsSpec{Address: a.Status.Address, Owner: string(g.UID), Object: p.object, Given: 1 + rand.Int64N(1<<40)}} //nolint:gosec // no secret
@@ -204,7 +217,7 @@ func (n *network) gatewayAddress(ctx context.Context, g *ovnv1alpha1.NATGateway,
 
 // takeBack notes what is closed, has closed what has to go, and lets go of what has waited.
 func (p *pass) takeBack(ctx context.Context) error {
-	for _, e := range p.n.book.about(p.object) {
+	for _, e := range p.entries() {
 		if err := p.takeBackOf(ctx, e); err != nil {
 			return err
 		}
@@ -213,9 +226,8 @@ func (p *pass) takeBack(ctx context.Context) error {
 }
 
 func (p *pass) takeBackOf(ctx context.Context, e entry) error {
-	serves := p.uses.Has(e.Spec.Address)
-	left, over := p.n.book.leave(e.Spec.Address, !serves, p.now), false
-	if !serves {
+	serves, over := p.own != "" || p.uses.Has(e.Spec.Address), false
+	if left := p.n.book.leave(e.Spec.Address, !serves, p.now); !serves {
 		drain := time.Duration(0) // with its NATGateway the connections end
 		if p.gateway != nil && e.Spec.Owner == string(p.gateway.UID) {
 			drain = defaultDrain
@@ -258,7 +270,7 @@ func (p *pass) takeBackOf(ctx context.Context, e entry) error {
 			p.soon(wait)
 		} else if !e.closing.Has(x.Giving) {
 			ends := over
-			if !ends && (p.vms[x.Endpoint].Place == nil || p.vms[x.Endpoint].Place.Host != x.Host) {
+			if !ends && !p.here(x) {
 				var err error // it is never taken back, so not by what the cache has
 				if ends, err = p.elsewhere(ctx, x); err != nil {
 					return err
@@ -281,8 +293,21 @@ func (p *pass) takeBackOf(ctx context.Context, e entry) error {
 	return nil
 }
 
-// elsewhere says whether an interface is not on the network at the host of a piece, by what is stored now.
+// here says whether a piece is where its interface is.
+func (p *pass) here(x recordv1alpha1.AddressPiece) bool {
+	if p.own != "" {
+		return p.user.has(x)
+	}
+	at := p.vms[x.Endpoint].Place
+	return at != nil && at.Host == x.Host
+}
+
+// elsewhere says whether it is not, by what is stored now.
 func (p *pass) elsewhere(ctx context.Context, x recordv1alpha1.AddressPiece) (bool, error) {
+	if p.own != "" {
+		o, err := p.n.ownerOf(ctx, p.n.live, p.own)
+		return !o.has(x), err
+	}
 	if p.gateway == nil {
 		return true, nil
 	}
@@ -331,6 +356,8 @@ func (p *pass) give(ctx context.Context) error {
 			all[e.Spec.Address] = e
 		}
 	}
+	// Who has an own address needs none.
+	own := p.n.book.whole(objectKey(kindVPC, client.ObjectKey{Namespace: p.gateway.Namespace, Name: p.gateway.Spec.VPCRef.Name}))
 	changed := map[string]*recordv1alpha1.AddressPorts{}
 	for _, v4 := range []bool{true, false} {
 		r, rooms := &nat.Record{}, []nat.Block{}
@@ -366,7 +393,7 @@ func (p *pass) give(ctx context.Context) error {
 		}
 		var ask []asks
 		for id, e := range p.vms {
-			if m := (vm{id, e.Place.Host}); has[m] == 0 && p.hosts.Has(m.host) && slices.ContainsFunc(e.Addresses, func(s string) bool { a, err := netip.ParseAddr(s); return err == nil && a.Is4() == v4 }) {
+			if m := (vm{id, e.Place.Host}); has[m] == 0 && !own.Has(outlet{spot{id, m.host}, v4}) && p.hosts.Has(m.host) && slices.ContainsFunc(e.Addresses, func(s string) bool { a, err := netip.ParseAddr(s); return err == nil && a.Is4() == v4 }) {
 				ask = append(ask, asks{endpoint: id, host: m.host, v4: v4, size: c.StartPorts})
 			}
 		}
@@ -374,7 +401,7 @@ func (p *pass) give(ctx context.Context) error {
 			for _, need := range s.Needs {
 				m := vm{need.Endpoint, host}
 				// What it has now is not what it had when it asked: it got more since, or some of it has to be closed.
-				if need.Family != nat.Family(v4) || has[m] == 0 || has[m] != int(need.Has) {
+				if need.Family != nat.Family(v4) || has[m] == 0 || has[m] != int(need.Has) || own.Has(outlet{spot{need.Endpoint, host}, v4}) {
 					continue
 				}
 				if size := c.More(has[m], has[m]); size > 0 {
@@ -452,9 +479,9 @@ func add(s *recordv1alpha1.AddressPortsSpec, b nat.Block, host string, endpoint 
 }
 
 // end deletes the record of each address that does not serve the NATGateway any more and of which nobody has or had ports. Then its
-// IPAddress is free (addressUser).
+// IPAddress is free (addressUser). That of an interface goes also while the interface has it, but is on no host: the next piece makes it anew.
 func (p *pass) end(ctx context.Context) error {
-	for _, e := range p.n.book.about(p.object) {
+	for _, e := range p.entries() {
 		if len(e.Spec.Pieces) == 0 && !p.uses.Has(e.Spec.Address) {
 			if err := p.n.book.drop(ctx, e.AddressPorts); err != nil {
 				return err
@@ -479,8 +506,12 @@ func (n *network) reconcileHostPorts(ctx context.Context, host string) error {
 		return client.IgnoreNotFound(n.c.Delete(ctx, h, client.Preconditions{UID: &h.UID}))
 	}
 	if !there {
+		pieces, known := n.book.at(host, nil)
+		if !known {
+			return errNotYet
+		}
 		// After a restore, the host goes on with what the backup says, and opens nothing else until the forwarders have that too.
-		o := &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: host}, Spec: dataplanev1alpha1.HostPortsSpec{Restored: n.tables.wait(), Pieces: n.book.at(host)}}
+		o := &dataplanev1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: host}, Spec: dataplanev1alpha1.HostPortsSpec{Restored: n.tables.wait(), Pieces: pieces}}
 		if err := n.leads(ctx); err != nil {
 			return err
 		}
@@ -495,14 +526,18 @@ func (n *network) reconcileHostPorts(ctx context.Context, host string) error {
 	}
 	for a, givings := range closing {
 		if n.book.close(a, givings...) { // so its VM may have none
-			var look []string
+			look := []string{lookAt + publicKey(a)}
 			for _, object := range n.book.closed([]dataplanev1alpha1.ClosedPiece{{Address: a}}) {
 				look = append(look, lookAt+object)
 			}
 			n.book.news.tell(look)
 		}
 	}
-	want := dataplanev1alpha1.HostPortsSpec{Restored: h.Spec.Restored && n.tables.wait(), Pieces: n.book.at(host)}
+	pieces, known := n.book.at(host, h.Spec.Pieces)
+	if !known {
+		return errNotYet
+	}
+	want := dataplanev1alpha1.HostPortsSpec{Restored: h.Spec.Restored && n.tables.wait(), Pieces: pieces}
 	if equality.Semantic.DeepEqual(h.Spec, want) {
 		return nil
 	}

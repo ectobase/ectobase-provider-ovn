@@ -250,6 +250,7 @@ func (s *server) admission(*genericapiserver.RecommendedConfig) (admission.Inter
 	if err != nil {
 		return nil, fmt.Errorf("central's API (--central-kubeconfig): %w", err)
 	}
+	cfg.QPS = -1 // it asks once for each object that is made, and central can defend itself. The default is 5 a second
 	central, err := metadata.NewForConfig(cfg)
 	if err != nil {
 		return nil, err

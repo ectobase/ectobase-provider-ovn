@@ -21,6 +21,13 @@ const ConditionOffNetwork = "OffNetwork"
 // host has the same address). With an IPv4 and an IPv6 address, only one of them may be meant: the message says so.
 const ConditionNoWayOut = "NoWayOut"
 
+// ConditionPublicAddresses is on a NetworkInterface that names publicAddresses. True: the host of its VM has opened them all. Else the message says it
+// of each that is not, and the reason is that of the first: NotFound, NotReady or NotPublic (there is no such IPAddress, it has no address
+// yet, or it is one of a Subnet), SameFamily (one of the same family comes first), InUse (somebody else has it), Waiting (its last host has
+// not closed it, or it is kept for some minutes after that), NoForwarder (that is up to the operator) or NotOpen (the host has not taken it
+// yet, or no VM is on the network with the interface). The VM runs all the same.
+const ConditionPublicAddresses = "PublicAddresses"
+
 // ConditionNoRange is on an IPAddress while its AddressPool has no range with it any more, or is gone. It
 // still belongs to its owner alone.
 const ConditionNoRange = "NoRange"

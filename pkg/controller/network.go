@@ -74,6 +74,7 @@ const (
 	isA       = "spec.forwarder" // the TunnelHosts of a Forwarder, and with "" all that are one
 	atHost    = "spec.host"      // the Forwarders of a host
 	byType    = "spec.type"
+	publicly  = "spec.publicAddresses" // the interfaces that name an IPAddress there, and with "" all that name any
 )
 
 // network has what the controllers of the users' objects share.
@@ -98,6 +99,7 @@ type network struct {
 	ports   nat.Config
 	served  atomic.Bool
 	leaving sync.Map // since when a Forwarder is gone, by its name
+	public  publicCount
 	// identity has the Lease while this process leads. No name: there is no election.
 	lease    client.ObjectKey
 	identity string
@@ -144,6 +146,12 @@ func index(ctx context.Context, i client.FieldIndexer) error {
 			return append([]string{o.GetName() + ipv4, o.GetName() + ipv6}, o.(*ovnv1alpha1.NetworkInterface).Spec.Addresses...)
 		}},
 		{&ovnv1alpha1.NetworkInterface{}, inGroup, func(o client.Object) []string { return o.(*ovnv1alpha1.NetworkInterface).Spec.SecurityGroups }},
+		{&ovnv1alpha1.NetworkInterface{}, publicly, func(o client.Object) []string {
+			if names := o.(*ovnv1alpha1.NetworkInterface).Spec.PublicAddresses; len(names) > 0 {
+				return append([]string{""}, names...)
+			}
+			return nil
+		}},
 		{&ovnv1alpha1.SecurityGroup{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.SecurityGroup).Spec.VPCRef.Name} }},
 		{&ovnv1alpha1.NATGateway{}, byVPC, func(o client.Object) []string { return []string{o.(*ovnv1alpha1.NATGateway).Spec.VPCRef.Name} }},
 		{&ovnv1alpha1.NATGateway{}, byType, func(o client.Object) []string { return []string{string(o.(*ovnv1alpha1.NATGateway).Spec.Type)} }},

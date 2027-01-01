@@ -7,7 +7,8 @@
 // is found, whoever made the mistake.
 //
 // All VMs use the first port of each piece and talk to the same place. So whenever ports went to somebody else too early, the
-// answer for one VM fits a connection of the other.
+// answer for one VM fits a connection of the other. Of an own address (a whole piece) they all use the same port, and who has one takes also what it
+// does not know. There, only VMs of another VPC are wrong (Together): inside a VPC an address goes on without a wait.
 package porttest
 
 import (
@@ -40,6 +41,7 @@ type Net struct {
 	wrong      []string
 	told       map[string]bool
 	unknown    int
+	vpc        map[types.UID]string
 }
 
 // flow is what the outside knows of a connection. vm is for the test alone: nobody can see it in a packet.
@@ -51,8 +53,39 @@ type flow struct {
 
 // New is a net in which an answer may come this much later than what it answers.
 func New(late time.Duration) *Net {
-	return &Net{flows: map[flow]time.Time{}, late: late, told: map[string]bool{}}
+	return &Net{flows: map[flow]time.Time{}, late: late, told: map[string]bool{}, vpc: map[types.UID]string{}}
 }
+
+// Together says that these VMs are in one VPC.
+func (n *Net) Together(vpc string, vms ...types.UID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, vm := range vms {
+		n.vpc[vm] = vpc
+	}
+}
+
+// Reaches is the VM that somebody outside reaches at its own address by a forwarder, or nobody.
+func (n *Net) Reaches(forwarder, address string) types.UID {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, f := range n.forwarders {
+		if to, number, ok := f.finds(address, ownPort); ok && f.Name == forwarder {
+			for _, h := range n.hosts {
+				if !h.off && h.address == to && h.number == number && h.knows(f) {
+					vm, _ := h.conn(address, ownPort)
+					return vm
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ownPort is the one that all use of an own address.
+const ownPort = 443
+
+func port(x dataplanev1alpha1.HostPiece) int32 { return max(x.First, ownPort) }
 
 // Wrong are the packets that reached a VM that they were not for.
 func (n *Net) Wrong() []string {
@@ -96,8 +129,8 @@ func (n *Net) Talk(now time.Time) {
 	for _, h := range n.hosts {
 		for _, x := range h.held {
 			for _, f := range n.forwarders {
-				if h.knows(f) && f.lets(h, x.Address, x.First) {
-					n.flows[flow{x.Address, x.First, x.Endpoint}] = now
+				if h.knows(f) && f.lets(h, x.Address, port(x)) {
+					n.flows[flow{x.Address, port(x), x.Endpoint}] = now
 				}
 			}
 		}
@@ -126,7 +159,7 @@ func (n *Net) answer(f *Forwarder, to flow) {
 		switch {
 		case !known:
 			n.unknown++
-		case vm != to.vm:
+		case vm != to.vm && (to.port != ownPort || n.vpc[vm] == "" || n.vpc[vm] != n.vpc[to.vm]):
 			what := fmt.Sprintf("forwarder %s sent what is for %s at %s port %d to %s on %s", f.Name, to.vm, to.address, to.port, vm, h.Name)
 			if !n.told[what] {
 				n.told[what], n.wrong = true, append(n.wrong, what)
@@ -141,10 +174,10 @@ func (n *Net) Passes(h *Host, vm types.UID, v4 bool) bool {
 	defer n.mu.Unlock()
 	for _, x := range h.held {
 		for _, f := range n.forwarders {
-			if x.Endpoint != vm || is4(x.Address) != v4 || !h.knows(f) || !f.lets(h, x.Address, x.First) {
+			if x.Endpoint != vm || is4(x.Address) != v4 || !h.knows(f) || !f.lets(h, x.Address, port(x)) {
 				continue
 			}
-			if address, number, ok := f.finds(x.Address, x.First); ok && address == h.address && number == h.number {
+			if address, number, ok := f.finds(x.Address, port(x)); ok && address == h.address && number == h.number {
 				return true
 			}
 		}
@@ -169,13 +202,14 @@ type Host struct {
 	known  map[string]int32 // the forwarders by tunnel address, and the numbers of their ports
 	hungry map[types.UID]bool
 	idle   map[types.UID]bool
+	empty  map[types.UID]bool
 }
 
 // Host is a new one at a tunnel address.
 func (n *Net) Host(name, address string) *Host {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	h := &Host{n: n, Name: name, address: address, ran: true, held: map[string]dataplanev1alpha1.HostPiece{}, hungry: map[types.UID]bool{}, idle: map[types.UID]bool{}}
+	h := &Host{n: n, Name: name, address: address, ran: true, held: map[string]dataplanev1alpha1.HostPiece{}, hungry: map[types.UID]bool{}, idle: map[types.UID]bool{}, empty: map[types.UID]bool{}}
 	n.hosts = append(n.hosts, h)
 	return h
 }
@@ -221,6 +255,13 @@ func (h *Host) Idle(vm types.UID, is bool) {
 	h.n.mu.Lock()
 	defer h.n.mu.Unlock()
 	h.idle[vm] = is
+}
+
+// Empty has the connections of a VM by all ports that rest end, so the host closes those.
+func (h *Host) Empty(vm types.UID) {
+	h.n.mu.Lock()
+	defer h.n.mu.Unlock()
+	h.empty[vm] = true
 }
 
 // Held are the pieces that are open, by address and port.
@@ -325,7 +366,8 @@ func (h *Host) apply(s *dataplanev1alpha1.HostPorts, all []dataplanev1alpha1.Tun
 		x := h.held[k]
 		w, there := want[k]
 		family := fmt.Sprint(x.Endpoint, is4(x.Address))
-		if there && w.State != dataplanev1alpha1.PieceClosing && here[x.Endpoint] && (!h.idle[x.Endpoint] || !first[family]) {
+		if there && w.State != dataplanev1alpha1.PieceClosing && here[x.Endpoint] && (!h.idle[x.Endpoint] || !first[family]) &&
+			(!h.empty[x.Endpoint] || w.State != dataplanev1alpha1.PieceResting || w.Ports == dataplane.AllPorts) {
 			h.held[k], first[family] = w, true
 			continue
 		}
@@ -449,14 +491,21 @@ func (f *Forwarder) lets(h *Host, address string, port int32) bool {
 	return false
 }
 
-// finds is where it sends what comes from outside.
-func (f *Forwarder) finds(address string, port int32) (string, int32, bool) {
+// finds is where it sends what comes from outside. A whole address is at the host where it is open, and of several at that with the highest giving.
+func (f *Forwarder) finds(address string, port int32) (to string, number int32, ok bool) {
+	last := int64(-1)
 	for _, th := range f.hosts {
-		if len(th.Spec.DroppedFor) == 0 && th.Spec.Number != 0 && owns(f.ports[th.Name], address, port) {
-			return th.Spec.Address, th.Spec.Number, true
+		if len(th.Spec.DroppedFor) > 0 || th.Spec.Number == 0 || f.ports[th.Name] == nil {
+			continue
+		}
+		for _, x := range f.ports[th.Name].Spec.Pieces {
+			whole := x.Ports == dataplane.AllPorts
+			if x.Address == address && x.First <= port && port < x.First+x.Ports && x.Giving > last && (!whole || x.State == dataplanev1alpha1.PieceOpen) {
+				to, number, ok, last = th.Spec.Address, th.Spec.Number, true, x.Giving
+			}
 		}
 	}
-	return "", 0, false
+	return to, number, ok
 }
 
 func owns(s *dataplanev1alpha1.HostPorts, address string, port int32) bool {
@@ -479,8 +528,18 @@ func Check(ctx context.Context, c client.Client) error {
 		cell    int32
 	}
 	who, numbers := map[at]string{}, map[int32]string{}
+	alone, shared := map[string]string{}, map[string]string{} // several hosts may have a whole address, but then nobody has some of its ports
 	for _, s := range ports.Items {
 		for _, x := range s.Spec.Pieces {
+			if of := map[bool]map[string]string{true: alone, false: shared}[x.Ports == dataplane.AllPorts]; of[x.Address] == "" {
+				of[x.Address] = s.Name
+			}
+			if a, b := alone[x.Address], shared[x.Address]; a != "" && b != "" {
+				return fmt.Errorf("%s has all of %s, and %s some of its ports", a, x.Address, b)
+			}
+			if x.Ports == dataplane.AllPorts {
+				continue
+			}
 			for i := x.First; i < x.First+x.Ports; i += dataplane.SmallestPiece {
 				if other, taken := who[at{x.Address, i}]; taken {
 					return fmt.Errorf("%s port %d is at %s and at %s", x.Address, i, other, s.Name)

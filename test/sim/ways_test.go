@@ -23,6 +23,7 @@ import (
 
 	"github.com/ectobase/ectobase/pkg/sim"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	dataplanev1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	ovnv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/ovn/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
@@ -250,6 +251,9 @@ func (k *ways) Apply(ctx context.Context, want nat.State) error {
 		return ctx.Err()
 	}
 	for b, t := range k.open {
+		if b.Size() == int(dataplane.AllPorts) {
+			continue // an own address is closed at once, also if its VM is there
+		}
 		if there := slices.ContainsFunc(k.rules, func(m nat.Mapping) bool { return m.From() == t.from }); there && !blocks[b] {
 			k.broken = append(k.broken, fmt.Sprintf("%s: %d connections of %s end, and it is there", b, t.n, t.who))
 		}

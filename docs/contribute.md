@@ -124,6 +124,7 @@ minutes and 8 GB of memory, but no root and no VM. CI does not run it.
 | `TestDedicated` | the controller gives VMs ports of public addresses, and the agents of the hosts open and close them. The forwarders are small stand-ins. VMs start, move and go, a host is lost, a forwarder hears of nothing any more, and the store is restored twice. Whoever answers from outside, also late, reaches the VM that asked, or nobody |
 | `TestDedicatedScenarios` | core's scenarios of lost, silent and deleted hosts and of lost cells, with public addresses. No port goes to somebody else while its host may still have it |
 | `TestDedicatedLeaders` | the controller that leads is stopped in the middle of its work, and goes on once another one leads. It takes no ports from a host |
+| `TestOwn`, `TestOwnHostDeleted`, `TestOwnLeaders` | public addresses of single interfaces, which the API server does not offer yet: these tests have one that does, and the agents take a whole address as one large piece. An address comes and goes while the VM runs, moves with it, follows it away from a host that is lost or deleted, and goes to another VM of the VPC at once. Another VPC gets it only after the last host has closed it, and the wait. Whoever answers from outside reaches a VM of the VPC that has the address, or nobody |
 | `TestWaysGrow` | VMs need many ports now and few then, on hosts that have too few for all, while they move and programs die. Each gets what it needs or is told that there is no more, none of its open connections ends for it, and at the end it has given back all but its first block |
 
 In all of them, no two hosts have the port of one interface or of one address open, unless one of them is cut off, and no agent takes the tap of a VM away
@@ -131,8 +132,8 @@ that core did not give back. No block of ports ever has two VMs, or goes to anot
 back gets a block that waits for it, and at the end all of them are free.
 
 `make test-sim RUN=TestScenarios SCENARIO='host-loss cell-loss'` runs a part. `OVN_RESTORES=3 make test-sim RUN=TestRestoreTimes` measures how long the hosts need
-after a restore until they have done what the backup says, three times for each of three cases. No other run does that. In `test/apiserver`, `OVN_HOSTS=1000` gives `TestHostsComeBack` and `TestManyPorts` the size
-that we plan for: all hosts read a restored store at once, and the controller gives out 100,000 pieces of ports. After a failure the logs of our programs and of the
+after a restore until they have done what the backup says, three times for each of three cases. No other run does that. In `test/apiserver`, `OVN_HOSTS=1000` gives `TestHostsComeBack`, `TestManyPorts` and `TestManyOwnAddresses` the size
+that we plan for: all hosts read a restored store at once, and the controller gives out 100,000 pieces of ports, or 10,000 whole addresses. After a failure the logs of our programs and of the
 simulator are in a directory that the test names, or in `$ECTOBASE_SIM_LOGS`. `KEEP=1` keeps ours always.
 
 ## Follow core { #follow-core }

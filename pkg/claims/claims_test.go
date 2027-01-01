@@ -40,14 +40,20 @@ func (o *old) List(ctx context.Context, l client.ObjectList, opts ...client.List
 	if o.live {
 		o.see(ctx)
 	}
-	by := (&client.ListOptions{}).ApplyOptions(opts).FieldSelector.Requirements()[0]
-	of := map[string]client.IndexerFunc{ByScope: scopeOf, byFreed: freedOf}[by.Field]
+	is := indexed(opts)
 	for i := range o.items {
-		if of(&o.items[i])[0] == by.Value {
+		if is(&o.items[i]) {
 			l.(*recordv1alpha1.ClaimList).Items = append(l.(*recordv1alpha1.ClaimList).Items, *o.items[i].DeepCopy())
 		}
 	}
 	return nil
+}
+
+// indexed says what the index of a list finds.
+func indexed(opts []client.ListOption) func(client.Object) bool {
+	by := (&client.ListOptions{}).ApplyOptions(opts).FieldSelector.Requirements()[0]
+	of := map[string]client.IndexerFunc{ByScope: scopeOf, byFreed: freedOf, byOwner: ownerOf}[by.Field]
+	return func(o client.Object) bool { return of(o)[0] == by.Value }
 }
 
 func (o *old) Get(ctx context.Context, k client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -327,6 +333,11 @@ func BenchmarkPool(b *testing.B) {
 			take(b, "o7", "2001:db8:a::7", r, nil)
 		}
 	})
+	b.Run("again", func(b *testing.B) {
+		for b.Loop() {
+			take(b, "o7", "", r, nil)
+		}
+	})
 	b.Run("new", func(b *testing.B) {
 		for i := 0; b.Loop(); i++ {
 			take(b, fmt.Sprint("new", i), "", r, nil)
@@ -354,10 +365,12 @@ func (f *fixed) Get(_ context.Context, k client.ObjectKey, o client.Object, _ ..
 	return apierrors.NewNotFound(recordv1alpha1.SchemeGroupVersion.WithResource("claims").GroupResource(), k.Name)
 }
 
-func (f *fixed) List(_ context.Context, l client.ObjectList, _ ...client.ListOption) error {
-	items := make([]recordv1alpha1.Claim, 0, len(f.all))
+func (f *fixed) List(_ context.Context, l client.ObjectList, opts ...client.ListOption) error {
+	items, is := make([]recordv1alpha1.Claim, 0, len(f.all)), indexed(opts)
 	for _, c := range f.all {
-		items = append(items, *c)
+		if is(c) {
+			items = append(items, *c)
+		}
 	}
 	l.(*recordv1alpha1.ClaimList).Items = items
 	return nil

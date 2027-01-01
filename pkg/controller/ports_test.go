@@ -63,6 +63,9 @@ type natWorld struct {
 // dedicated is a world in which NATGateways can be Dedicated, with the forwarders e1 and e2, and the VPC main.
 func dedicated(t *testing.T) *natWorld {
 	n := &natWorld{forwarders: map[string]*forwarder{}}
+	for _, state := range []string{"open", "waiting", "not_open"} { // a controller is a process of its own, but for these tests
+		publicGauge.WithLabelValues(state).Set(0)
+	}
 	n.world = newWorldWith(t, porttest.New(late))
 	n.nat = nat.Config{StartPorts: 64, MaxPorts: 4096, Wait: portsWait}
 	n.label("tenant", "yes")
@@ -84,6 +87,16 @@ func dedicated(t *testing.T) *natWorld {
 	n.ready(reasonAvailable, v, s)
 	n.forward("e1", "192.0.2.1")
 	n.forward("e2", "192.0.2.2")
+	eventually(n.world, "each host has begun", func() error { // the first look closes all that is there, and a VM would begin with two pieces
+		all := &dataplanev1alpha1.HostStateList{}
+		must(t, n.own.List(t.Context(), all))
+		for _, hs := range all.Items {
+			if hs.Status.Applied == nil {
+				return fmt.Errorf("%s has not", hs.Name)
+			}
+		}
+		return nil
+	})
 	return n
 }
 
@@ -968,7 +981,7 @@ func TestTwoLeaders(t *testing.T) {
 		}
 		return nil
 	})
-	if len(old.book.at(h1.name)) != 1 {
+	if all, _ := old.book.at(h1.name, nil); len(all) != 1 {
 		t.Fatal("it knows already")
 	}
 	if err := old.reconcileHostPorts(t.Context(), h1.name); err == nil || err.Error() != "another controller leads" {
