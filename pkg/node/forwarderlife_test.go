@@ -262,6 +262,35 @@ func TestForwarderSaysTheTableOnceSettled(t *testing.T) {
 	}
 }
 
+// An agent that starts leaves what the last one did, as long as the flows are there.
+func TestForwarderStartsAndLosesItsFlows(t *testing.T) {
+	e := &fakeEdge{flows: true}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.k, f.numbers, f.public = known{life: "one", object: true, table: "one"}, []int32{2}, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} // and no OVN yet
+	f.s.ready = true
+	l := looks{f: f}
+	rounds := func() string {
+		t.Helper()
+		e.did = nil
+		for range 20 {
+			if err := l.round(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return strings.Join(slices.Compact(e.did), ", ")
+	}
+	if did := rounds(); did != "" || !f.s.ready {
+		t.Errorf("the flows are there, and it did %q", did)
+	}
+	e.flows = false
+	if did := rounds(); !strings.HasSuffix(did, "announce false") || f.s.ready {
+		t.Errorf("the flows are gone, and it did %q", did)
+	}
+}
+
 // Nobody sends to a forwarder before its flows are in.
 func TestForwarderIsNotReadyWithoutFlows(t *testing.T) {
 	e := &fakeEdge{}

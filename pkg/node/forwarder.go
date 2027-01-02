@@ -614,7 +614,13 @@ func (l *looks) round(ctx context.Context) error {
 		return nil // leave and stop did it
 	}
 	if local == nil && time.Since(f.began) < f.cfg.Patience && k.table != "" {
-		return nil // the agent just starts, and what the last one did goes on
+		// The agent just starts, and what the last one did goes on, if Open vSwitch did not lose it.
+		soon, cancel := context.WithTimeout(ctx, f.cfg.Probes.Timeout)
+		there, _ := f.cfg.Edge.There(soon)
+		cancel()
+		if there {
+			return nil
+		}
 	}
 	reason, trouble := l.look(ctx, k, local, noOVN, public, numbers)
 	f.mu.Lock()
