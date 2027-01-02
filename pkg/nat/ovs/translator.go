@@ -263,7 +263,7 @@ func (t *Translator) writeFlows(ctx context.Context, want nat.State, known bool)
 		change = &c
 	}
 	t.flows = nil // nobody knows, until it is done
-	t.icmp.know(want.Mappings)
+	t.icmp.know(want.Mappings, now.of)
 	if err := t.bridge.Write(ctx, now.all, change); err != nil {
 		return err
 	}
@@ -491,8 +491,15 @@ func (t *Translator) Use(ctx context.Context, of []nat.From) (use nat.Use, err e
 	}()
 	n, in, has := map[to]int{}, map[by]int{}, t.blocksOf(t.done)
 	use = nat.Use{Most: map[nat.From]int{}, Open: map[nat.Block]int{}, Full: map[nat.Block]int{}}
+	// endOthers left nothing. But ovs-vswitchd may send a packet on late, by flows that are gone. And if a VM gets or loses a block between the first two packets of a connection, the second one may
+	// write another block than that of the connection, which then hangs. Both are rare, and end here.
+	mends := of == nil && t.cleaned && t.flows != nil
+	var wrong []*connection
 	count := func(c *connection) error {
 		from, b, there := has.of(c)
+		if !there && mends {
+			wrong = append(wrong, c.copied())
+		}
 		if !there || !b.Address.IsValid() || b.Whole() { // it does not run out of ports, or the other half of it counts
 			return nil
 		}
@@ -506,5 +513,13 @@ func (t *Translator) Use(ctx context.Context, of []nat.From) (use nat.Use, err e
 		}
 		return nil
 	}
-	return use, t.connectionsOf(ctx, of, has.numbers, count)
+	if err := t.connectionsOf(ctx, of, has.numbers, count); err != nil {
+		return use, err
+	}
+	for _, c := range wrong {
+		if err := c.end(); err != nil {
+			return use, err
+		}
+	}
+	return use, nil
 }

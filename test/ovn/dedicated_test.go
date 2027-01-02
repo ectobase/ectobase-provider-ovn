@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // Dedicated NAT with the real agents of a host and of a forwarder. The test is the controller, and writes HostPorts.
@@ -67,6 +69,7 @@ func (w *edgeWorld) hostPorts() v1alpha1.HostPortsStatus {
 	return p.Status
 }
 
+// closed waits until the host says that just these are. Then the kernel must not have a connection by one of them, whoever began it: the agent has to find the same by the address of a VM as in the whole table.
 func (w *edgeWorld) closed(what string, all ...v1alpha1.HostPiece) {
 	w.t.Helper()
 	eventually(w.t, what+": the host says what is closed", func() error {
@@ -81,6 +84,23 @@ func (w *edgeWorld) closed(what string, all ...v1alpha1.HostPiece) {
 		}
 		return nil
 	})
+	for l := range strings.Lines(on(w.t, w.host.host, "sh", "-c", "conntrack -L; conntrack -L -f ipv6")) {
+		zone, to := 0, ""
+		if _, v, there := strings.Cut(l, " zone="); there {
+			zone, _ = strconv.Atoi(strings.Fields(v)[0])
+		}
+		for _, f := range strings.Fields(l) {
+			name, v, _ := strings.Cut(f, "=")
+			if name == "dst" {
+				to = v
+			}
+			if port, err := strconv.Atoi(v); name == "dport" && err == nil && zone >= ovnlocal.FirstDNSZone && slices.ContainsFunc(all, func(x v1alpha1.HostPiece) bool {
+				return x.Address == to && int(x.First) <= port && port < int(x.First)+int(x.Ports)
+			}) {
+				w.t.Errorf("%s: the host says that it is closed, and has %s", what, strings.TrimSpace(l))
+			}
+		}
+	}
 }
 
 // refused checks that a VM hears at once that it does not get out, and why the host says so.

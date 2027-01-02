@@ -281,6 +281,12 @@ func (c *connection) end() error {
 	return err
 }
 
+// copied is good for longer than the read that it is from.
+func (c *connection) copied() *connection {
+	c.original, c.id, c.zone = padded(c.original), padded(c.id), padded(c.zone)
+	return c
+}
+
 func padded(b []byte) []byte { return append(append([]byte{}, b...), make([]byte, (4-len(b)%4)%4)...) }
 
 // from is whose it is. With linux it has no VPC.
@@ -337,8 +343,7 @@ func (t *Translator) endOthers(ctx context.Context, stay []nat.Mapping, of []nat
 			if _, _, stays := has.of(c); stays {
 				return nil
 			}
-			c.original, c.id, c.zone = padded(c.original), padded(c.id), padded(c.zone) // a copy
-			others = append(others, c)
+			others = append(others, c.copied())
 			return nil
 		}); err != nil {
 			return err

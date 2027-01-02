@@ -144,7 +144,7 @@ func TestICMPFindsTheVPC(t *testing.T) {
 	i.know([]nat.Mapping{
 		{VPC: 2, Block: nat.Block{Address: a, First: 2048, Last: 2111}, Public: true}, {VPC: 1, Block: nat.Block{Address: a, First: 1024, Last: 1151}, Public: true},
 		{VPC: 3, Block: nat.Block{Address: b, Last: 65535}, Public: true}, {VPC: 4, Block: nat.Block{Address: b, First: 1024, Last: 2047}},
-	})
+	}, nil)
 	for port, vpc := range map[uint16]int{0: 0, 1023: 0, 1024: 1, 1151: 1, 1152: 0, 2048: 2, 2111: 2, 2112: 0, 65535: 0} {
 		if m, _ := i.of(a, port); m.VPC != vpc {
 			t.Errorf("the port %d is of VPC %d, not %d", port, m.VPC, vpc)

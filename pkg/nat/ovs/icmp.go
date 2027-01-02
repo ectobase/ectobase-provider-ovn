@@ -13,13 +13,15 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
-// icmp finds the VPC for the pings and ICMP errors that come for a public address with several VMs. A ping has its ID where others have ports, and an error has the ports of the packet
-// inside, and no flow can look there. So Open vSwitch gives them to us, and we give them back with the number of the VPC. What belongs to no connection ends there.
+// icmp finds the VM for the pings and ICMP errors that come for a public address with several VMs. A ping has its ID where others have ports, and an error has the ports of the packet
+// inside, and no flow can look there. So Open vSwitch gives them to us, and we give them back with the numbers of the VM and its VPC. What belongs to no connection ends there.
 type icmp struct {
 	blocks atomic.Pointer[[]nat.Mapping] // by address and first port
+	vms    atomic.Pointer[map[nat.From]uint32]
 }
 
-func (i *icmp) know(all []nat.Mapping) {
+func (i *icmp) know(all []nat.Mapping, vms map[nat.From]uint32) {
+	i.vms.Store(&vms)
 	all = slices.DeleteFunc(slices.Clone(all), func(m nat.Mapping) bool { return !m.Public || m.Whole() })
 	slices.SortFunc(all, func(a, b nat.Mapping) int {
 		return cmp.Or(a.Address.Compare(b.Address), cmp.Compare(a.First, b.First))
@@ -59,5 +61,5 @@ func (i *icmp) pass(p vswitch.Packet, send func(packet []byte, do ...vswitch.Act
 	if e.SourcePort == dns && e.Protocol == vswitch.UDP {
 		zone = quick(m.VPC)
 	}
-	_ = send(p.Data, toZone(m.VPC, zone, coming)...) // one that is lost is lost
+	_ = send(p.Data, toVM((*i.vms.Load())[m.From()], m.VPC, zone)...) // one that is lost is lost
 }

@@ -115,19 +115,25 @@ func ZoneIn(register uint8) Zone {
 func TrackAs(z Zone, n Translate, table uint8) Action { return track(0, z, n, table, "") }
 
 // Remember does the same, and a new connection stays in the zone from then on, with this Mark.
+//
+// A packet for which the kernel has no flow goes through ovs-vswitchd, and comes here late. Meanwhile one of the other side may have begun the connection. The late one would give that its Mark, which is then
+// wrong about who began. With force it begins the connection anew, as if it had been the first.
 func Remember(z Zone, n Translate, mark uint32, table uint8) Action {
-	return track(1, z, n, table, Set(field(extended, 107, binary.BigEndian.AppendUint32(nil, mark), nil)))
+	return track(remember|force, z, n, table, Set(field(extended, 107, binary.BigEndian.AppendUint32(nil, mark), nil)))
 }
 
 // RememberStill is for another packet of a connection that Remember began, with a Source, and that nobody answered yet. It stays as it is, and the packet is translated like the first one. bits are some that
 // its Mark has. If the connection ends just before that, a new one begins, which is not translated and has only these.
 func RememberStill(z Zone, bits uint32, table uint8) Action {
 	b := binary.BigEndian.AppendUint32(nil, bits)
-	return track(1, z, Translate{Source: &To{}}, table, Set(field(extended, 107, b, b)))
+	return track(remember, z, Translate{Source: &To{}}, table, Set(field(extended, 107, b, b)))
 }
 
 // RememberAbout is for a packet about a connection that is there, such as an ICMP error: Open vSwitch translates one that goes the way of the first packet only if it may also remember something.
-func RememberAbout(z Zone, table uint8) Action { return track(1, z, Translate{}, table, "") }
+func RememberAbout(z Zone, table uint8) Action { return track(remember, z, Translate{}, table, "") }
+
+// The flags of track.
+const remember, force = 1, 2
 
 func track(flags uint16, z Zone, n Translate, table uint8, also Action) Action {
 	b := binary.BigEndian.AppendUint16(nil, flags)

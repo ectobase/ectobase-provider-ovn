@@ -142,7 +142,7 @@ type Translator interface {
 	// Busy are those that opened many connections just now, for the size of their blocks. Whoever is not among them has not
 	// used half of its ports since the last Look. It is cheap, and Use is not.
 	Busy(ctx context.Context) ([]From, error)
-	// Use counts the connections, of these or, with nil, of all.
+	// Use counts the connections, of these or, with nil, of all. Then it also ends those that Apply would not leave.
 	Use(ctx context.Context, of []From) (Use, error)
 	// Remove takes away all that Apply made, and ends all connections. The ports of the VPCs may still be there: also then nothing
 	// of a VPC leaves as it is.

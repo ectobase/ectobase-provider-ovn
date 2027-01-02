@@ -37,12 +37,13 @@ const (
 	leaves                 // by that address: to a forwarder, or to Linux?
 	arrives                // from a forwarder or from Linux: for which VPC?
 	coming                 // is it of a connection, or may it begin one?
+	itsVM                  // is it now for the VM that has this address?
 	intoVPC                // to the router of the VPC
 	refused                // the VM is told
 )
 
-// The registers: the number of the VPC, and the zone.
-const inVPC, inZone = 0, 1
+// The registers: the number of the VPC, the zone, and for what arrives the number of the VM that has the address and the port.
+const inVPC, inZone, inVM = 0, 1, 2
 
 // What a connection has as its mark (ct_mark), which Open vSwitch writes as it begins: who began it, and by which block, as nobody can tell that from the addresses. The VPC chooses those of its VMs, and may take one that
 // is public, or that a VM has on the host. The block is there as its first and its last port, in pieces of 64.
@@ -107,7 +108,7 @@ type fields = []vswitch.Field
 type rules struct {
 	flows  map[vswitch.Flow]bool
 	groups map[uint32]vswitch.Group
-	of     map[nat.From]uint32 // the group of each VM, for when it has several blocks
+	of     map[nat.From]uint32 // the number of each VM, which is also that of its group for when it has several blocks
 	begins int                 // how many VMs may begin something
 	limits Limits
 	locals nat.Locals
@@ -123,6 +124,11 @@ func toZone(vpc int, zone uint16, next uint8) []vswitch.Action {
 		vswitch.Set(vswitch.Register(inVPC, uint32(vpc))), vswitch.Set(vswitch.Register(inZone, uint32(zone))), //nolint:gosec // up to nat.MaxVPCs
 		vswitch.TrackAs(vswitch.ZoneOf(zone), vswitch.Translate{}, next),
 	}
+}
+
+// toVM does the same with what arrives for an address and a port that this VM has.
+func toVM(vm uint32, vpc int, zone uint16) []vswitch.Action {
+	return append([]vswitch.Action{vswitch.Set(vswitch.Register(inVM, vm))}, toZone(vpc, zone, coming)...)
 }
 
 var (
@@ -145,7 +151,7 @@ const (
 	dns      = 53
 )
 
-// rulesFor are those for a state. Each VM keeps its group of before.
+// rulesFor are those for a state. Each VM keeps its number of before.
 func (t *Translator) rulesFor(want nat.State, old *rules) *rules {
 	r := &rules{flows: map[vswitch.Flow]bool{}, groups: map[uint32]vswitch.Group{}, of: map[nat.From]uint32{}, limits: t.Limits, locals: t.Locals}
 	r.fixed(t.AllowPrivate, want)
@@ -261,12 +267,12 @@ func (r *rules) fixed(private []netip.Prefix, want nat.State) {
 		state := func(is, not vswitch.State, more ...vswitch.Field) fields {
 			return append(fields{f.is, vswitch.Is(is|vswitch.Tracked, not)}, more...)
 		}
-		for table, next := range map[uint8]uint8{going: leaves, coming: intoVPC} {
+		for table, next := range map[uint8]uint8{going: leaves, coming: itsVM} {
 			r.add(table, 80, plain, 0, state(vswitch.Invalid, 0))
 			r.add(table, 70, plain, 0, state(vswitch.Established, 0), vswitch.Goto(next))
 		}
 		r.add(going, 70, plain, 0, state(vswitch.Related, 0), vswitch.Goto(leaves))
-		r.add(coming, 70, plain, 0, state(vswitch.Related, 0), vswitch.RememberAbout(vswitch.ZoneIn(inZone), intoVPC))
+		r.add(coming, 70, plain, 0, state(vswitch.Related, 0), vswitch.RememberAbout(vswitch.ZoneIn(inZone), itsVM))
 		// What the VM began and nobody answered stays as it is, also if the VM has another way by now. If the agent ends it at that moment, what begins has no block, so nothing of it leaves, and the agent ends it too.
 		r.add(going, 75, plain, 0, state(vswitch.New, 0, vswitch.Mark(byVM, byVM)), vswitch.RememberStill(vswitch.ZoneIn(inZone), byVM, leaves))
 		tcp := vswitch.Protocol(vswitch.TCP)
@@ -298,6 +304,9 @@ func (r *rules) vm(m vm, public nat.Public) {
 	if own == nil && len(open) > 0 && open[0].Public {
 		r.add(sender, 20, plain, 0, fields{of, f.is, inner, vswitch.Protocol(vswitch.UDP), vswitch.DestinationPort(vswitch.UDP, dns, 0xffff)}, toZone(m.VPC, quick(m.VPC), going)...)
 	}
+
+	// A connection says by itself where it goes, and may be of the VM that had the address before: ovs-vswitchd may have sent on a late packet of that one, after the agent ended all that it had.
+	r.add(itsVM, 10, plain, 0, fields{of, vswitch.Register(inVM, r.of[m.From]), f.is, vswitch.Destination(single(m.Inner))}, vswitch.Goto(intoVPC))
 
 	// What it begins. The zone is that of its packet.
 	by := func(b nat.Mapping) vswitch.Action {
@@ -348,7 +357,7 @@ func (r *rules) vm(m vm, public nat.Public) {
 			at := r.locals.Address(b.Local, f.v4)
 			local := single(at)
 			leaveBegun(at, 0, vswitch.Set(vswitch.EthSrc(host)), vswitch.Set(vswitch.EthDst(linux)), vswitch.Output(ovnlocal.NATToLinux))
-			r.add(arrives, 40, plain, 0, fields{vswitch.InPort(ovnlocal.NATToLinux), f.is, vswitch.Destination(local)}, toZone(m.VPC, zone, coming)...)
+			r.add(arrives, 40, plain, 0, fields{vswitch.InPort(ovnlocal.NATToLinux), f.is, vswitch.Destination(local)}, toVM(r.of[m.From], m.VPC, zone)...)
 			continue
 		}
 		from := vswitch.InPort(ovnlocal.NATToForwarders)
@@ -361,7 +370,7 @@ func (r *rules) vm(m vm, public nat.Public) {
 			}
 		}
 		if b.Whole() {
-			r.add(arrives, 40, plain, 0, to, toZone(m.VPC, zone, coming)...)
+			r.add(arrives, 40, plain, 0, to, toVM(r.of[m.From], m.VPC, zone)...)
 			if b.In {
 				r.lets(m, b, f.is, f.icmp, f.echo)
 			}
@@ -370,9 +379,9 @@ func (r *rules) vm(m vm, public nat.Public) {
 		for _, p := range ports(b.First, b.Last) {
 			for _, protocol := range withPorts {
 				at := slices.Concat(to, fields{vswitch.Protocol(protocol), vswitch.DestinationPort(protocol, p.first, p.mask)})
-				r.add(arrives, 20, plain, 0, at, toZone(m.VPC, zone, coming)...)
+				r.add(arrives, 20, plain, 0, at, toVM(r.of[m.From], m.VPC, zone)...)
 				if protocol == vswitch.UDP {
-					r.add(arrives, 25, plain, 0, slices.Concat(to, fields{vswitch.Protocol(protocol), vswitch.SourcePort(protocol, dns, 0xffff), vswitch.DestinationPort(protocol, p.first, p.mask)}), toZone(m.VPC, quick(m.VPC), coming)...)
+					r.add(arrives, 25, plain, 0, slices.Concat(to, fields{vswitch.Protocol(protocol), vswitch.SourcePort(protocol, dns, 0xffff), vswitch.DestinationPort(protocol, p.first, p.mask)}), toVM(r.of[m.From], m.VPC, quick(m.VPC))...)
 				}
 			}
 		}
@@ -421,7 +430,7 @@ func weights(open []nat.Mapping) []uint16 {
 func (r *rules) lets(m vm, b nat.Mapping, family vswitch.Field, icmp, echo uint8) {
 	for _, what := range []fields{{vswitch.Protocol(vswitch.TCP)}, {vswitch.Protocol(vswitch.UDP)}, {vswitch.Protocol(icmp), vswitch.ICMPType(icmp, echo)}} {
 		match := slices.Concat(fields{vswitch.Register(inVPC, uint32(m.VPC)), family, vswitch.Destination(single(b.Address)), vswitch.Is(vswitch.New|vswitch.Tracked, 0)}, what) //nolint:gosec // up to nat.MaxVPCs
-		r.add(coming, 10, plain, 0, match, vswitch.Remember(vswitch.ZoneOf(zoneOf(m.VPC)), vswitch.Translate{Destination: &vswitch.To{Address: m.Inner}}, byOutside|blockOf(b.Block), intoVPC))
+		r.add(coming, 10, plain, 0, match, vswitch.Remember(vswitch.ZoneOf(zoneOf(m.VPC)), vswitch.Translate{Destination: &vswitch.To{Address: m.Inner}}, byOutside|blockOf(b.Block), itsVM))
 	}
 }
 
