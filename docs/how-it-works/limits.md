@@ -160,7 +160,9 @@ The kernel remembers each open connection of a VM, TCP, UDP and others, in one t
 new ones fail, and open ones go on. `--vm-connections-per-vcpu` and `--vm-connections-max` of `ectobase-ovn-node` change it, and 0 for each vCPU turns it off: then one VM can
 fill the table, and no VM of the host gets a new connection. The agent changes two settings of the host, and puts them back if somebody changes them:
 
-- **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it. [A metric](../operate.md#own-metrics) says how full it is.
+- **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it, and so can an attack on a [public address](#own).
+  Then the kernel makes room by throwing out connections that are not established yet, and the others go on. A new connection may need a second try, one second later: 4 of 6,000 did in
+  our measurement, with an attack of 35,000 packets a second. [A metric](../operate.md#own-metrics) says how full it is.
 - **A closed TCP connection keeps its place for 30 seconds** (`nf_conntrack_tcp_timeout_time_wait`), and not for 2 minutes. So 32,000 places are about 1,000
   short connections a second. A shorter time stays.
 
