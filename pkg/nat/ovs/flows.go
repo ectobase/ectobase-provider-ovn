@@ -278,7 +278,9 @@ func (r *rules) fixed(private []netip.Prefix, want nat.State) {
 		// An error about nothing that we know, which is never answered.
 		r.add(going, 20, plain, 0, state(vswitch.New, 0, vswitch.Protocol(f.icmp)))
 
-		// From outside. Of the packets in parts only the first has the ports, and Linux cuts them again for its device.
+		// From outside. Of the packets in parts only the first has the ports, and Linux cuts them again for its device. A ping in parts gets no answer at a shared address, so nobody puts it together for us. The flows of
+		// whole addresses come before this one.
+		r.add(arrives, 35, plain, 0, fields{f.is, vswitch.Protocol(f.icmp), vswitch.Fragment})
 		r.add(arrives, 30, plain, 0, fields{f.is, vswitch.Fragment}, vswitch.Track(fragments, arrives))
 	}
 }

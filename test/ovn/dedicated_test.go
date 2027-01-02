@@ -208,6 +208,46 @@ func TestDedicated(t *testing.T) {
 		w.strangers(t, "a forwarder with an old table", "h2", "edge0")
 	})
 
+	t.Run("the host gets a ping in parts", func(t *testing.T) {
+		const body = "an answer"
+		for i, to := range []netip.Addr{server4, server6} {
+			w.out.forget()
+			output("ip", "netns", "exec", w.e.ns, "ping", "-c1", "-W1", to.String())
+			asked := w.out.seen(func(p packet) bool { return p.to.Addr() == to && !p.answer && p.from.Port() != 0 })
+			if len(asked) == 0 {
+				t.Fatalf("no ping came to %s", to)
+			}
+			at := asked[0].from
+			echo := append([]byte{0, 0, 0, 0, byte(at.Port() >> 8), byte(at.Port()), 0, 2}, body+strings.Repeat(".", 64-8-len(body))...)
+			protocol, pseudo := byte(unix.IPPROTO_ICMP), []byte(nil)
+			if to.Is6() {
+				echo[0], protocol = 129, unix.IPPROTO_ICMPV6
+				pseudo = append(slices.Concat(to.AsSlice(), at.Addr().AsSlice()), 0, 0, 0, byte(len(echo)), 0, 0, 0, protocol)
+			}
+			binary.BigEndian.PutUint16(echo[2:], checksum(pseudo, echo))
+			parts := [][]byte{packetOf(to, at.Addr(), protocol, echo[:32], 7, 0x2000), packetOf(to, at.Addr(), protocol, echo[32:], 7, 32/8)}
+			if to.Is6() {
+				parts[0] = packetOf(to, at.Addr(), unix.IPPROTO_FRAGMENT, append([]byte{protocol, 0, 0, 1, 0, 0, 0, 7}, echo[:32]...), 0, 0)
+				parts[1] = packetOf(to, at.Addr(), unix.IPPROTO_FRAGMENT, append([]byte{protocol, 0, 0, 32, 0, 0, 0, 7}, echo[32:]...), 0, 0)
+			}
+			got := sniff(t, w.e.ns, "eth0", body)
+			for _, c := range []struct {
+				what    string
+				packets [][]byte
+				want    int
+			}{{"in one", [][]byte{packetOf(to, at.Addr(), protocol, echo, 0, 0)}, 1}, {"in parts", parts, 0}} {
+				right := wrongTable(t, "h2") // the forwarder drops the parts too
+				for _, p := range c.packets {
+					sendFrame(t, "h2", "edge0", dataplane.PublicMAC(w.number), p)
+				}
+				if n, _ := got(); n != c.want {
+					t.Errorf("IPv%d, an answer %s: the VM gets %d, not %d", []int{4, 6}[i], c.what, n, c.want)
+				}
+				right()
+			}
+		}
+	})
+
 	t.Run("a VM needs more", func(t *testing.T) {
 		all, _ := w.e.opensMany(server4, 50)
 		needs := v1alpha1.PortsNeed{Endpoint: "e", Family: "IPv4", Has: 64}
