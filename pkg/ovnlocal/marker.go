@@ -6,16 +6,15 @@ package ovnlocal
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
+
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // The marker shows that what the northbound database says is in Open vSwitch. OVN's own counter (hv_cfg)
@@ -31,17 +30,9 @@ import (
 // A port, as northd works out only that port anew. For most other rows it works out everything.
 const (
 	markerName = "ectobase-marker"
-	// The name of the bridge with OVN's flows, and of the socket at which it speaks OpenFlow.
-	ovnBridge     = "br-int"
-	openFlowAt    = ovnBridge + ".mgmt"
-	askEvery      = 10 * time.Millisecond
-	openFlow15    = 6
-	typeHello     = 0
-	typeError     = 1
-	typeMultipart = 18 // and one more is the reply
-	flowsOf       = 1  // the multipart messages for flows,
-	metersOf      = 10 // and for meters
-	openFlowHead  = 8
+	// The name of the bridge with OVN's flows.
+	ovnBridge = "br-int"
+	askEvery  = 10 * time.Millisecond
 )
 
 // ovnFollowed waits until Open vSwitch has all flows for what the northbound database says now, and for
@@ -53,27 +44,27 @@ func (l *Local) ovnFollowed(ctx context.Context) error {
 	if err := l.mark(ctx, marker); err != nil {
 		return fmt.Errorf("the marker: %w", err)
 	}
-	var conn net.Conn
+	var conn *vswitch.Conn
 	defer func() {
 		if conn != nil {
-			_ = conn.Close()
+			conn.Close()
 		}
 	}()
 	for {
 		// ovs-vswitchd may start again meanwhile. All that has no answer counts as no.
 		var err error
 		if conn == nil {
-			conn, err = openFlow(ctx, filepath.Join(l.RunDir, openFlowAt))
+			conn, err = vswitch.Dial(ctx, vswitch.SocketOf(l.RunDir, ovnBridge))
 		}
 		there := false
 		if err == nil {
-			there, err = hasFlowTo(ctx, conn, marker)
+			there, err = conn.HasFlowTo(ctx, marker)
 		}
 		if there {
 			return nil
 		}
 		if err != nil && conn != nil {
-			_ = conn.Close()
+			conn.Close()
 			conn = nil
 		}
 		select {
@@ -121,89 +112,4 @@ func (l *Local) mark(ctx context.Context, marker net.HardwareAddr) error {
 	}
 	_, err := transact(ctx, l.nb, t.ops)
 	return err
-}
-
-// openFlow connects to a bridge, with the version that ovn-controller speaks.
-func openFlow(ctx context.Context, at string) (net.Conn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", at)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := conn.Write([]byte{openFlow15, typeHello, 0, openFlowHead, 0, 0, 0, 0}); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
-}
-
-// hasFlowTo says whether there is a flow for what is sent to a MAC.
-func hasFlowTo(ctx context.Context, conn net.Conn, to net.HardwareAddr) (bool, error) {
-	b := []byte{0xff, 0, 0, 0}            // of any table,
-	b = append(b, 0xff, 0xff, 0xff, 0xff) // to any port
-	b = append(b, 0xff, 0xff, 0xff, 0xff) // and group,
-	b = append(b, make([]byte, 4+8+8)...) // with any cookie
-	b = append(b, 0, 1, 0, 14, 0x80, 0, 3<<1, 6)
-	b = append(b, to...)
-	b = append(b, 0, 0)
-	flows, err := ask(ctx, conn, flowsOf, b)
-	return len(flows) > 0, err
-}
-
-// bandwidthMeters counts the meters for bits. Those of OVN itself count packets.
-func bandwidthMeters(ctx context.Context, conn net.Conn) (int, error) {
-	all, err := ask(ctx, conn, metersOf, []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0})
-	n := 0
-	for err == nil && len(all) > 0 {
-		var size int
-		if len(all) >= openFlowHead {
-			size = int(binary.BigEndian.Uint16(all))
-		}
-		if size < openFlowHead || size > len(all) {
-			return 0, fmt.Errorf("a meter of Open vSwitch that is none: %x", all)
-		}
-		if all[3]&1 != 0 { // kbit/s
-			n++
-		}
-		all = all[size:]
-	}
-	return n, err
-}
-
-// ask sends a multipart request, and returns what the replies have of it.
-func ask(ctx context.Context, conn net.Conn, kind byte, request []byte) (all []byte, err error) {
-	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
-	b := []byte{openFlow15, typeMultipart, 0, 0, 0, 0, 0, 1, 0, kind, 0, 0, 0, 0, 0, 0}
-	b = append(b, request...)
-	binary.BigEndian.PutUint16(b[2:], uint16(len(b)))
-	if _, err := conn.Write(b); err != nil {
-		return nil, err
-	}
-	for {
-		head := make([]byte, openFlowHead)
-		if _, err := io.ReadFull(conn, head); err != nil {
-			return nil, err
-		}
-		size := int(binary.BigEndian.Uint16(head[2:])) - openFlowHead
-		if size < 0 {
-			return nil, fmt.Errorf("a message of Open vSwitch that is none: %x", head)
-		}
-		body := make([]byte, size)
-		if _, err := io.ReadFull(conn, body); err != nil {
-			return nil, err
-		}
-		switch head[1] {
-		case typeError:
-			return nil, fmt.Errorf("an OpenFlow error of Open vSwitch: %x", body)
-		case typeMultipart + 1:
-			if size < 8 {
-				return nil, fmt.Errorf("a reply of Open vSwitch that is none: %x", body)
-			}
-			// The kind and the flags come first. One flag says that there is more.
-			all = append(all, body[8:]...)
-			if body[3]&1 == 0 {
-				return all, nil
-			}
-		}
-	}
 }

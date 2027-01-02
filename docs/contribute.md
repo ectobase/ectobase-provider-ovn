@@ -54,7 +54,7 @@ program. Each program is a unit of systemd, so `journalctl -u h1-ovn-controller`
 A new program needs a line in `nix/lab/programs`, which says where it runs and with which arguments. A program from nixpkgs, such as
 etcd, has to be in the packages of `nix/lab/default.nix` as well.
 
-`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in about 25 minutes, and throws it away. It also checks that they fail when the
+`make test-ovn` runs the Go tests of `test/ovn` in a new VM, in about 55 minutes, and throws it away. It also checks that they fail when the
 OVN of a host is stopped. `RUN=TestPing` runs one test, and `KEEP=1` keeps the log in `bin/test-ovn.log`. `RUN=TestMeasureFlood`
 measures how many new flows a host manages, `RUN=TestMeasureGroups` what security groups cost, `RUN=TestMeasureBalancers` what load balancers do, `RUN=TestMeasureWayOut` what the way out does, and `RUN=TestMeasureBlocks` what it costs that VMs get more ports as they need them. No other run does that. `MEASURE_CPUS=8` gives the VM that many CPUs for it. While you write a test,
 `make dev-load` and `make dev-sh CMD='ovn.test -test.v'` are faster. CI does not run them.
@@ -98,12 +98,12 @@ as that is only for a move without a stop in between.
 ## With forwarders and a router { #forwarders }
 
 `make test-forwarders` has the two hosts of above, three forwarders and a router with FRR, each a VM with a kernel of its own. One forwarder is a node of the Kubernetes, with the chart. One is a router
-with Podman and one with Docker, both with the file in `deploy/router`. It takes about 50 minutes and 10 GB of memory. CI does not run it.
+with Podman and one with Docker, both with the file in `deploy/router`. It takes about 55 minutes and 10 GB of memory. CI does not run it.
 
 | Part | What it shows |
 |---|---|
 | `way` | two customers with the same addresses inside leave by public addresses of their own, with TCP, UDP and ping, IPv4 and IPv6. Large files arrive whole |
-| `away` | a forwarder loses its power, comes back, and a third one is new. Open connections from both hosts go on each time, and new ones work |
+| `away` | a forwarder loses its power, comes back, and a third one is new. Then Open vSwitch of the third one is killed and starts again. Open connections from both hosts go on each time, and new ones work |
 | `cut` | a forwarder loses its router, then the hosts, then only large packets. It takes back its route by itself each time. With a loss of 10% in each direction, for five minutes, it stays, and the hosts go on sending to it |
 | `deaf` | a VM goes, answers for it still come, and another VM gets its ports and asks the same server from the same ports. It gets only its own answers, also while a forwarder hears nothing of all this |
 | `restore` | the store is as it was before a VM was there. That VM has no way out any more, and all others go on |

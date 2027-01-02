@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // State is all that a host is told.
@@ -233,12 +234,8 @@ func (l *Local) Settled(ctx context.Context) error {
 	if err := l.vswitchdFollowed(ctx); err != nil {
 		return err
 	}
-	// Open vSwitch goes over the kernel's flows in rounds, and this waits for the end of one. The first may
-	// have begun before all that, and be past a flow that has to go.
-	for range 2 {
-		if _, err := control(ctx, l.RunDir, "ovs-vswitchd", "revalidator/wait"); err != nil {
-			return err
-		}
+	if err := vswitch.Rounds(ctx, l.RunDir); err != nil {
+		return err
 	}
 	// A database that began empty meanwhile confirms anything.
 	return l.unchanged(ctx)
@@ -246,11 +243,11 @@ func (l *Local) Settled(ctx context.Context) error {
 
 // Answers fails if Open vSwitch or ovn-controller does not answer, or the latter has no database.
 func (l *Local) Answers(ctx context.Context) error {
-	if _, err := control(ctx, l.RunDir, "ovs-vswitchd", "version"); err != nil {
+	if _, err := vswitch.Control(ctx, l.RunDir, "ovs-vswitchd", "version"); err != nil {
 		return fmt.Errorf("ovs-vswitchd does not answer: %w", err)
 	}
 	// ovn-controller has its socket where that of its database is.
-	says, err := control(ctx, filepath.Dir(strings.TrimPrefix(l.Southbound, "unix:")), "ovn-controller", "connection-status")
+	says, err := vswitch.Control(ctx, filepath.Dir(strings.TrimPrefix(l.Southbound, "unix:")), "ovn-controller", "connection-status")
 	if err == nil && strings.TrimSpace(says) != "connected" {
 		err = errors.New(strings.TrimSpace(says))
 	}
@@ -297,7 +294,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	missing, wrong, err := l.wrongDevices(ctx, wayID, waysOf(l.want.VPCs))
+	ways, err := l.wrongDevices(ctx, wayID, waysOf(l.want.VPCs))
 	if err != nil {
 		return err
 	}
@@ -313,7 +310,7 @@ func (l *Local) unchanged(ctx context.Context) error {
 		}
 		delete(have, p.attachment)
 	}
-	if len(hosts)+len(vpcs)+len(have)+len(limits)+len(missing)+len(wrong) > 0 || public || limit == nil {
+	if len(hosts)+len(vpcs)+len(have)+len(limits) > 0 || ways.any() || public || limit == nil {
 		return errors.New("the databases were changed since")
 	}
 	return nil

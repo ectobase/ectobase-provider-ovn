@@ -64,7 +64,10 @@ type options struct {
 	metrics       string
 }
 
-type forwarderOptions struct{ name, cert, key, vrf string }
+type forwarderOptions struct {
+	name, cert, key, vrf string
+	limits               forward.Limits
+}
 
 func parse(args []string) (*options, error) {
 	o := &options{}
@@ -79,6 +82,10 @@ func parse(args []string) (*options, error) {
 	fs.StringVar(&o.forwarder.cert, "forwarder-cert-file", "", "The certificate of the forwarder, forwarder:<name>, from the CA for forwarders. It is read again when it changes. Required for a forwarder.")
 	fs.StringVar(&o.forwarder.key, "forwarder-key-file", "", "Its key. Required for a forwarder.")
 	fs.StringVar(&o.forwarder.vrf, "forwarder-vrf", "", "The VRF that has the way to the outside, and gets the routes of the public addresses while the forwarder is ready. The device edge0 becomes a part of it. Default: none, all is in the main table.")
+	o.forwarder.limits = forward.DefaultLimits
+	fs.IntVar(&o.forwarder.limits.PingsEach, "forwarder-pings-per-address", o.forwarder.limits.PingsEach, "How many pings a second a forwarder passes on for each public address that several VMs share, for both directions together. The agent looks at each of these itself, and so at the errors of --forwarder-icmp-errors. What is above is dropped. At least 1.")
+	fs.IntVar(&o.forwarder.limits.Pings, "forwarder-pings", o.forwarder.limits.Pings, "The same for all shared addresses together.")
+	fs.IntVar(&o.forwarder.limits.Errors, "forwarder-icmp-errors", o.forwarder.limits.Errors, "How many ICMP errors a second a forwarder passes on for all shared addresses together, such as that a packet is too large. At least 1.")
 	fs.StringVar(&o.endpoint, "endpoint", "unix:///run/ectobase/plugins/ovn-node.sock", "The socket of the NetworkPlugin, where the computelet looks for its plugins.")
 	fs.StringVar(&o.state, "state-dir", "/var/lib/ectobase-ovn", "Where the agent keeps its record (node.json). It has to outlive the agent.")
 	fs.StringVar(&o.ovn.Northbound, "northbound", "unix:/run/ovn/ovnnb_db.sock", "OVN's northbound database on this host.")
@@ -168,6 +175,9 @@ func parse(args []string) (*options, error) {
 	if err := o.limits.Check(); err != nil {
 		return nil, fmt.Errorf("--vm-bandwidth-*, --vm-packets-* or --vm-connections-*: %w", err)
 	}
+	if err := o.forwarder.limits.Check(); err != nil {
+		return nil, fmt.Errorf("--forwarder-pings-per-address, --forwarder-pings or --forwarder-icmp-errors: %w", err)
+	}
 	if err := o.probes.Check(); err != nil {
 		return nil, err
 	}
@@ -225,7 +235,7 @@ func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Lo
 func (o *options) forwarderConfig(api, ask client.WithWatch, connect connects, n *node.Node, log logr.Logger) node.ForwarderConfig {
 	c := node.ForwarderConfig{
 		Name: o.forwarder.name, API: api, Ask: ask, CertFile: o.forwarder.cert,
-		Edge:     &forward.Linux{SysctlDir: o.sysctl, VRF: o.forwarder.vrf},
+		Edge:     &forward.Linux{SysctlDir: o.sysctl, RunDir: o.ovn.RunDir, VRF: o.forwarder.vrf, Limits: o.forwarder.limits, Log: log.WithName("forwarder")},
 		Connect:  connect,
 		Node:     n,
 		Patience: o.patience,

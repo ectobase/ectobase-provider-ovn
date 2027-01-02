@@ -7,12 +7,28 @@ import time
 edges = {"edge-1": edge1, "edge-2": edge2, "edge-3": edge3}
 
 
+# What a forwarder did with the packets: its flows with their counts, its connections, and what was dropped. It is done by the programs of the container of
+# Open vSwitch, whatever runs that one.
+DID = r"""set +e
+if ! pid=$(pidof -s ovs-vswitchd); then echo "-- Open vSwitch does not run"; else
+  mapfile -d '' -t its < /proc/$pid/environ
+  enter=$(command -v nsenter)
+  v() { timeout 20 env -i "${its[@]}" $enter -t $pid -m -p -- "$@" 2>&1; }
+  echo "-- flows that had packets"; v ovs-ofctl -O OpenFlow15 dump-flows br-edge | grep -v 'n_packets=0,' | cut -c1-400
+  echo "-- meters and ports"; v ovs-ofctl -O OpenFlow15 meter-stats br-edge; v ovs-ofctl -O OpenFlow15 dump-ports br-edge
+  echo "-- connections"; v ovs-appctl dpctl/dump-conntrack | grep port=7000 | head -n 200
+  echo "-- dropped"; v ovs-appctl dpctl/show | head -n 5; v ovs-appctl coverage/show | grep -i drop
+fi
+ip -s link"""
+
+
 def part(name):
     status, out = kube.execute(f"test-forwarders {name} 2>&1", timeout=1500)
     print(out, flush=True)
     if status != 0:
         for m in edges.values():
             print(m.execute("ip route; ip -6 route; nft list ruleset | head -n 60; journalctl --no-pager --lines=40 | cut -c1-300")[1], flush=True)
+            print(m.execute(DID, timeout=120)[1], flush=True)
         print(router.execute("ip route; ip -6 route; vtysh -c 'show bgp summary'")[1], flush=True)
     assert status == 0, f"{name} failed: see above"
 
@@ -81,7 +97,7 @@ def spread():
 
 
 def away():
-    """A forwarder loses its power, and comes back. Then another one is there for the first time."""
+    """A forwarder loses its power, and comes back. Then another one is there for the first time, and loses its Open vSwitch."""
     part("connect")
     edge2.crash()
     part("go-on")
@@ -95,6 +111,32 @@ def away():
     container(edge3, "edge-3", "docker")
     part("third")
     announced("edge-1", "edge-2", "edge-3")
+    part("go-on")
+    part("new-ones")
+    switch_away()
+
+
+def switch_away():
+    """Open vSwitch of edge-3 is killed, and its agent is not. What is in the kernel passes packets on for a while, and nothing new gets in."""
+    def flows(machine, program):
+        """How many the forwarder has there. All have the same ones."""
+        container = machine.succeed(f"{program} ps -q --filter label=com.docker.compose.service=vswitchd").strip()
+        says = machine.succeed(f"{program} exec {container} ovs-ofctl -O OpenFlow15 dump-aggregate br-edge")
+        return int(says.split("flow_count=")[1].split()[0])
+
+    print(f"edge-3 has {flows(edge3, 'docker')} flows, and edge-2 has {flows(edge2, 'podman')}", flush=True)
+    part("ask_all_the_time")
+    edge3.succeed("cd /run/forwarder && docker-compose kill vswitchd")
+    announced("edge-1", "edge-2")
+    part("go-on")
+    part("one_less")
+    part("new-ones")
+    edge3.succeed("cd /run/forwarder && docker-compose start vswitchd")
+    before = flows(edge2, "podman")
+    announced("edge-1", "edge-2", "edge-3")
+    has, after = flows(edge3, "docker"), flows(edge2, "podman")
+    assert has >= min(before, after), f"edge-3 takes part with {has} flows, and edge-2 has {before} and then {after}"
+    print(f"edge-3 takes part again with {has} flows, and edge-2 has {after}", flush=True)
     part("go-on")
     part("new-ones")
 

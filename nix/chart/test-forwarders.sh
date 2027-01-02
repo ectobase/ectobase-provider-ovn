@@ -12,6 +12,7 @@
 #   go-on       all of them still work
 #   new-ones    and so do new ones, each of them
 #   third       edge-3 is there for the first time
+#   ask_all_the_time, one_less   two VMs open something new all the time. Then a forwarder is gone, and it says for how long some of that had no answer
 #   first       a VM asks a server that answers late too
 #   late        it goes, answers for it still come, and another VM gets its ports and asks the same server from the same ports
 #   out-of-date edge-3 hears nothing of that: nobody gets what is for somebody else
@@ -113,14 +114,17 @@ X
 public() { kubectl -n "$1" get "ipaddresses.ovn.ectobase.dev/out-$2" -o jsonpath='{.status.address}'; }
 
 # seen VM [PORT]: by which addresses and ports the outside sees 4 connections and 4 packets of the VM, for each family. They are from this port and the next ones.
-seen() {
+seen() { asks "$@" | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"; }
+# asks: the same as carry says it, with TCP and UDP before their four.
+asks() {
   local at
-  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 ${2:-20000} 4 2> /dev/null"; done | tr " " "\n" | grep -v "^\(TCP\|UDP\)$"
+  for at in "${outside[@]}"; do guest "$1" "/carry who $at 7000 ${2:-20000} 4 2> /dev/null"; done
 }
-# leaves_by VM IPV4 IPV6 [PORT]: all of them are answered, and come from these addresses.
+# leaves_by VM IPV4 IPV6 [PORT]: all of them are answered, and come from these addresses. Who fails for it names $answers: by then, the same may work again.
 leaves_by() {
   local all
-  all=$(seen "$1" "${4:-}")
+  answers=$(asks "$1" "${4:-}" | xargs)
+  all=$(tr " " "\n" <<< "$answers")
   [ "$(grep -c "^$2:" <<< "$all")" = 8 ] && [ "$(grep -cF "[$3]:" <<< "$all")" = 8 ]
 }
 # gets_out VM: by the addresses of its VPC.
@@ -183,7 +187,7 @@ new-ones() {
   local vm
   for vm in one/web one/app two/other; do until_ok 15 "$vm does not get out" gets_out "$vm"; done
   for _ in 1 2 3; do
-    for vm in one/web one/app two/other; do gets_out "$vm" || fail "$vm got out, and then some of its new connections did not: $(seen "$vm" | xargs)"; done
+    for vm in one/web one/app two/other; do gets_out "$vm" || fail "$vm got out, and then some of its new connections did not: $answers"; done
   done
   say "all new connections work"
 }
@@ -236,7 +240,7 @@ out-of-date() {
   # by it, at host-2. That of others works by all of them.
   sleep 20
   no_others one/second
-  for at in one/web two/other; do gets_out "$at" || fail "$at does not get out while edge-3 hears nothing"; done
+  for at in one/web two/other; do gets_out "$at" || fail "$at does not get out while edge-3 hears nothing: $answers"; done
 }
 up-to-date() {
   until_ok 60 "one/second does not get out by edge-3" gets_out one/second
@@ -377,8 +381,8 @@ own-move() {
 }
 own-works() {
   until_ok 10 "a connection that one/own opened is gone" own_goes_on
-  leaves_by_own one/own || fail "one/own does not leave by its own addresses: $(seen one/own | sort -u | xargs)"
-  gets_out one/web || fail "one/web does not get out by the addresses of its NATGateway: $(seen one/web | sort -u | xargs)"
+  leaves_by_own one/own || fail "one/own does not leave by its own addresses: $answers"
+  gets_out one/web || fail "one/web does not get out by the addresses of its NATGateway: $answers"
   say "one/own leaves by its own addresses, what it opened goes on, and one/web leaves by those of its VPC"
 }
 own-before() {
@@ -421,7 +425,7 @@ all_by() {
   local vm
   for vm in one/web one/app two/other; do until_ok 60 "$vm does not leave by the $1" "by_$1" "$vm"; done
   for _ in 1 2 3; do
-    for vm in one/web one/app two/other; do "by_$1" "$vm" || fail "$vm left by the $1, and then some of its new connections did not"; done
+    for vm in one/web one/app two/other; do "by_$1" "$vm" || fail "$vm left by the $1, and then some of its new connections did not: $answers"; done
   done
   say "all new connections are by the $1"
 }
@@ -447,6 +451,18 @@ without_answer() {
     [[ $says =~ lost\ ([0-9]+)\ .*of\ ([0-9]+)\ none\ ([0-9]+) ]] || fail "$1, $vm says: $says"
     say "$1, new connections of $vm had no answer for ${BASH_REMATCH[1]} ms at most: ${BASH_REMATCH[3]} of ${BASH_REMATCH[2]}"
     [ "${BASH_REMATCH[1]}" -le "$without" ] || fail "$1, $vm had no way out for new connections for ${BASH_REMATCH[1]} ms"
+  done
+}
+# one_less: a forwarder is gone, and the others are not. So some of the new ones have no answer as long as anybody still sends to it: the router outside,
+# or a host. Each of them has to hear of it within this many milliseconds.
+missing=3000
+one_less() {
+  local vm says
+  for vm in one/web one/app; do
+    says=$(guest "$vm" "CARRY=/tmp/new /carry gap")
+    [[ $says =~ of\ ([0-9]+)\ none\ ([0-9]+)\ within\ ([0-9]+) ]] || fail "with one forwarder less, $vm says: $says"
+    say "with one forwarder less, ${BASH_REMATCH[2]} of ${BASH_REMATCH[1]} new connections of $vm had no answer, within ${BASH_REMATCH[3]} ms"
+    [ "${BASH_REMATCH[3]}" -le "$missing" ] || fail "some new connections of $vm had no answer for ${BASH_REMATCH[3]} ms"
   done
 }
 pool_works() { [ "$(guest "$1" "CARRY=/tmp/pool /carry ask" | tr " " "\n" | awk -F= 'NF == 2 && $1 == $2' | wc -l)" = 20 ]; }
@@ -558,7 +574,7 @@ deleted() {
 none_waits() { kubectl -n one get natgateways.ovn.ectobase.dev/internet -o json | jq -e 'all(.status.addresses[]; (.waiting // 0) == 0)'; }
 new_after_all() {
   local vm
-  for vm in one/web two/other; do gets_out "$vm" || fail "$vm does not get out"; done
+  for vm in one/web two/other; do gets_out "$vm" || fail "$vm does not get out: $answers"; done
   say "the host is deleted, and its ports are free"
 }
 

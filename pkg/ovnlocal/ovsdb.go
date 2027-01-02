@@ -5,14 +5,9 @@ package ovnlocal
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
@@ -173,6 +168,7 @@ type (
 	ovsRoot struct {
 		UUID        string            `ovsdb:"_uuid"`
 		CurCfg      int               `ovsdb:"cur_cfg"`
+		Bridges     []string          `ovsdb:"bridges"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
 	}
 	ovsBridge struct {
@@ -180,6 +176,8 @@ type (
 		Name        string            `ovsdb:"name"`
 		Ports       []string          `ovsdb:"ports"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
+		FailMode    *string           `ovsdb:"fail_mode"`
+		Protocols   []string          `ovsdb:"protocols"`
 	}
 	ovsPort struct {
 		UUID        string            `ovsdb:"_uuid"`
@@ -192,6 +190,8 @@ type (
 		Name         string            `ovsdb:"name"`
 		ExternalIDs  map[string]string `ovsdb:"external_ids"`
 		Type         string            `ovsdb:"type"`
+		Options      map[string]string `ovsdb:"options"`
+		Number       *int              `ovsdb:"ofport_request"`
 		MAC          *string           `ovsdb:"mac"`
 		MTU          *int              `ovsdb:"mtu_request"`
 		KbitRate     int               `ovsdb:"ingress_policing_rate"`
@@ -327,33 +327,4 @@ func (t *changes) refer(row model.Model, column any, how ovsdb.Mutator, to []str
 	if len(to) > 0 {
 		t.add(t.c.Where(row).Mutate(row, model.Mutation{Field: column, Mutator: how, Value: to}))
 	}
-}
-
-// control gives a command to a program of Open vSwitch, as ovs-appctl does, and returns what it says.
-func control(ctx context.Context, dir, program, command string, args ...string) (string, error) {
-	pid, err := os.ReadFile(filepath.Join(dir, program+".pid"))
-	if err != nil {
-		return "", err
-	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", filepath.Join(dir, fmt.Sprintf("%s.%s.ctl", program, strings.TrimSpace(string(pid)))))
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = conn.Close() }()
-	defer context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })()
-	if err := json.NewEncoder(conn).Encode(map[string]any{"id": 0, "method": command, "params": append([]string{}, args...)}); err != nil {
-		return "", err
-	}
-	var answer struct {
-		Result string
-		Error  any
-	}
-	if err := json.NewDecoder(conn).Decode(&answer); err != nil {
-		return "", fmt.Errorf("%s: %w", command, err)
-	}
-	if answer.Error != nil {
-		return "", fmt.Errorf("%s: %v", command, answer.Error)
-	}
-	return answer.Result, nil
 }

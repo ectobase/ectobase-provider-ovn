@@ -166,6 +166,11 @@ node:
   flags:
     # Where the computelet looks for its plugins on the host: keep it there.
     endpoint: unix:///run/ectobase/plugins/ovn-node.sock
+    # Of a forwarder, in packets a second: pings for each public address that several VMs share, for all of these together, and ICMP errors. Its agent looks at each of them
+    # itself, and what is above is dropped (docs/operate.md).
+    forwarder-icmp-errors: 1000
+    forwarder-pings: 1000
+    forwarder-pings-per-address: 200
     log-level: info
     # Of the agent: how much of the way out is in use (docs/operate.md). It binds on the host.
     metrics-bind-address: "0"

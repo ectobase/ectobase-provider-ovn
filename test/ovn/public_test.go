@@ -34,7 +34,7 @@ func ping(ns string, to netip.Addr, size int, more ...string) error {
 }
 
 // The switch public, with each machine of the lab as host and forwarder: pub0 reaches each edge0, also its own, with packets
-// of full size, and an IPv4 packet goes by an IPv6 neighbour.
+// of full size, and an IPv4 packet goes by an IPv6 neighbour. The bridge before edge0 lets nothing pass before it has flows.
 func TestPublicSwitch(t *testing.T) {
 	w := newWorld(t)
 	names := slices.Sorted(maps.Keys(w.hosts))[:2]
@@ -53,12 +53,28 @@ func TestPublicSwitch(t *testing.T) {
 			run(t, "ip", "-n", h, "link", "set", d, "up")
 		}
 	}
+	pass := func(h string) {
+		on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-edge", "in_port=1,actions=output:2")
+		on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-edge", "in_port=2,actions=output:1")
+	}
 	for _, h := range names {
 		up(h)
 	}
 	reach := func(from, to string, size int) error {
 		n := w.hosts[to].ForwarderNumber
 		return ping(from, dataplane.PublicAddress(n), size, "-I", "pub0")
+	}
+	eventually(t, "the switch is there", func() error {
+		if got := on(t, names[0], "ovs-ofctl", "dump-flows", "br-int", "table=0"); !strings.Contains(got, "priority=") {
+			return fmt.Errorf("%s", got)
+		}
+		return nil
+	})
+	if err := reach(names[0], names[1], mtu); err == nil {
+		t.Error("a packet gets to edge0, and its bridge has no flows")
+	}
+	for _, h := range names {
+		pass(h)
 	}
 	for _, from := range names {
 		for _, to := range names {
@@ -102,7 +118,7 @@ func TestPublicSwitch(t *testing.T) {
 	eventually(t, "it is back", func() error { return reach(h1, h2, mtu) })
 
 	// Somebody takes a port away. Settled finds that, and the next Apply mends it.
-	on(t, h1, "ovs-vsctl", "del-port", "br-int", "edge0")
+	on(t, h1, "ovs-vsctl", "del-port", "br-edge", "edge0")
 	eventually(t, "Settled sees that edge0 is gone", func() error {
 		if err := w.locals[h1].Settled(w.ctx()); err == nil {
 			return fmt.Errorf("it says that all is in effect")
@@ -116,7 +132,7 @@ func TestPublicSwitch(t *testing.T) {
 	// A forwarder that is none any more has no port left.
 	delete(w.shared, h1)
 	w.apply(h1)
-	if got := on(t, h1, "ovs-vsctl", "list-ports", "br-int") + on(t, h1, "ovn-nbctl", "show"); strings.Contains(got, "pub0") || strings.Contains(got, "edge0") || strings.Contains(got, "public") {
+	if got := on(t, h1, "ovs-vsctl", "list-ports", "br-int") + on(t, h1, "ovs-vsctl", "list-br") + on(t, h1, "ovn-nbctl", "show"); strings.Contains(got, "pub0") || strings.Contains(got, "edge") || strings.Contains(got, "public") {
 		t.Errorf("left: %s", got)
 	}
 }

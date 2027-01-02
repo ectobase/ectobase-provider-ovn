@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +15,8 @@ import (
 
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"github.com/vishvananda/netlink"
+
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // attachmentID marks a port in Open vSwitch as ours, and says whose it is.
@@ -386,12 +387,12 @@ func (l *Local) unlimited(ctx context.Context) (string, error) {
 		all = append(all, fmt.Sprintf("Linux took no limit for the packets of %d VM interfaces, such as %s", len(free), free[0]))
 	}
 	if rules > 0 {
-		conn, err := openFlow(ctx, filepath.Join(l.RunDir, openFlowAt))
+		conn, err := vswitch.Dial(ctx, vswitch.SocketOf(l.RunDir, ovnBridge))
 		if err != nil {
 			return "", err
 		}
-		defer func() { _ = conn.Close() }()
-		if n, err := bandwidthMeters(ctx, conn); err != nil {
+		defer conn.Close()
+		if n, err := conn.BandwidthMeters(ctx); err != nil {
 			return "", err
 		} else if n < rules {
 			all = append(all, fmt.Sprintf("%d VM interfaces should have a limit for their bandwidth, and Open vSwitch has %d", rules, n))
@@ -421,7 +422,7 @@ func unlimitedConnections(ctx context.Context, dir string, want map[string]int, 
 	}
 	// The kernel's answer has room for some 300.
 	for some := range slices.Chunk(asked, 100) {
-		said, err := control(ctx, dir, "ovs-vswitchd", "dpctl/ct-get-limits", "system@ovs-system", "zone="+strings.Join(some, ","))
+		said, err := vswitch.Control(ctx, dir, "ovs-vswitchd", "dpctl/ct-get-limits", "system@ovs-system", "zone="+strings.Join(some, ","))
 		if err != nil {
 			return "nobody knows whether the VMs have a limit for their connections: " + strings.TrimSpace(err.Error())
 		}

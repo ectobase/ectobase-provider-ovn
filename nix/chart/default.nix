@@ -113,7 +113,7 @@ let
       memorySize = 768;
       diskSize = 4096;
     };
-    boot.kernelModules = [ "openvswitch" "geneve" "nft_tproxy" ];
+    boot.kernelModules = [ "openvswitch" "geneve" ];
     environment.systemPackages = [ compose ];
     environment.etc."forwarder/compose.yaml".source = ../../deploy/router/compose.yaml;
     environment.variables = {

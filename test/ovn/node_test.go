@@ -276,7 +276,6 @@ func (a *agent) clean() {
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-nat")
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-tunnels")
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-forwarder")
-	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "netdev", "ectobase-forwarder")
 	for _, port := range a.ports() {
 		if strings.HasPrefix(port, nat.PortPrefix) || port == ovnlocal.PublicHost || port == ovnlocal.PublicForwarder {
 			output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-port", "br-int", port)

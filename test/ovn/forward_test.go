@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/testr"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
@@ -47,6 +49,10 @@ type forwarderWorld struct {
 	edge   string // one of these, that the calls are for
 }
 
+func forwardOn(t *testing.T, h string) *forward.Linux {
+	return &forward.Linux{SysctlDir: "/proc/sys/net", RunDir: "/run/lab/hosts/" + h, Log: testr.NewWithOptions(t, testr.Options{Verbosity: 0})}
+}
+
 // portOf is the number of a forwarder at the switch public.
 var portOf = map[string]int32{"h1": 300, "h2": 301}
 
@@ -64,7 +70,7 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 		h, p := w.hosts[e], w.shared[e]
 		h.Forwarder, h.ForwarderNumber = e, portOf[e]
 		p.Forwarder = ovnlocal.PublicPort{Number: portOf[e], MTU: edgeMTU}
-		w.hosts[e], w.shared[e], w.linux[e] = h, p, &forward.Linux{SysctlDir: "/proc/sys/net"}
+		w.hosts[e], w.shared[e], w.linux[e] = h, p, forwardOn(t, e)
 	}
 	w.apply()
 	for _, e := range edges {
@@ -129,12 +135,30 @@ func routes(t *testing.T, edge string) {
 // forwarderLeft is what of a forwarder is still in the kernel.
 func forwarderLeft(h string) string {
 	return strings.TrimSpace(output("sh", "-c", "lab on "+h+" nft list tables | grep forwarder; (ip -n "+h+" rule; ip -n "+h+" -6 rule) | grep -E '^9[45]:'; "+
-		"(ip -n "+h+" route show table all; ip -n "+h+" -6 route show table all) | grep -E 'edge0|proto 94'"))
+		"(ip -n "+h+" route show table all; ip -n "+h+" -6 route show table all) | grep -E 'edge0|proto 94'; lab on "+h+" ovs-vsctl list-br | grep br-edge; lab on "+h+" ovs-vsctl list-ports br-int | grep edge"))
 }
 
 func (w *forwarderWorld) write(table *forward.Table) {
 	w.t.Helper()
-	must(w.t, in(w.edge, func() error { _, err := w.linux[w.edge].Write(w.ctx(), table); return err }))
+	must(w.t, in(w.edge, func() error {
+		changed, err := w.linux[w.edge].Write(w.ctx(), table)
+		if err != nil || !changed {
+			return err
+		}
+		return w.linux[w.edge].Settled(w.ctx()) // as the agent does before it says so
+	}))
+}
+
+// wrongTable has the bridge of a forwarder send all to the hosts that its Linux does, as one with an old or a wrong table could, until the function that it returns is called.
+func wrongTable(t *testing.T, h string) (right func()) {
+	t.Helper()
+	on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-edge", "priority=65535,in_port=2,actions=output:1")
+	on(t, h, "ovs-appctl", "revalidator/wait") // until then the kernel may still drop some by the flow of before
+	right = func() {
+		output("lab", "on", h, "ovs-ofctl", "-O", "OpenFlow15", "--strict", "del-flows", "br-edge", "priority=65535,in_port=2")
+	}
+	t.Cleanup(right)
+	return right
 }
 
 func (w *forwarderWorld) announce(ready bool) {
@@ -145,6 +169,7 @@ func (w *forwarderWorld) announce(ready bool) {
 // dropped is how many packets were dropped since the last call, by the reason.
 func (w *forwarderWorld) dropped() func() map[string]uint64 {
 	read := func() (n map[string]uint64) {
+		on(w.t, w.edge, "ovs-appctl", "revalidator/wait") // what the kernel passed on is in the numbers after the next look of Open vSwitch
 		must(w.t, in(w.edge, func() (err error) { n, err = w.linux[w.edge].Dropped(w.t.Context()); return err }))
 		return n
 	}
@@ -253,7 +278,7 @@ func TestForwarder(t *testing.T) {
 		}
 		on(t, w.edge, "sysctl", "-qw", "net.ipv4.fwmark_reflect=1", "net.ipv6.fwmark_reflect=1")
 		w.write(w.table(grains(77, 2048, public4, public6))) // the agent does it every second
-		if got := inbound(); got != "1" {
+		if got := inbound(); got != "0" {
 			t.Errorf("%s is %s", inboundIs, got)
 		}
 		tooLarge(t, server4, public4)
@@ -280,6 +305,8 @@ func TestForwarder(t *testing.T) {
 			expect("a port of nobody", forward.WrongSender, func() { _, _ = asksFrom(t, w.host, netip.AddrPortFrom(c.mine, 1088), c.server, 1) })
 			expect("a ping with a wrong ID", forward.WrongSender, func() { _, _ = pingFrom(w.host, c.mine, c.server, 1023) })
 			expect("another protocol", forward.Unsupported, func() { sendRaw(t, w.host, c.mine, c.server, 47) })
+			expect("a ping in parts", forward.Unsupported, func() { _, _ = pingFrom(w.host, c.mine, c.server, 1050, "-s", "3000") })
+			expect("a ping in parts from outside", forward.Unsupported, func() { _, _ = pingFrom(outNS, c.server, c.mine, 1050, "-s", "3000") })
 			expect("another protocol from outside", forward.Unsupported, func() { sendRaw(t, outNS, c.server, c.mine, 47) })
 			expect("nobody has the port", forward.NoPiece, func() {
 				u := from(t, outNS, netip.AddrPortFrom(c.server, 0), netip.AddrPort{})
@@ -328,6 +355,14 @@ func TestForwarder(t *testing.T) {
 		}
 		if _, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1); err != nil {
 			t.Errorf("it is not ready, and does not pass on what still comes: %v", err)
+		}
+		// nft fails once. The next call has to do it.
+		path := os.Getenv("PATH")
+		t.Setenv("PATH", t.TempDir())
+		err := in(w.edge, func() error { return w.linux[w.edge].Announce(w.ctx(), true, []netip.Prefix{pool4, pool6}) })
+		t.Setenv("PATH", path)
+		if err == nil {
+			t.Error("there is no nft, and it says that the hosts get answers")
 		}
 		w.announce(true)
 		if !answers() {
@@ -435,7 +470,8 @@ func TestForwarder(t *testing.T) {
 			t.Errorf("a pool's range has a route already, and it says %v", err)
 		}
 		stay("ready")
-		w.linux[w.edge] = &forward.Linux{SysctlDir: "/proc/sys/net"} // it was killed
+		w.linux[w.edge].Close() // it was killed
+		w.linux[w.edge] = forwardOn(t, w.edge)
 		must(t, in(w.edge, func() error { _, err := w.linux[w.edge].Found(t.Context()); return err }))
 		w.announce(false)
 		stay("killed, and not ready")
@@ -740,6 +776,119 @@ func TestForwarderVRF(t *testing.T) {
 	w.exchange(t)
 }
 
+// The operator has routes for the public ranges too. And when a range goes, nothing of it takes the default route back to where it came from.
+func TestForwarderRoutesOfOthers(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	routes(t, "h2")
+	// The ranges have the network of the uplink in them, and with it the next router.
+	uplink := []netip.Prefix{netip.MustParsePrefix("203.0.112.0/23"), netip.PrefixFrom(publicOf("h2", false), 48).Masked()}
+	table := func(public ...netip.Prefix) *forward.Table {
+		n := w.table()
+		n.Public = append(n.Public, public...)
+		return n
+	}
+	way := func(to netip.Addr, more ...string) string {
+		family, from := "-4", server4
+		if to.Is6() {
+			family, from = "-6", server6
+		}
+		if len(more) == 0 {
+			more = []string{"from", from.String(), "iif", "wan0"}
+		}
+		return output(slices.Concat([]string{"ip", "-n", w.edge, family, "route", "get", to.String()}, more)...)
+	}
+	works := func(t *testing.T) {
+		t.Helper()
+		for _, c := range []struct{ mine, server netip.Addr }{{public4, server4}, {public6, server6}} {
+			eventually(t, "a packet from "+c.mine.String(), func() error {
+				_, err := asksFrom(t, w.host, netip.AddrPortFrom(c.mine, 1030), c.server, 1)
+				return err
+			})
+		}
+	}
+	w.write(table())
+	w.announce(true)
+	works(t)
+
+	t.Run("the network of the uplink is in a range", func(t *testing.T) {
+		w.write(table(uplink...))
+		works(t)
+		for _, a := range []netip.Addr{server4, server6} {
+			if _, err := asksFrom(t, w.edge, netip.AddrPortFrom(publicOf(w.edge, a.Is4()), 0), a, 1); err != nil {
+				t.Errorf("the forwarder itself does not reach %s any more: %v", a, err)
+			}
+		}
+		if got := way(uplink[0].Addr().Next()); !strings.Contains(got, "dev edge0") {
+			t.Errorf("the rest of the range goes another way: %s", got)
+		}
+		w.write(table())
+	})
+
+	t.Run("somebody has a route for the whole range", func(t *testing.T) {
+		w.announce(false)
+		for _, p := range []netip.Prefix{pool4, pool6} {
+			family := map[bool]string{true: "-4", false: "-6"}[p.Addr().Is4()]
+			run(t, "ip", "-n", w.edge, family, "route", "add", "blackhole", p.String(), "proto", "static")
+			t.Cleanup(func() { output("ip", "-n", w.edge, family, "route", "del", "blackhole", p.String(), "proto", "static") })
+		}
+		w.linux[w.edge].Close() // and the agent starts with them
+		w.linux[w.edge] = forwardOn(t, w.edge)
+		must(t, in(w.edge, func() error { _, err := w.linux[w.edge].Found(t.Context()); return err }))
+		w.write(table())
+		works(t)
+	})
+	w.announce(true)
+
+	t.Run("a packet of another VRF", func(t *testing.T) {
+		run(t, "ip", "-n", w.edge, "link", "add", "other", "type", "vrf", "table", "200")
+		t.Cleanup(func() { output("ip", "-n", w.edge, "link", "del", "other") })
+		run(t, "ip", "-n", w.edge, "link", "set", "other", "up")
+		for _, a := range []netip.Addr{public4, public6} {
+			if got := way(a, "vrf", "other"); !strings.Contains(got, "dev edge0") {
+				t.Errorf("the docs say that a public address is that of the VMs in each VRF, and it goes %s", got)
+			}
+		}
+	})
+
+	t.Run("a range goes", func(t *testing.T) {
+		more := []netip.Prefix{netip.MustParsePrefix("198.18.7.0/24"), netip.MustParsePrefix("2001:db8:77::/64")}
+		w.write(table(more...))
+		stays := table()
+		w.write(stays)
+		began := time.Now()
+		for _, p := range more {
+			if got := way(p.Addr().Next()); !strings.Contains(got, "dev edge0") {
+				t.Errorf("the range just went, and a packet that still comes goes %s", got)
+			}
+		}
+		eventually(t, "it is as if it had never been there", func() error {
+			w.write(stays) // the agent does it every second
+			for _, p := range more {
+				if got := way(p.Addr().Next()); !strings.Contains(got, "dev wan0") {
+					return errors.New(got)
+				}
+			}
+			return nil
+		})
+		if took := time.Since(began); took < 9*time.Second {
+			t.Errorf("after %s already", took)
+		}
+	})
+
+	t.Run("edge0 is gone", func(t *testing.T) {
+		on(t, w.edge, "ovs-vsctl", "del-port", "br-edge", "edge0")
+		for _, a := range []netip.Addr{public4, public6} {
+			if got := way(a); strings.Contains(got, "dev wan0") {
+				t.Errorf("without edge0 a packet from outside goes back there: %s", got)
+			}
+		}
+		w.apply(w.edge)
+		w.write(table())
+		works(t)
+	})
+}
+
 // explains logs what the kernel of both machines has if the test fails. Call it once all is set up, as what is cleaned up is gone then.
 func (w *forwarderWorld) explains(t *testing.T) {
 	t.Cleanup(func() {
@@ -827,7 +976,8 @@ func TestForwarderMeasure(t *testing.T) {
 	found := forward.Found{}
 	took("what the agent finds at its start", func() {
 		must(t, in(w.edge, func() (err error) {
-			l := &forward.Linux{SysctlDir: "/proc/sys/net"}
+			l := forwardOn(t, w.edge)
+			defer l.Close()
 			found, err = l.Found(t.Context())
 			return err
 		}))
@@ -939,6 +1089,12 @@ func TestForwarderWhole(t *testing.T) {
 		expect("another protocol", forward.Unsupported)
 		sendRaw(t, outNS, c.server, c.mine, 47)
 		expect("another protocol from outside", forward.Unsupported)
+		for ns, ends := range map[string][2]netip.Addr{w.host: {c.mine, c.server}, outNS: {c.server, c.mine}} {
+			if out, err := pingFrom(ns, ends[0], ends[1], 1050, "-s", "3000"); err != nil {
+				t.Errorf("a ping in parts from %s: %v: %s", ends[0], err, out)
+			}
+		}
+		expect("pings in parts")
 	}
 }
 

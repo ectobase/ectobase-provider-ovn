@@ -108,7 +108,7 @@ test-hosts: ## VMs of customers on two hosts, each a VM with a kernel of its own
 	@RUN='$(RUN)' nix/lab/dev.sh hosts
 
 .PHONY: test-forwarders
-test-forwarders: ## VPCs with public addresses of their own: two hosts, three forwarders and a router, each a VM with a kernel of its own. RUN="away cut" for some of it (50 minutes, 10 GB of memory; needs /dev/kvm with nested virtualization, no root)
+test-forwarders: ## VPCs with public addresses of their own: two hosts, three forwarders and a router, each a VM with a kernel of its own. RUN="away cut" for some of it (55 minutes, 10 GB of memory; needs /dev/kvm with nested virtualization, no root)
 	@RUN='$(RUN)' nix/lab/dev.sh forwarders
 
 .PHONY: test-sim

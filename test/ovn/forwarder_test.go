@@ -260,6 +260,9 @@ func TestForwarderAgent(t *testing.T) {
 	if n := w.announced(); n != 2 {
 		t.Errorf("%d routes, not 2", n)
 	}
+	if flows, limit := w.metric("cached_flows"), w.metric("cached_flows_limit"); flows == "" || limit == "" || limit == "0" {
+		t.Errorf("the metrics say that %q flows of at most %q are cached", flows, limit)
+	}
 	if got := w.metric("ready"); got != "1" {
 		t.Errorf("the metric says %q", got)
 	}
@@ -413,8 +416,9 @@ func TestForwarderAgent(t *testing.T) {
 
 	t.Run("somebody takes its rules away", func(t *testing.T) {
 		on(t, "h2", "nft", "flush", "ruleset")
+		on(t, "h2", "ovs-ofctl", "-O", "OpenFlow15", "del-flows", "br-edge")
 		eventually(t, "it writes them again", func() error {
-			if got := on(t, "h2", "nft", "list", "tables"); strings.Count(got, "ectobase-forwarder") != 2 {
+			if got := on(t, "h2", "nft", "list", "tables") + on(t, "h2", "ovs-ofctl", "-O", "OpenFlow15", "dump-flows", "br-edge"); !strings.Contains(got, "ectobase-forwarder") || !strings.Contains(got, "priority=") {
 				return errors.New(got)
 			}
 			return nil
@@ -425,7 +429,7 @@ func TestForwarderAgent(t *testing.T) {
 	t.Run("the machine starts again without the provider", func(t *testing.T) {
 		w.edge.kill()
 		w.stop()
-		on(t, "h2", "ovs-vsctl", "del-port", "br-int", "edge0")
+		on(t, "h2", "ovs-vsctl", "del-br", "br-edge")
 		on(t, "h2", "nft", "flush", "ruleset")
 		output("sh", "-c", "ip -n h2 rule del pref 94; ip -n h2 -6 rule del pref 94")
 		w.edge.start()
@@ -491,7 +495,7 @@ func (w *edgeWorld) nothingLeft() {
 	w.t.Helper()
 	eventually(w.t, "nothing of the forwarder is left", func() error {
 		left := forwarderLeft("h2")
-		if ports := on(w.t, "h2", "ovs-vsctl", "list-ports", "br-int"); strings.Contains(ports, "edge0") {
+		if ports := on(w.t, "h2", "ovs-vsctl", "list-ports", "br-int"); strings.Contains(ports, "edge") {
 			left += " " + ports
 		}
 		if left != "" {
@@ -656,7 +660,7 @@ func TestForwarderOnHost(t *testing.T) {
 	w.says(true)
 	w.edge.says("that it is ready", ready)
 	eventually(t, "the machine has both ports", func() error {
-		if got := on(t, "h2", "ovs-vsctl", "list-ports", "br-int"); !strings.Contains(got, "pub0") || !strings.Contains(got, "edge0") {
+		if got := on(t, "h2", "ovs-vsctl", "list-ports", "br-int") + on(t, "h2", "ovs-vsctl", "list-ports", "br-edge"); !strings.Contains(got, "pub0") || !strings.Contains(got, "edge0") {
 			return errors.New(got)
 		}
 		return nil

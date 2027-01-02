@@ -70,7 +70,7 @@ spec:
       {{- end }}
       {{- if and $v.loadModules $v.modules }}
       initContainers:
-        {{- include "ovn.loadModules" (list . $v.modules true) | nindent 8 }}
+        {{- include "ovn.loadModules" (list . $v.modules) | nindent 8 }}
       {{- end }}
       containers:
         - name: database
@@ -259,10 +259,6 @@ spec:
             - name: proc-sys-net
               mountPath: /host/proc/sys/net
         {{- end }}
-        {{- if and $f $v.loadModules }}
-        # The pod starts also without it, as a host does not need it. The agent says so.
-        {{- include "ovn.loadModules" (list $ (list "nft_tproxy") false) | nindent 8 }}
-        {{- end }}
       containers:
         {{- $programs := list (list "northbound" "databaseResources" "ovn-db" "nb") (list "southbound" "databaseResources" "ovn-db" "sb") (list "northd" "ovnResources" "northd") (list "ovn-controller" "ovnResources" "ovn-controller" "/run/ovn/filled") }}
         {{- range $programs }}
@@ -363,9 +359,6 @@ spec:
           secret:
             secretName: {{ $secret }}
             defaultMode: 0400
-        {{- if $v.loadModules }}
-        {{- include "ovn.moduleVolumes" $ | nindent 8 }}
-        {{- end }}
         {{- end }}
         # The CA for providers. Core keeps it here once the cell has joined central.
         - name: central-trust

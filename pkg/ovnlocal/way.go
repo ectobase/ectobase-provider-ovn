@@ -47,23 +47,36 @@ func (r *staticRoute) key() string {
 }
 
 // wayRow is that of the port in Open vSwitch, a device of the host.
-func wayRow(vpc types.UID, v VPC) ovsInterface {
+func wayRow(vpc types.UID, v VPC) device {
 	mac, mtu := nat.HostMAC, int(v.MTU)
-	return ovsInterface{Name: nat.Port(v.WayOut), Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": wayHostPort(vpc)}}
+	return device{ovnBridge, ovsInterface{Name: nat.Port(v.WayOut), Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": wayHostPort(vpc)}}}
 }
 
-// device is what of a row is ours.
-func (i ovsInterface) device() string {
-	mtu := 0
-	if i.MTU != nil {
-		mtu = *i.MTU
+// device is an interface that we want, and its bridge.
+type device struct {
+	bridge string
+	ovsInterface
+}
+
+// ours is what of a row is ours, but for the MTU: that one can change while packets pass.
+func (i ovsInterface) ours() string {
+	number := 0
+	if i.Number != nil {
+		number = *i.Number
 	}
-	return fmt.Sprintf("%s %s %d %s", i.Type, text(i.MAC), mtu, i.ExternalIDs["iface-id"])
+	return fmt.Sprintf("%s %s %s %d %s", i.Type, text(i.MAC), i.ExternalIDs["iface-id"], number, i.Options["peer"])
+}
+
+func (i ovsInterface) mtu() int {
+	if i.MTU == nil {
+		return 0
+	}
+	return *i.MTU
 }
 
 // waysOf are the devices of the ways out, by VPC.
-func waysOf(vpcs map[types.UID]VPC) map[string]ovsInterface {
-	ways := map[string]ovsInterface{}
+func waysOf(vpcs map[types.UID]VPC) map[string]device {
+	ways := map[string]device{}
 	for vpc, v := range vpcs {
 		if v.WayOut != 0 {
 			ways[string(vpc)] = wayRow(vpc, v)
@@ -79,21 +92,6 @@ func (l *Local) applyWays(ctx context.Context, want map[types.UID]VPC) error {
 		}
 	}
 	return l.applyDevices(ctx, wayID, waysOf(want))
-}
-
-func (l *Local) changePorts(ctx context.Context, f func(*changes, *ovsBridge)) error {
-	l.ports.Lock()
-	defer l.ports.Unlock()
-	br, err := l.bridge(ctx)
-	if err != nil {
-		return err
-	}
-	t := changes{c: l.ovs}
-	if f(&t, br); t.err != nil {
-		return t.err
-	}
-	_, err = transact(ctx, l.ovs, t.ops)
-	return err
 }
 
 // OVN gives each port a zone in the kernel's table of connections, from 1 on. In one zone, a connection of a VPC may be

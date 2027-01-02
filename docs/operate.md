@@ -227,8 +227,8 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 |---|---|
 | add one: `Forwarder`, then the program | once it is ready, hosts and your router use it too. Open connections may change their forwarder, and none ends |
 | take one out: **delete the `Forwarder` first**, and stop the program after 10 seconds | its route goes at once, and it passes on for 10 seconds what still comes. Nothing ends |
-| update or restart its agent | rules and route stay, and nothing ends |
-| update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before |
+| update or restart its agent | flows and route stay, and nothing ends. Only pings and ICMP errors of addresses that several VMs share stop until it runs again |
+| update or restart its OVN or Open vSwitch, or the machine | the others take over. To lose no packet, take it out before. Its route goes within about 1.5 seconds and comes back once all its flows are in, [which takes longer the more port blocks there are](#forwarder-restart) |
 | take out the last one | no VM gets out by a public address, or is reached at one. The `NATGateway`s and interfaces say `NoForwarder` |
 
 | Reason in `Ready` | What is missing |
@@ -238,9 +238,41 @@ The second one is [as the controller](#as-controller). **A forwarder that is off
 | `MachineNotReady` | a setting of the kernel, which the message names |
 | `NoNextRouter` | a default route, or the next router on it does not answer to ARP or ND |
 | `NoHostAnswers` | no host answers through the tunnel: UDP port 6081, or the MTU between the machines |
-| `NoRules` | its rules in nftables. It puts them back by itself. The message names a module that is missing |
+| `NoRules` | its flows in Open vSwitch. It writes them again by itself |
 | `OVNNotReady` | OVN or Open vSwitch do not answer on this machine |
 | `Deleted` | the `Forwarder` was deleted |
+
+### How long a restart of Open vSwitch takes { #forwarder-restart }
+
+With 50,000 port blocks the route went 1.4 seconds after Open vSwitch had ended, and was away for about 8 seconds: 4 until all flows were in, and 4 until all had been well for long enough. Measured in a VM with 4 CPUs and 4 GB on a busy laptop.
+Nothing gets in or out by this forwarder meanwhile. So have at least two.
+
+### Leave CPUs free for Open vSwitch { #forwarder-cpus }
+
+The kernel passes a packet on by itself once it remembers the flow for its port block. Until then `ovs-vswitchd` looks at the packet, and what is too much for it is lost. So a forwarder is slow while many port blocks come into use at once, as when it starts or comes back. If another one is lost it is less, as routers spread connections, and a busy block has some at each forwarder.
+
+Measured with 100,000 port blocks that all began in the same second, and one CPU for the packets:
+
+| CPUs for Open vSwitch and all other programs | Packets a second in the first seconds | Full rate, about 0.9 million, after |
+|---|---|---|
+| 3 | 0.7 million | 5 to 10 seconds |
+| 1 | 0.56 million | 40 seconds |
+
+It takes longer while VMs get and give back ports, as Open vSwitch checks all that it remembers after each change. Measured with 200,000 packets a second and one such change a second:
+
+| Port blocks that began at once | CPUs for Open vSwitch and all other programs | Full rate after |
+|---|---|---|
+| 10,000 or 30,000 | 1 | about 10 seconds |
+| 100,000 | 1 | about a minute. Until then a quarter to 43% of the packets were lost, and 61% in the first 5 seconds |
+| 100,000 | 4 | not for good within the minute that we measured: 7% were lost in its second half |
+
+So plan for 30,000 blocks in use at a forwarder. With 100,000 it can lose a part of the packets for a minute or longer, and more CPUs alone do not prevent that. Once all blocks were remembered, 50 changes a second cost nothing, also with 100,000 blocks and one CPU.
+
+Bring forwarders back one after the other, and wait with the next one until the rate is full again: `forwarder_uncached_packets_lost_total` does not grow any more, and `forwarder_cached_flows` stays below its limit, `forwarder_cached_flows_limit`.
+
+With too little CPU, Open vSwitch also lowers the number of flows that the kernel may remember, and raises it again by about 2,000 a second. The [metrics](#dedicated-metrics) show both. If `forwarder_cached_flows` stays at its limit and `forwarder_uncached_packets_lost_total` grows for more than a minute, give the machine more CPUs, or add a forwarder.
+
+A scan of all ports of some 100 shared addresses fills the cache too, as each port block that somebody tries needs a place in it, also one that no VM has. Meanwhile the packets of VMs that were quiet for a while take the slow way. The same metrics show it.
 
 ### Watch them { #dedicated-metrics }
 
@@ -256,7 +288,9 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | `forwarder_ready` | each forwarder | 1 while it is ready |
 | `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
 | `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
-| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping |
+| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping, or a ping of a shared address that is [larger than one packet](#forwarder-icmp). `too_many_pings`, `too_many_icmp_errors`: [more than it passes on](#forwarder-icmp) |
+| `forwarder_cached_flows`, `forwarder_cached_flows_limit` | each forwarder | the flows that the kernel remembers, and how many Open vSwitch [allows at the moment](#forwarder-cpus) |
+| `forwarder_uncached_packets_total`, `forwarder_uncached_packets_lost_total` | each forwarder | packets that the kernel remembered no flow for, and those of them that were lost. They grow when many port blocks come into use at once |
 
 ```yaml
 groups:
@@ -371,6 +405,20 @@ Each host looks at each forwarder again and again, and each forwarder at its nex
 - **It is used again after `probe-success-threshold` × `probe-period`**, 5 seconds. More than a minute is refused, as [the alert](#dedicated-metrics) would come at each start.
 - **Hosts and forwarders should have the same values.** `flags` of one entry of `node.forwarders` changes them for one machine, for example if its next router answers slowly. How fast the hosts leave it is still up to theirs.
 - **What it costs:** with 1,000 hosts, a forwarder gets 2,000 packets a second and answers as many, 24 Mbit/s each way. While it is lost, the hosts send 8,000, which is 96 Mbit/s. With the lowest values that are allowed these are 10,000 and 20,000 packets, 120 and 240 Mbit/s.
+
+### Pings and ICMP errors of shared addresses { #forwarder-icmp }
+
+Several VMs share an address with shared NAT from a pool, and with a `NATGateway`. A ping has no port that says whose it is, and with an ICMP error the port is in the packet inside. So the agent looks at each of these itself, and has limits for them. They do not count for [an address of one VM](use.md#own).
+
+| Flag | Default | What it is for |
+|---|---|---|
+| `forwarder-pings-per-address` | 200 a second | pings of one address, both ways together. So 100 VMs behind one address can each ping once a second |
+| `forwarder-pings` | 1000 a second | the same for all shared addresses |
+| `forwarder-icmp-errors` | 1000 a second | errors, such as that a packet is too large, or that nobody listens on a port |
+
+- **Raise them if `forwarder_dropped_packets_total`** with `too_many_pings` or `too_many_icmp_errors` grows while nobody floods you, for example if many VMs watch something outside by ping. They hold for each forwarder, and nothing else of it gets slower at the limit.
+- **If errors are lost**, a connection may hang that needs smaller packets, until its sender finds that out by itself.
+- **A ping that is larger than one packet** gets no answer at such an address, and is counted as `unsupported`. Large UDP packets go through.
 
 ### A host that does not come back { #remove-host }
 
@@ -508,9 +556,9 @@ Change nothing there, and delete the files when you are done.
 
     ```sh
     rm -r /var/lib/ectobase-ovn /var/lib/openvswitch
-    for t in inet/ectobase-tunnels inet/ectobase-nat inet/ectobase-forwarder netdev/ectobase-forwarder; do
-      nft delete table ${t%/*} ${t#*/} 2>/dev/null
+    for t in ectobase-tunnels ectobase-nat ectobase-forwarder; do
+      nft delete table inet $t 2>/dev/null
     done
     ```
 
-    The devices go with a restart of the host. So do the tables, if it has no `nft`.
+    The devices, the routes and the rules of routing go with a restart. So do the tables, if there is no `nft`.

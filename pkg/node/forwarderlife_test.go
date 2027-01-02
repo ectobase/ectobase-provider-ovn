@@ -5,8 +5,10 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -85,7 +87,12 @@ func (s *edgeStore) Watch(_ context.Context, list client.ObjectList, opts ...cli
 // fakeEdge writes down what it is told.
 type fakeEdge struct {
 	Edge
-	did []string
+	did     []string
+	late    error // of Settled
+	same    bool  // Write finds all as it should be
+	settled int
+	flows   bool // of There
+	silent  bool // the next router
 }
 
 func (e *fakeEdge) Found(context.Context) (forward.Found, error) { return forward.Found{}, nil }
@@ -95,11 +102,36 @@ func (e *fakeEdge) Write(_ context.Context, t *forward.Table) (bool, error) {
 	for g := range t.Grains {
 		s += fmt.Sprintf(" %s:%d", g.Address, g.First)
 	}
-	if len(e.did) > 0 && e.did[len(e.did)-1] == s {
+	if e.same || len(e.did) > 0 && e.did[len(e.did)-1] == s {
 		return false, nil
 	}
 	e.did = append(e.did, s)
 	return true, nil
+}
+
+func (e *fakeEdge) Settled(context.Context) error {
+	e.settled++
+	return e.late
+}
+
+func (e *fakeEdge) There(ctx context.Context) (bool, error) { return e.flows, ctx.Err() }
+
+func (e *fakeEdge) Routers() (map[bool][]forward.Hop, error) {
+	return map[bool][]forward.Hop{true: {{}}}, nil
+}
+func (e *fakeEdge) Router(ctx context.Context, _ forward.Hop, _ time.Duration) error {
+	if e.silent {
+		<-ctx.Done()
+		return errors.New("it does not answer")
+	}
+	return nil
+}
+func (e *fakeEdge) Hosts(context.Context, []int32, time.Duration) (int32, error) {
+	return 2, nil
+}
+
+func (e *fakeEdge) Needs(map[bool][]forward.Hop, map[bool]bool) (missing, better []string) {
+	return nil, nil
 }
 
 func (e *fakeEdge) Announce(_ context.Context, ready bool, _ []netip.Prefix) error {
@@ -111,6 +143,11 @@ func (e *fakeEdge) Remove(context.Context) error {
 	e.did = append(e.did, "remove")
 	return nil
 }
+
+// fakeLocal is an OVN that answers.
+type fakeLocal struct{ Local }
+
+func (fakeLocal) Answers(context.Context) error { return nil }
 
 // A table is never of two lives of the store, and one that nobody waits for passes nothing on.
 func TestForwarderLives(t *testing.T) {
@@ -192,4 +229,124 @@ func TestForwarderLives(t *testing.T) {
 	f.mu.Unlock()
 	pass()
 	did("three", "announce false", "remove")
+}
+
+// The provider gives ports to others once every forwarder says that it has the table. So it says that only when no packet goes by an older one.
+func TestForwarderSaysTheTableOnceSettled(t *testing.T) {
+	s, e := &edgeStore{life: "one", object: true, first: 1024, version: 900}, &fakeEdge{late: errors.New("a round is missing")}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", API: s, Ask: s, Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ask(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); e.settled < 3; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("it asked only %d times whether all packets go by the table", e.settled)
+		}
+		err = f.bring(t.Context(), false)
+	}
+	if f.applied != nil || err == nil {
+		t.Errorf("packets may still go by an older table, and it says %+v, %v", f.applied, err)
+	}
+	if f.k.table != "one" {
+		t.Error("new packets go by the table, and it does not know")
+	}
+	e.late = nil
+	if err := f.bring(t.Context(), false); err != nil || f.applied == nil || f.applied.History != "one" {
+		t.Errorf("all is in effect, and it says %+v, %v", f.applied, err)
+	}
+	asked := e.settled
+	if err := f.bring(t.Context(), true); err != nil || e.settled != asked {
+		t.Errorf("nothing changed, and it waits again: %v", err)
+	}
+}
+
+// The agent before may have ended between its write and the check. So the flows being right is not enough.
+func TestForwarderChecksWhatTheLastAgentWrote(t *testing.T) {
+	s, e := &edgeStore{life: "one", object: true, first: 1024, version: 900}, &fakeEdge{same: true, late: errors.New("a round is missing")}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", API: s, Ask: s, Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ask(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); e.settled == 0; time.Sleep(5 * time.Millisecond) {
+		if err = f.bring(t.Context(), false); f.applied != nil || time.Now().After(end) {
+			t.Fatalf("it did not check, and it says %+v, %v", f.applied, err)
+		}
+	}
+	e.late = nil
+	if err := f.bring(t.Context(), false); err != nil || f.applied == nil {
+		t.Errorf("all is in effect, and it says %+v, %v", f.applied, err)
+	}
+}
+
+// An agent that starts leaves what the last one did, as long as the flows are there.
+func TestForwarderStartsAndLosesItsFlows(t *testing.T) {
+	e := &fakeEdge{flows: true}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.k, f.numbers, f.public = known{life: "one", object: true, table: "one"}, []int32{2}, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")} // and no OVN yet
+	f.s.ready = true
+	l := looks{f: f}
+	rounds := func() string {
+		t.Helper()
+		e.did = nil
+		for range 20 {
+			if err := l.round(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return strings.Join(slices.Compact(e.did), ", ")
+	}
+	if did := rounds(); did != "" || !f.s.ready {
+		t.Errorf("the flows are there, and it did %q", did)
+	}
+	e.flows = false
+	if did := rounds(); !strings.HasSuffix(did, "announce false") || f.s.ready {
+		t.Errorf("the flows are gone, and it did %q", did)
+	}
+}
+
+// Nobody sends to a forwarder before its flows are in.
+func TestForwarderIsNotReadyWithoutFlows(t *testing.T) {
+	e := &fakeEdge{}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.local, f.k, f.numbers, f.public = &fakeLocal{}, known{life: "one", object: true, table: "one"}, []int32{2}, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	l := looks{f: f}
+	rounds := func() string {
+		t.Helper()
+		e.did = nil
+		for range 20 {
+			if err := l.round(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return strings.Join(slices.Compact(e.did), ", ")
+	}
+	if did := rounds(); strings.Contains(did, "true") || f.s.ready || f.reason != "NoRules" {
+		t.Errorf("it has no flows, and it did %q and is %q", did, f.reason)
+	}
+	e.flows = true
+	if did := rounds(); !strings.Contains(did, "announce true") || !f.s.ready {
+		t.Errorf("it has its flows, and it did %q and is %q", did, f.reason)
+	}
+	e.silent = true // that takes all the time there is, and the other looks are still good
+	if did := rounds(); did != "announce false" || f.reason != "NoNextRouter" {
+		t.Errorf("the next router does not answer, and it did %q and is %q", did, f.reason)
+	}
+	e.silent = false
+	rounds()
+	e.flows = false // Open vSwitch started again, and the flows are not in yet
+	if did := rounds(); did != "announce false" || f.s.ready {
+		t.Errorf("it lost its flows, and it did %q and is %q", did, f.reason)
+	}
 }

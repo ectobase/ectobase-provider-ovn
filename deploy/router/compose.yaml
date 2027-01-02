@@ -71,6 +71,9 @@ services:
       - --filled-file=/run/ovn/filled
       - --sysctl-dir=/host/proc/sys/net
       - --metrics-bind-address=${METRICS:-0}
+      - --forwarder-pings-per-address=${PINGS_PER_ADDRESS:-200}
+      - --forwarder-pings=${PINGS:-1000}
+      - --forwarder-icmp-errors=${ICMP_ERRORS:-1000}
       - --probe-period=${PROBE_PERIOD:-500ms}
       - --probe-timeout=${PROBE_TIMEOUT:-400ms}
       - --probe-retry-interval=${PROBE_RETRY_INTERVAL:-100ms}

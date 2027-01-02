@@ -29,6 +29,7 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // The agent of a forwarder. The provider's TunnelHosts and HostPorts say which host has which ports of a public address, and pkg/forward
@@ -47,10 +48,11 @@ const (
 	lookAt = 4
 )
 
-// Edge passes packets on (forward.Linux). One of its methods runs at a time, but for the looks.
+// Edge passes packets on (forward.Linux). One of Found, Write and Remove runs at a time, and the others at any.
 type Edge interface {
 	Found(ctx context.Context) (forward.Found, error)
 	Write(ctx context.Context, want *forward.Table) (changed bool, err error)
+	Settled(ctx context.Context) error
 	There(ctx context.Context) (bool, error)
 	Announce(ctx context.Context, ready bool, public []netip.Prefix) error
 	Remove(ctx context.Context) error
@@ -59,6 +61,7 @@ type Edge interface {
 	Routers() (map[bool][]forward.Hop, error)
 	Needs(hops map[bool][]forward.Hop, families map[bool]bool) (missing, better []string)
 	Dropped(ctx context.Context) (map[string]uint64, error)
+	Cached(ctx context.Context) (vswitch.Cache, error)
 }
 
 // ForwarderConfig is what a ForwarderAgent needs.
@@ -201,8 +204,11 @@ type ForwarderAgent struct {
 	// asking is held while it asks: an answer from before a restore must not come after one from after it.
 	asking sync.Mutex
 
-	// edge is held while one of the methods of cfg.Edge runs that need it. Take it before mu.
+	// edge is held while one of the methods of cfg.Edge runs that need it. With very many flows that takes seconds. Take it before the next ones.
 	edge sync.Mutex
+
+	// telling is held while it decides what the outside hears and says it. Take it before mu.
+	telling sync.Mutex
 
 	// mu is for what follows.
 	mu      sync.Mutex
@@ -218,6 +224,7 @@ type ForwarderAgent struct {
 	numbers []int32                            // the hosts in the table
 	applied *ovnv1alpha1.ForwarderTable
 	flaw    string // what is wrong though it passes packets on
+	late    bool   // a packet may still go by an older table. Only bring uses it
 	s       steady
 	reason  string // why it is not ready
 	trouble string
@@ -235,7 +242,8 @@ func NewForwarder(ctx context.Context, cfg ForwarderConfig) (*ForwarderAgent, er
 		cfg.Probes = DefaultProbes
 	}
 	f := &ForwarderAgent{cfg: cfg, work: make(bell, 1), ovn: make(bell, 1), news: make(bell, 1), began: time.Now(), contact: time.Now(),
-		noOVN: errors.New("the agent is not connected to OVN yet"), reason: "Starting", trouble: "the agent starts"}
+		noOVN: errors.New("the agent is not connected to OVN yet"), reason: "Starting", trouble: "the agent starts",
+		late: true} // the last agent may have ended before it knew
 	f.feeds = &forwarderFeeds{follower: follower{api: cfg.API, changed: f.work.ring, orders: none, quick: true}}
 	found, err := cfg.Edge.Found(ctx)
 	if err != nil {
@@ -340,10 +348,19 @@ func (f *ForwarderAgent) ask(ctx context.Context) error {
 	return nil
 }
 
-// edged calls f while nobody else uses the Edge. Something that hangs ends after a while, and is tried again.
+// edged calls f while nobody else writes to the Edge. Something that hangs ends after a while, and is tried again.
 func (f *ForwarderAgent) edged(ctx context.Context, do func(context.Context) error) error {
-	f.edge.Lock()
-	defer f.edge.Unlock()
+	return f.alone(ctx, &f.edge, do)
+}
+
+// told is the same for what the outside hears.
+func (f *ForwarderAgent) told(ctx context.Context, do func(context.Context) error) error {
+	return f.alone(ctx, &f.telling, do)
+}
+
+func (f *ForwarderAgent) alone(ctx context.Context, held *sync.Mutex, do func(context.Context) error) error {
+	held.Lock()
+	defer held.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, f.cfg.Patience)
 	defer cancel()
 	return do(ctx)
@@ -438,9 +455,25 @@ func (f *ForwarderAgent) bring(ctx context.Context, due bool) error {
 	changed := false
 	if err := f.edged(ctx, func(ctx context.Context) (err error) {
 		changed, err = f.cfg.Edge.Write(ctx, table)
+		f.late = f.late || changed || err != nil
 		return err
 	}); err != nil {
 		return errors.Join(err, wrong)
+	}
+	// From here on new packets go by it, and so this forwarder may become ready. What the provider hears comes after that: others may get what somebody has lost.
+	f.mu.Lock()
+	if f.k.table != k.life {
+		f.cfg.Log.Info("the whole table is in effect", "history", k.life, "entries", table.Entries(), "took", time.Since(began))
+	}
+	f.k.table, f.public, f.numbers = k.life, table.Public, table.Hosts()
+	f.mu.Unlock()
+	if f.late {
+		ctx, cancel := context.WithTimeout(ctx, f.cfg.Patience)
+		defer cancel()
+		if err := f.cfg.Edge.Settled(ctx); err != nil {
+			return errors.Join(fmt.Errorf("some packets may still go by an older table: %w", err), wrong)
+		}
+		f.late = false
 	}
 	f.feeds.done = s.changes
 	f.mu.Lock()
@@ -452,10 +485,6 @@ func (f *ForwarderAgent) bring(ctx context.Context, due bool) error {
 		f.applied = &ovnv1alpha1.ForwarderTable{History: k.life, ResourceVersion: s.version}
 		f.news.ring()
 	}
-	if f.k.table != k.life {
-		f.cfg.Log.Info("the whole table is in effect", "history", k.life, "entries", table.Entries(), "took", time.Since(began))
-	}
-	f.k.table, f.public, f.numbers = k.life, table.Public, table.Hosts()
 	return wrong
 }
 
@@ -465,7 +494,7 @@ func (f *ForwarderAgent) leave(ctx context.Context) error {
 	f.s, f.reason, f.trouble = steady{}, "Deleted", "its Forwarder is deleted, and it passes on what still comes"
 	public := f.public
 	f.mu.Unlock()
-	return f.edged(ctx, func(ctx context.Context) error { return f.cfg.Edge.Announce(ctx, false, public) })
+	return f.told(ctx, func(ctx context.Context) error { return f.cfg.Edge.Announce(ctx, false, public) })
 }
 
 // stop passes nothing on from now on, and takes everything away.
@@ -478,13 +507,10 @@ func (f *ForwarderAgent) stop(ctx context.Context) error {
 		if err := f.edged(ctx, func(ctx context.Context) error {
 			// Without entries nothing gets through. That comes first, and waits for nothing.
 			_, err := f.cfg.Edge.Write(ctx, &forward.Table{History: table, Public: public})
-			if err != nil && !errors.Is(err, forward.ErrNoDevice) {
-				return err
+			if errors.Is(err, forward.ErrNoDevice) {
+				err = nil
 			}
-			if err := f.cfg.Edge.Announce(ctx, false, nil); err != nil {
-				return err
-			}
-			return nil
+			return errors.Join(err, f.told(ctx, func(ctx context.Context) error { return f.cfg.Edge.Announce(ctx, false, nil) }))
 		}); err != nil {
 			return err
 		}
@@ -589,7 +615,13 @@ func (l *looks) round(ctx context.Context) error {
 		return nil // leave and stop did it
 	}
 	if local == nil && time.Since(f.began) < f.cfg.Patience && k.table != "" {
-		return nil // the agent just starts, and what the last one did goes on
+		// The agent just starts, and what the last one did goes on, if Open vSwitch did not lose it.
+		soon, cancel := context.WithTimeout(ctx, f.cfg.Probes.Timeout)
+		there, _ := f.cfg.Edge.There(soon)
+		cancel()
+		if there {
+			return nil
+		}
 	}
 	reason, trouble := l.look(ctx, k, local, noOVN, public, numbers)
 	f.mu.Lock()
@@ -613,7 +645,7 @@ func (l *looks) round(ctx context.Context) error {
 	if ready == was && slices.Equal(public, l.told) && time.Since(l.announced) < f.cfg.Repair {
 		return nil
 	}
-	return f.edged(ctx, func(ctx context.Context) error {
+	return f.told(ctx, func(ctx context.Context) error {
 		f.mu.Lock()
 		k := f.k
 		f.mu.Unlock()
@@ -653,7 +685,7 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	}
 	// All at once, as each may take all of the time.
 	var wg sync.WaitGroup
-	var ovn, hosts, router error
+	var ovn, hosts, router, rules error
 	wg.Go(func() {
 		if local == nil {
 			ovn = noOVN
@@ -670,16 +702,16 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 		})
 	}
 	wg.Go(func() { router = l.routers(ctx, families) })
+	wg.Go(func() {
+		there, err := f.cfg.Edge.There(ctx)
+		if rules = err; err == nil && !there {
+			rules = errors.New("its flows are not in Open vSwitch")
+			f.work.ring()
+		}
+	})
 	wg.Wait()
 	if router != nil {
 		l.hops = nil // the operator may have another one by now
-	}
-	f.edge.Lock()
-	there, err := f.cfg.Edge.There(ctx)
-	f.edge.Unlock()
-	if err == nil && !there {
-		err = errors.New("somebody took its rules away")
-		f.work.ring()
 	}
 	missing, better := f.cfg.Edge.Needs(l.hops, families)
 	f.mu.Lock()
@@ -688,8 +720,8 @@ func (l *looks) look(ctx context.Context, k known, local Local, noOVN error, pub
 	switch {
 	case ovn != nil:
 		return "OVNNotReady", text(ovn)
-	case err != nil:
-		return "NoRules", text(err)
+	case rules != nil:
+		return "NoRules", text(rules)
 	case len(missing) > 0:
 		return "MachineNotReady", strings.Join(missing, ", ")
 	case router != nil:

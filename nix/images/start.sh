@@ -41,20 +41,36 @@ openvswitch-db)
   ;;
 vswitchd)
   ovs-vsctl --retry --timeout=60 --no-wait init
-  # It would throw the flows out of the kernel when it starts, and ovn-controller needs a moment to put
-  # them back. So it keeps them until then, for 10 seconds at most: meanwhile no new flow gets in.
-  # The flows come all at once. It ends soon after: from then on the kernel's flows may name a wrong meter.
-  if ovs-vsctl --retry --timeout=60 --no-wait br-exists br-int; then
+  # It would throw the flows out of the kernel when it starts, and ovn-controller and the agent need a moment to put them back. So it keeps
+  # them until each bridge that was there has its flows, for 10 seconds at most: meanwhile no new flow gets in. The flows of a bridge come all at once.
+  # It ends soon after: from then on the kernel's flows may name a wrong meter.
+  bridges=$(ovs-vsctl --retry --timeout=60 --no-wait list-br)
+  if [ -n "$bridges" ]; then
     ovs-vsctl --retry --timeout=60 --no-wait set Open_vSwitch . other_config:flow-restore-wait=true
-    (
+  fi
+  # How many flows it caches in the kernel. By itself it begins with 10,000 after each start, and adds 1,000 each half second: with many public addresses most
+  # packets would go through ovs-vswitchd for minutes. It still goes down by itself if it cannot keep up. There has to be a bridge first.
+  limit() {
+    ovs-appctl --timeout=5 upcall/show 2>/dev/null | grep -q limit && ovs-appctl --timeout=5 upcall/set-flow-limit 200000 >/dev/null
+  }
+  (
+    if [ -n "$bridges" ]; then
       i=0
-      while [ $i -lt 200 ] && ! ovs-ofctl -O OpenFlow15 dump-flows br-int table=0 2>/dev/null | grep -q priority=; do
+      # Before the flows, so that nothing keeps it once they are there.
+      while [ $i -lt 200 ] && ! limit; do
         i=$((i + 1))
         sleep 0.05
       done
+      for bridge in $bridges; do
+        while [ $i -lt 200 ] && ! ovs-ofctl -O OpenFlow15 dump-flows "$bridge" table=0 2>/dev/null | grep -q priority=; do
+          i=$((i + 1))
+          sleep 0.05
+        done
+      done
       until ovs-vsctl --timeout=5 --no-wait remove Open_vSwitch . other_config flow-restore-wait; do sleep 0.2; done
-    ) &
-  fi
+    fi
+    until limit; do sleep 1; done
+  ) &
   # shellcheck disable=SC2086
   exec ovs-vswitchd $quiet --pidfile
   ;;
