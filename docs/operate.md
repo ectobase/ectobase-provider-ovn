@@ -276,7 +276,7 @@ The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-o
 | `forwarder_ready` | each forwarder | 1 while it is ready |
 | `forwarder_contact_seconds` | each forwarder | how long ago the provider last answered it |
 | `forwarder_certificate_seconds` | each forwarder | how long its certificate is valid |
-| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping. `too_many_pings`, `too_many_icmp_errors`: [more than it passes on](#forwarder-icmp) |
+| `forwarder_dropped_packets_total{reason}` | each forwarder | `no_piece`: no VM has the port or the address, or the VM is off. Scanners from outside are here, so it always grows. `wrong_sender`: a host sent something that is not its own. `unsupported`: not TCP, UDP or ping, or a ping of a shared address that is [larger than one packet](#forwarder-icmp). `too_many_pings`, `too_many_icmp_errors`: [more than it passes on](#forwarder-icmp) |
 | `forwarder_cached_flows`, `forwarder_cached_flows_limit` | each forwarder | the flows that the kernel remembers, and how many Open vSwitch [allows at the moment](#forwarder-cpus) |
 | `forwarder_uncached_packets_total`, `forwarder_uncached_packets_lost_total` | each forwarder | packets that the kernel remembered no flow for, and those of them that were lost. They grow when many port blocks come into use at once |
 

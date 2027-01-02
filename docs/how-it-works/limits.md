@@ -263,7 +263,7 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 - **A packet in parts** gets through only if all parts reach the same forwarder. That is up to your router.
 - **An answer later than ten minutes** may reach the next VM with the port, if that one asks the same destination. That VM may be another one of the same VPC, or, if the address was given back, of another customer. With shared NAT, by the host or from a pool, it may always be one of another customer.
 - **After a restore** there are [three cases](../operate.md#restore-forwarders) in which an answer can reach the wrong VM.
-- **Pings of an address that several VMs share** have [a limit in each forwarder](../operate.md#forwarder-icmp), and one that is larger than a packet gets no answer.
+- **Pings of an address that several VMs share** work up to the size of one packet. Larger ones get no answer. And there is [a limit in each forwarder](../operate.md#forwarder-icmp).
 - **What a forwarder needs:** about 0.2 GB of memory for Open vSwitch with 5,000 pieces of ports, and up to 2 GB with 100,000 that are all in use at once. With that many, also [CPUs that the packets leave free](../operate.md#forwarder-cpus).
 - **Nothing is offloaded to a network card**, neither on the host nor on the forwarder.
 
