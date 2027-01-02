@@ -406,7 +406,7 @@ Several VMs share an address with shared NAT from a pool, and with a `NATGateway
 
 - **Raise them if `forwarder_dropped_packets_total`** with `too_many_pings` or `too_many_icmp_errors` grows while nobody floods you, for example if many VMs watch something outside by ping. They hold for each forwarder, and nothing else of it gets slower at the limit.
 - **If errors are lost**, a connection may hang that needs smaller packets, until its sender finds that out by itself.
-- **A ping in parts** counts as one, after Open vSwitch has put it together. So at the limits the agent may get up to 64 KB for each.
+- **A ping that is larger than one packet** gets no answer at such an address, and is counted as `unsupported`. Large UDP packets go through.
 
 ### A host that does not come back { #remove-host }
 

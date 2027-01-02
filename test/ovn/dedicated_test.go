@@ -121,6 +121,34 @@ func changed(all []v1alpha1.HostPiece, state v1alpha1.PieceState, first int32) [
 	return all
 }
 
+// large has a VM and the outside send each other UDP packets that are in parts on the way.
+func (w *edgeWorld) large(t *testing.T, g *vm, to netip.Addr) {
+	t.Helper()
+	l := w.out.late(to)
+	defer func() { _ = l.c.Close() }()
+	c := from(t, g.ns, netip.AddrPort{}, l.at)
+	defer func() { _ = c.Close() }()
+	b := make([]byte, 9000)
+	gets := func(what string, send func() error, by *net.UDPConn) (from netip.AddrPort) {
+		t.Helper()
+		var n int
+		var err error
+		for range 3 { // no router cuts IPv6, so the sender learns of the MTU first
+			must(t, send())
+			_ = by.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			if n, from, err = by.ReadFromUDPAddrPort(b); n == 4000 {
+				return from
+			}
+		}
+		t.Errorf("%s: %d of 4000 bytes came: %v", what, n, err)
+		return from
+	}
+	back := gets("UDP from "+g.ns+" to "+to.String(), func() error { _, err := c.Write(make([]byte, 4000)); return err }, l.c)
+	if back.IsValid() {
+		gets("UDP from "+to.String()+" to "+g.ns, func() error { _, err := l.c.WriteToUDPAddrPort(make([]byte, 4000), back); return err }, c)
+	}
+}
+
 func TestDedicated(t *testing.T) {
 	w := newEdgeWorld(t, false)
 	w.dump()
@@ -130,10 +158,10 @@ func TestDedicated(t *testing.T) {
 	t.Run("out and back", func(t *testing.T) {
 		w.e.leavesBy(1024)
 		for _, to := range []netip.Addr{server4, server6} { // in fragments
-			output("ip", "netns", "exec", w.e.ns, "ping", "-c1", "-W1", "-s", "4000", to.String()) // with IPv6 the outside first has to learn the MTU
-			if out := output("ip", "netns", "exec", w.e.ns, "ping", "-c3", "-i0.1", "-W1", "-s", "4000", to.String()); !strings.Contains(out, " 0% packet loss") {
-				t.Errorf("4000 bytes to %s: %s", to, out)
+			if out := output("ip", "netns", "exec", w.e.ns, "ping", "-c3", "-i0.1", "-W1", "-s", "4000", to.String()); !strings.Contains(out, " 100% packet loss") {
+				t.Errorf("a ping of 4000 bytes from a shared address to %s is not dropped: %s", to, out)
 			}
+			w.large(t, w.e, to)
 		}
 		w.refused(w.f, v1alpha1.WayOutNoBlock)
 		w.noSharedWay()

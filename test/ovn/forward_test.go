@@ -305,6 +305,8 @@ func TestForwarder(t *testing.T) {
 			expect("a port of nobody", forward.WrongSender, func() { _, _ = asksFrom(t, w.host, netip.AddrPortFrom(c.mine, 1088), c.server, 1) })
 			expect("a ping with a wrong ID", forward.WrongSender, func() { _, _ = pingFrom(w.host, c.mine, c.server, 1023) })
 			expect("another protocol", forward.Unsupported, func() { sendRaw(t, w.host, c.mine, c.server, 47) })
+			expect("a ping in parts", forward.Unsupported, func() { _, _ = pingFrom(w.host, c.mine, c.server, 1050, "-s", "3000") })
+			expect("a ping in parts from outside", forward.Unsupported, func() { _, _ = pingFrom(outNS, c.server, c.mine, 1050, "-s", "3000") })
 			expect("another protocol from outside", forward.Unsupported, func() { sendRaw(t, outNS, c.server, c.mine, 47) })
 			expect("nobody has the port", forward.NoPiece, func() {
 				u := from(t, outNS, netip.AddrPortFrom(c.server, 0), netip.AddrPort{})

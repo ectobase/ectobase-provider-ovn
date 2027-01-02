@@ -195,6 +195,8 @@ func (r *rules) fixed() iter.Seq[vswitch.Flow] {
 			for t, kind := range map[uint8]vswitch.Kind{toHost: nobodyHas, fromHost: wrong} {
 				// Only the first part of a packet has a port.
 				flow(t, 150, passes, fields{family, vswitch.Fragment}, vswitch.Track(fragments, t))
+				// A ping in parts gets no answer at a shared address, so nobody puts it together for the agent. The flows of whole addresses come before this one.
+				flow(t, 160, unknown, fields{family, vswitch.Protocol(icmp), vswitch.Fragment})
 				for _, k := range vswitch.Errors[icmp] {
 					flow(t, 130, passes, fields{family, vswitch.Protocol(icmp), vswitch.ICMPType(icmp, k)}, vswitch.Limit(allErrors), vswitch.ToAgent())
 				}
