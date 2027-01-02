@@ -1086,6 +1086,12 @@ func TestForwarderWhole(t *testing.T) {
 		expect("another protocol", forward.Unsupported)
 		sendRaw(t, outNS, c.server, c.mine, 47)
 		expect("another protocol from outside", forward.Unsupported)
+		for ns, ends := range map[string][2]netip.Addr{w.host: {c.mine, c.server}, outNS: {c.server, c.mine}} {
+			if out, err := pingFrom(ns, ends[0], ends[1], 1050, "-s", "3000"); err != nil {
+				t.Errorf("a ping in parts from %s: %v: %s", ends[0], err, out)
+			}
+		}
+		expect("pings in parts")
 	}
 }
 
