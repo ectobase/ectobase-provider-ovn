@@ -211,3 +211,65 @@ func TestSettledAndRestarts(t *testing.T) {
 		}
 	})
 }
+
+// The time of a Write ends while it waits for the answer to its first message. The next ones have to get through.
+func TestWriteAfterOneThatOpenedNothing(t *testing.T) {
+	s, b, ctx := open(t)
+	must(t, b.Write(ctx, rules(1), nil))
+	hold := make(chan bool)
+	s.Do(func() { s.Open = func() { <-hold } })
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := b.Write(short, rules(2), nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("nobody answered, and it says %v", err)
+	}
+	s.Do(func() { s.Open = nil })
+	close(hold)
+	eventually(t, "it writes all", b.There)
+	must(t, b.Write(ctx, rules(3), nil))
+	if got := s.Flows(); len(got) != 2 { // and its meter
+		t.Errorf("it has %v", got)
+	}
+}
+
+// Open vSwitch refuses one flow of many. The bridge stays as it was, and is not without that one.
+func TestWriteOfARefusedFlow(t *testing.T) {
+	s, b, ctx := open(t)
+	must(t, b.Write(ctx, rules(1), nil))
+	was := s.Flows()
+	s.Do(func() { s.Refuse = func(cookie uint64) bool { return cookie>>8 == 3 } })
+	if err := b.Write(ctx, rules(2, 3, 4), nil); err == nil {
+		t.Error("it refused a flow, and nobody says so")
+	}
+	if got := s.Flows(); !slices.Equal(got, was) {
+		t.Errorf("it had %v, and after the refusal %v", was, got)
+	}
+	if b.There() || !b.Passes() {
+		t.Errorf("the bridge has the flows of the Write before: %v, %v", b.There(), b.Passes())
+	}
+	s.Do(func() { s.Refuse = nil })
+	must(t, b.Write(ctx, rules(2, 3, 4), nil))
+	if got := s.Flows(); len(got) != 4 {
+		t.Errorf("it has %v", got)
+	}
+}
+
+// Open vSwitch is away. Who writes hears that soon, and the bridge gets the flows of that Write and no older ones once it is back.
+func TestWriteWhileItIsAway(t *testing.T) {
+	s, b, ctx := open(t)
+	must(t, b.Write(ctx, rules(1, 2), nil))
+	back := s.Away()
+	eventually(t, "it hears that", func() bool { return !b.Passes() })
+	began := time.Now()
+	if err := b.Write(ctx, rules(3), nil); !errors.Is(err, vswitch.ErrAway) {
+		t.Errorf("it is away, and a Write says %v", err)
+	}
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("that took %s", took)
+	}
+	back()
+	eventually(t, "it writes all", b.There)
+	if got := s.Bundles(); !slices.Equal(got, []int{3, 2}) {
+		t.Errorf("the bundles have %v changes", got)
+	}
+}

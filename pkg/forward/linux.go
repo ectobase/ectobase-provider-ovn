@@ -294,14 +294,6 @@ func (l *Linux) Write(ctx context.Context, want *Table) (changed bool, err error
 	if there && b.There() && l.written != nil && l.written.table == want && !l.adopted {
 		return false, nil
 	}
-	// Without a connection this ends soon, as who calls us may have more to do.
-	if err := func() error {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		return b.Answers(ctx)
-	}(); err != nil {
-		return false, err
-	}
 	old := l.written
 	now := rulesFor(want, l.Limits, old)
 	var change *vswitch.Change // everything, as another version of us may have written other flows
@@ -310,13 +302,13 @@ func (l *Linux) Write(ctx context.Context, want *Table) (changed bool, err error
 		change = &c
 	}
 	l.written, l.adopted = nil, false // nobody knows, until it is done
-	// The flows and the agent change one after the other. A packet that is between them goes where the new table or the old one says, as with any that is on its way.
-	if err := b.Write(ctx, now.all, change); err != nil {
-		return true, err
-	}
+	// The agent and the flows change one after the other. A packet that is between them goes where the new table or the old one says, as with any that is on its way.
 	l.icmp.table.Store(want)
-	l.written = now
-	return true, nil
+	err = b.Write(ctx, now.all, change)
+	if err == nil || errors.Is(err, vswitch.ErrAway) { // then the bridge gets this table once Open vSwitch is back, and b.There says when
+		l.written = now
+	}
+	return true, err
 }
 
 // inLinux has all that a forwarder needs besides the flows.

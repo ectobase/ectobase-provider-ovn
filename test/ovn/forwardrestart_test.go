@@ -9,18 +9,21 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/testr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // comes has the outside send to an address and port all the time, and remembers when the host got one.
@@ -127,6 +130,81 @@ func TestForwarderVswitchdRestarts(t *testing.T) {
 	}
 	if got := on(t, "h2", "ovs-appctl", "upcall/show"); !strings.Contains(got, "limit 200000") {
 		t.Errorf("Open vSwitch has another limit of cached flows: %s", got)
+	}
+}
+
+// A table that comes while Open vSwitch is away is the first one that it gets once it is back, and not the one of before.
+func TestForwarderTableWhileVswitchdIsAway(t *testing.T) {
+	w := newForwarderWorld(t, "h2")
+	routes(t, "h2")
+	sends(t, w.host, portOf["h2"])
+	w.write(w.table())
+	w.announce(true)
+	run(t, "lab", "stop", "h2", "ovs-vswitchd")
+	eventually(t, "the agent says that it is away", func() error {
+		return in(w.edge, func() error {
+			if there, _ := w.linux[w.edge].There(t.Context()); there {
+				return errors.New("its flows are there")
+			}
+			return nil
+		})
+	})
+	err := in(w.edge, func() error {
+		_, err := w.linux[w.edge].Write(w.ctx(), w.table(grains(w.number, 2048, public4, public6)))
+		return err
+	})
+	if err == nil {
+		t.Error("Open vSwitch does not run, and it says that the table is written")
+	}
+	run(t, "lab", "start", "h2", "ovs-vswitchd")
+	w.comes(t, netip.AddrPortFrom(public4, 2050))
+}
+
+// Open vSwitch refuses one flow of many: the bridge stays as it was.
+func TestRefusedFlow(t *testing.T) {
+	newWorld(t)
+	on(t, "h2", "ovs-vsctl", "add-br", "br-try", "--", "set", "bridge", "br-try", "protocols=OpenFlow15", "fail_mode=secure")
+	t.Cleanup(func() { output("lab", "on", "h2", "ovs-vsctl", "del-br", "br-try") })
+	b := vswitch.Open("/run/lab/hosts/h2", "br-try", nil, testr.New(t))
+	t.Cleanup(b.Close)
+	write := func(ports ...uint32) error {
+		ctx, cancel := timeout(t, 10*time.Second)
+		defer cancel()
+		return b.Write(ctx, func() vswitch.Rules {
+			return vswitch.Rules{Flows: func(yield func(vswitch.Flow) bool) {
+				for _, p := range ports {
+					do := vswitch.Goto(7)
+					if p == 3 {
+						do = vswitch.Goto(4) // from table 5, and no packet may go back
+					}
+					if !yield(vswitch.NewFlow(5, 10, 1, uint64(p), []vswitch.Field{vswitch.InPort(p)}, do)) {
+						return
+					}
+				}
+			}}
+		}, nil)
+	}
+	has := func() (all []uint64) {
+		ctx, cancel := timeout(t, 10*time.Second)
+		defer cancel()
+		flows, err := b.Flows(ctx, 1)
+		must(t, err)
+		for _, f := range flows {
+			all = append(all, f.Value)
+		}
+		slices.Sort(all)
+		return all
+	}
+	eventually(t, "the bridge", func() error { return write(1) })
+	if err := write(2, 3, 4); err == nil {
+		t.Error("a flow goes back to an earlier table, and nobody refuses it")
+	}
+	if got := has(); !slices.Equal(got, []uint64{1}) {
+		t.Errorf("it had the flow 1, and after the refusal it has %v", got)
+	}
+	must(t, write(2, 4))
+	if got := has(); !slices.Equal(got, []uint64{2, 4}) {
+		t.Errorf("it has the flows %v", got)
 	}
 }
 

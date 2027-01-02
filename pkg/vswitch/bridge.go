@@ -64,7 +64,11 @@ type Bridge struct {
 	missed uint64        // of the connections before
 }
 
-const connectEvery = 50 * time.Millisecond
+// connectEvery is how long it waits before it tries again, and awayAfter how long a Write waits for a connection: who calls it may have more to do.
+const connectEvery, awayAfter = 50 * time.Millisecond, time.Second
+
+// ErrAway says that there is no connection to Open vSwitch. After a Write that says so, the bridge gets the flows of that one as soon as there is a connection.
+var ErrAway = errors.New("there is no connection to Open vSwitch")
 
 // Open begins to connect to a bridge, which does not have to be there yet. dir is where the sockets of Open vSwitch are. packets gets those of ToAgent, one at a time. What it has no time for is dropped.
 func Open(dir, name string, packets func(Packet), log logr.Logger) *Bridge {
@@ -178,15 +182,9 @@ func (b *Bridge) now(ctx context.Context) (*Conn, error) {
 		case <-news:
 		case <-time.After(connectEvery): // c ended, and keep does not know yet
 		case <-ctx.Done():
-			return nil, fmt.Errorf("there is no connection to %s of Open vSwitch: %w", b.name, ctx.Err())
+			return nil, fmt.Errorf("%w: %s: %w", ErrAway, b.name, ctx.Err())
 		}
 	}
-}
-
-// Answers waits until Open vSwitch answers for this bridge.
-func (b *Bridge) Answers(ctx context.Context) error {
-	_, err := b.now(ctx)
-	return err
 }
 
 // Write makes the bridge do what all says. Each packet meets the flows of before or the new ones. If the bridge has those of the last Write, it gets only
@@ -207,7 +205,9 @@ func (b *Bridge) Write(ctx context.Context, all func() Rules, change *Change) er
 	if has != nil && change != nil {
 		return b.change(ctx, has, *change)
 	}
-	c, err := b.now(ctx)
+	soon, cancel := context.WithTimeout(ctx, awayAfter)
+	defer cancel()
+	c, err := b.now(soon)
 	if err != nil {
 		return err
 	}

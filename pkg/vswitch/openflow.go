@@ -163,7 +163,11 @@ func (c *Conn) send(kind byte, xid uint32, body ...[]byte) error {
 	if err := c.put(kind, xid, body...); err != nil {
 		return err
 	}
-	return c.w.Flush()
+	err := c.w.Flush()
+	if err != nil {
+		c.Close() // a part of it may be out
+	}
+	return err
 }
 
 // put writes a message. writing is held.
@@ -183,6 +187,9 @@ func (c *Conn) put(kind byte, xid uint32, body ...[]byte) error {
 		if err == nil {
 			_, err = c.w.Write(b)
 		}
+	}
+	if err != nil {
+		c.Close()
 	}
 	return err
 }
@@ -323,8 +330,10 @@ var allMeters = []byte{0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0}
 const bundleFlags = 1 | 2
 
 const (
-	bundleOpen   = 0 // and one more is the reply
-	bundleCommit = 4
+	bundleOpen    = 0 // and one more is the reply
+	bundleClose   = 2
+	bundleCommit  = 4
+	bundleDiscard = 6
 )
 
 // bundle has Open vSwitch do some messages in one moment, or none of them. fill calls add for each.
@@ -332,15 +341,26 @@ func (c *Conn) bundle(ctx context.Context, fill func(add func(kind byte, body []
 	// All of it has the same number, so that an error about one of the messages comes here.
 	xid, next, end := c.ask()
 	defer end()
-	defer context.AfterFunc(ctx, func() { _ = c.conn.SetWriteDeadline(time.Now()) })()
+	stop := context.AfterFunc(ctx, func() { _ = c.conn.SetWriteDeadline(time.Now()) })
+	defer func() {
+		if !stop() {
+			c.Close() // as nobody can write here any more
+		}
+	}()
 	head := binary.BigEndian.AppendUint32(nil, xid)
+	say := func(what uint16) error {
+		return c.send(typeBundleControl, xid, head, []byte{0, byte(what), 0, bundleFlags})
+	}
 	control := func(what uint16) error {
-		if err := c.send(typeBundleControl, xid, head, []byte{0, byte(what), 0, bundleFlags}); err != nil {
+		if err := say(what); err != nil {
 			return err
 		}
 		m, err := next(ctx)
 		if err == nil && (m.kind != typeBundleControl || len(m.body) < 6 || binary.BigEndian.Uint16(m.body[4:]) != what+1) {
 			err = fmt.Errorf("an answer of Open vSwitch about a bundle that is none: %d, %x", m.kind, m.body)
+		}
+		if err != nil && !errors.As(err, new(refused)) {
+			c.Close() // nobody knows what it did
 		}
 		return err
 	}
@@ -360,11 +380,12 @@ func (c *Conn) bundle(ctx context.Context, fill func(add func(kind byte, body []
 		c.Close() // and the bundle is gone with it
 		return err
 	}
-	err := control(bundleCommit)
-	if err != nil && !errors.As(err, new(refused)) {
-		c.Close() // nobody knows whether it was done
+	// What it refused comes before the answer to this. A commit would do all the rest.
+	if err := control(bundleClose); err != nil {
+		_ = say(bundleDiscard)
+		return err
 	}
-	return err
+	return control(bundleCommit)
 }
 
 // packetOut sends a packet out of a port.

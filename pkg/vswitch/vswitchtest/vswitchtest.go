@@ -32,8 +32,12 @@ type Switch struct {
 	conns  map[net.Conn]bool
 	sizes  []int
 
-	// Commit is called before a bundle is done, and Round before the end of a round. Both are for a test that wants something to happen there.
-	Commit, Round func()
+	// Open is called before a bundle is opened, Commit before one is done, and Round before the end of a round. All are for a test that wants something to happen there.
+	Open, Commit, Round func()
+	// Refuse says whether it refuses a flow with this cookie, as Open vSwitch does with one that it does not understand.
+	Refuse func(cookie uint64) bool
+
+	openFlowAt net.Listener
 }
 
 // New starts one.
@@ -48,11 +52,11 @@ func New(t *testing.T, bridge string) *Switch {
 		t.Fatal(err)
 	}
 	s.serve("ovs-vswitchd.7.ctl", s.control)
-	s.serve(bridge+".mgmt", s.openFlow)
+	s.openFlowAt = s.serve(bridge+".mgmt", s.openFlow)
 	return s
 }
 
-func (s *Switch) serve(name string, f func(net.Conn)) {
+func (s *Switch) serve(name string, f func(net.Conn)) net.Listener {
 	l, err := net.Listen("unix", filepath.Join(s.Dir, name))
 	if err != nil {
 		s.t.Fatal(err)
@@ -70,6 +74,7 @@ func (s *Switch) serve(name string, f func(net.Conn)) {
 			}()
 		}
 	}()
+	return l
 }
 
 func (s *Switch) control(c net.Conn) {
@@ -99,7 +104,14 @@ func (s *Switch) Restart() {
 	}
 }
 
-// Do runs f while nothing else happens here. It may change Commit and Round.
+// Away ends it, until back is called. Then it has forgotten everything.
+func (s *Switch) Away() (back func()) {
+	_ = s.openFlowAt.Close()
+	s.Restart()
+	return func() { s.openFlowAt = s.serve(s.bridge+".mgmt", s.openFlow) }
+}
+
+// Do runs f while nothing else happens here. It may change Open, Commit, Round and Refuse.
 func (s *Switch) Do(f func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -181,20 +193,28 @@ func (s *Switch) openFlow(c net.Conn) {
 			}
 			s.mu.Unlock()
 		case 33:
-			if body[5] == 0 {
+			s.mu.Lock()
+			before := map[byte]func(){0: s.Open, 4: s.Commit}[body[5]]
+			s.mu.Unlock()
+			if before != nil {
+				before()
+			}
+			switch body[5] {
+			case 0, 6: // open and discard
 				bundle = nil
-			} else {
-				s.mu.Lock()
-				commit := s.Commit
-				s.mu.Unlock()
-				if commit != nil {
-					commit()
-				}
+			case 4:
 				s.commit(c, bundle)
 			}
 			say(33, xid, slices.Concat(body[:5], []byte{body[5] + 1}, body[6:8]))
 		case 34:
-			bundle = append(bundle, body[16:]) // the flow_mod without its header
+			s.mu.Lock()
+			refuse := s.Refuse
+			s.mu.Unlock()
+			if m := body[16:]; refuse != nil && refuse(binary.BigEndian.Uint64(m)) { // the rest of the bundle stays
+				say(1, xid, []byte{0, 5, 0, 0})
+			} else {
+				bundle = append(bundle, m) // the flow_mod without its header
+			}
 		}
 	}
 }
