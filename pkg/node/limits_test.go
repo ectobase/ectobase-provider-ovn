@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-logr/logr/funcr"
+
 	corev1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/core/v1alpha1"
 	networkpluginv1alpha1 "github.com/ectobase/ectobase/eri/gen/ectobase/eri/networkplugin/v1alpha1"
 
@@ -81,6 +83,54 @@ func TestConnectionTable(t *testing.T) {
 				t.Errorf("%s: %q becomes %q, not %q, %v", f, c.has[i], b, c.want[i], err)
 			}
 		}
+	}
+}
+
+// Without enough buckets, a full table is slow. There are made more, never fewer, and only once. Somebody who may not write goes on, and says so.
+func TestBuckets(t *testing.T) {
+	d := t.TempDir()
+	f := filepath.Join(d, "netfilter/nf_conntrack_buckets")
+	var said []string
+	log := funcr.New(func(_, args string) { said = append(said, args) }, funcr.Options{})
+	raise := func(has string, mode os.FileMode, times int) string {
+		t.Helper()
+		said = nil
+		must(t, os.RemoveAll(f))
+		must(t, os.WriteFile(f, []byte(has), mode))
+		b := &Buckets{Sysctls: d, Log: log}
+		for range times {
+			b.Raise()
+		}
+		got, err := os.ReadFile(f)
+		must(t, err)
+		return string(got)
+	}
+	must(t, os.Mkdir(filepath.Join(d, "netfilter"), 0o755))
+	if got := raise("65536\n", 0o600, 2); got != "1000000" || len(said) != 1 || !strings.Contains(said[0], `"before"=65536`) {
+		t.Errorf("65,536 become %q, and the log says %q", got, said)
+	}
+	for _, enough := range []string{"1000448\n", "4194304\n"} {
+		if got := raise(enough, 0o600, 2); got != enough || len(said) != 0 {
+			t.Errorf("%q becomes %q, and the log says %q", enough, got, said)
+		}
+	}
+	// The kernel has no table yet, and then somebody changes it.
+	must(t, os.RemoveAll(f))
+	said = nil
+	b := &Buckets{Sysctls: d, Log: log}
+	b.Raise()
+	for _, c := range [][2]string{{"65536", "1000000"}, {"262144", "262144"}} {
+		must(t, os.WriteFile(f, []byte(c[0]), 0o600))
+		b.Raise()
+		if got, err := os.ReadFile(f); err != nil || string(got) != c[1] || len(said) != 1 {
+			t.Errorf("%s become %q, %v, and the log says %q", c[0], got, err, said)
+		}
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root may always write")
+	}
+	if got := raise("65536\n", 0o400, 3); got != "65536\n" || len(said) != 1 || !strings.Contains(said[0], "permission denied") {
+		t.Errorf("65,536 become %q where nobody may write, and the log says %q", got, said)
 	}
 }
 

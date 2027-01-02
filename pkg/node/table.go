@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-logr/logr"
+
 	"github.com/ectobase/ectobase-provider-ovn/internal/nft"
 )
 
@@ -56,6 +58,36 @@ func ConnectionTable(sysctls string) error {
 		set("nf_conntrack_max", tableSize, func(has int) bool { return has >= tableSize }),
 		set("nf_conntrack_tcp_timeout_time_wait", closedStays, func(has int) bool { return has <= closedStays }),
 	)
+}
+
+// Buckets has enough of them for that table. Else a packet has to look at many entries once it is full: with 800,000 connections, one CPU of a host did
+// 360,000 packets a second with enough, 250,000 with the 262,144 that Linux takes above 4 GB of memory, and 95,000 with the 65,536 of a smaller machine. A
+// bucket is 8 bytes.
+type Buckets struct {
+	Sysctls string // as for ConnectionTable
+	Log     logr.Logger
+	done    bool
+}
+
+// Raise makes as many as the table has places, if there are fewer. Call it again and again: it does that once, as soon as the kernel has the table. All packets wait while the kernel moves the entries, so it must not happen
+// later, when the table is fuller, because somebody changed it. All works without, only slower: so if it may not write, it says that and goes on.
+func (b *Buckets) Raise() {
+	f := filepath.Join(b.Sysctls, "netfilter/nf_conntrack_buckets")
+	s, err := os.ReadFile(f)
+	if b.done || errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	b.done = true
+	has, err2 := strconv.Atoi(strings.TrimSpace(string(s)))
+	began := time.Now()
+	if err = cmp.Or(err, err2); err == nil && has < tableSize {
+		err = os.WriteFile(f, []byte(strconv.Itoa(tableSize)), 0)
+	}
+	if err != nil {
+		b.Log.Info("The table of connections may have too few buckets, and is slow then when it is full. Set net.netfilter.nf_conntrack_buckets on the machine.", "error", err.Error(), "want", tableSize)
+	} else if has < tableSize {
+		b.Log.Info("The table of connections has more buckets now.", "before", has, "now", tableSize, "megabytes", tableSize*8/1_000_000, "took", time.Since(began))
+	}
 }
 
 // Tunnels keeps the tunnels out of that table. Geneve sends each connection of a VM from another port, so each would take two places more, one for each direction, which no limit of a VM counts. Linux

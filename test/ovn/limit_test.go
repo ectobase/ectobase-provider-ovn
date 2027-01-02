@@ -247,10 +247,12 @@ func TestClosedConnectionGoesSoon(t *testing.T) {
 	y.listen(80)
 	w.apply()
 	// The size is one for the whole kernel, and only its first network may change it.
+	run(t, "sysctl", "-qw", "net.netfilter.nf_conntrack_buckets=65536")
+	(&node.Buckets{Sysctls: "/proc/sys/net"}).Raise()
 	must(t, node.ConnectionTable("/proc/sys/net"))
 	must(t, in("h1", func() error { return node.ConnectionTable("/proc/sys/net") }))
-	if got := strings.Fields(on(t, "h1", "sysctl", "-n", "net.netfilter.nf_conntrack_max", "net.netfilter.nf_conntrack_tcp_timeout_time_wait")); fmt.Sprint(got) != "[1000000 30]" {
-		t.Fatalf("the size and the seconds are %v", got)
+	if got := strings.Fields(on(t, "h1", "sysctl", "-n", "net.netfilter.nf_conntrack_max", "net.netfilter.nf_conntrack_tcp_timeout_time_wait", "net.netfilter.nf_conntrack_buckets")); fmt.Sprint(got) != "[1000000 30 1000448]" { // the kernel takes whole pages of buckets
+		t.Fatalf("the size, the seconds and the buckets are %v", got)
 	}
 	closed := func() (all []string) {
 		for l := range strings.Lines(output("lab", "on", "h1", "conntrack", "-L", "-p", "tcp")) {
