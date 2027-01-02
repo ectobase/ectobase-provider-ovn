@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ovn-kubernetes/libovsdb/model"
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -127,19 +126,12 @@ func (i ovsInterface) mtu() int {
 	return *i.MTU
 }
 
-// applyWays has OVN and Open vSwitch ready for the zones of the ways out.
+// applyWays has OVN ready for the zones of the ways out.
 func (l *Local) applyWays(ctx context.Context, want map[types.UID]VPC) error {
 	if !goesOut(want) {
 		return nil
 	}
-	if err := l.keepZones(ctx); err != nil {
-		return err
-	}
-	ops, err := l.dnsZones(ctx, want)
-	if err == nil {
-		_, err = transact(ctx, l.ovs, ops)
-	}
-	return err
+	return l.keepZones(ctx)
 }
 
 // OVN gives each port a zone in the kernel's table of connections, from 1 on. In one zone, a connection of a VPC may be
@@ -149,44 +141,6 @@ const (
 	FirstDNSZone = 63488
 	FirstZone    = 64512
 )
-
-// dnsTimeout is for how many seconds such a question holds its port. By itself the kernel would keep it for 30, and a VM with a small block could not ask more than twice a second.
-const dnsTimeout = 5
-
-// dnsZones says that to Open vSwitch, for each VPC that it does not have yet. The rows of VPCs that are gone stay, as another one soon gets the number. ovn-controller changes only those of its own zones.
-func (l *Local) dnsZones(ctx context.Context, want map[types.UID]VPC) ([]ovsdb.Operation, error) {
-	root, err1 := one[ovsRoot](ctx, l.ovs)
-	datapaths, err2 := byUUID(ctx, l.ovs, func(d ovsDatapath) string { return d.UUID })
-	if err := errors.Join(err1, err2); err != nil {
-		return nil, err
-	}
-	const kind = "system"
-	t := changes{c: l.ovs}
-	path, there := datapaths[root.Datapaths[kind]]
-	zones := map[int]string{}
-	for _, v := range want {
-		zone := FirstDNSZone - 1 + v.WayOut
-		if v.WayOut == 0 || path.Zones[zone] != "" {
-			continue
-		}
-		policy := &ovsTimeouts{UUID: t.name(), Timeouts: map[string]int{"udp_first": dnsTimeout, "udp_single": dnsTimeout, "udp_multiple": dnsTimeout}}
-		row := &ovsZone{UUID: t.name(), Timeouts: &policy.UUID}
-		t.create(policy)
-		t.create(row)
-		zones[zone] = row.UUID
-	}
-	if len(zones) == 0 {
-		return nil, t.err
-	}
-	if there {
-		t.add(l.ovs.Where(&path).Mutate(&path, model.Mutation{Field: &path.Zones, Mutator: ovsdb.MutateOperationInsert, Value: zones}))
-	} else {
-		path = ovsDatapath{UUID: t.name(), Zones: zones}
-		t.create(&path)
-		t.add(l.ovs.Where(&root).Mutate(&root, model.Mutation{Field: &root.Datapaths, Mutator: ovsdb.MutateOperationInsert, Value: map[string]string{kind: path.UUID}}))
-	}
-	return t.ops, t.err
-}
 
 func goesOut(vpcs map[types.UID]VPC) bool {
 	for _, v := range vpcs {

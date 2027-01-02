@@ -106,6 +106,7 @@ type Local struct {
 	want   *State              // what the last Apply wrote, if it wrote all, but for broken
 	broken map[types.UID]error // the VPCs that it could not write
 	free   string              // what Unlimited said last
+	timed  timed
 
 	// ports is held for writes to Open vSwitch, never while waiting for ovs-vswitchd.
 	ports sync.Mutex
@@ -182,6 +183,7 @@ func (l *Local) Apply(ctx context.Context, want State) (Mistakes, error) {
 		l.applyHosts(ctx, want.Hosts),
 		l.applyVPCs(ctx, want.VPCs, want.Limits, want.Moved, l.broken, &mistakes),
 		l.applyWays(ctx, want.VPCs),
+		l.beginTimeouts(ctx, timeoutsOf(want)),
 		l.applyPublic(ctx, want),
 		l.applyDevices(ctx, devicesOf(l.Host, want)),
 		l.open(ctx, open),
@@ -237,6 +239,9 @@ func (l *Local) Settled(ctx context.Context) error {
 	}
 	// ... ovs-vswitchd has followed, and the kernel has forgotten what it remembered from before.
 	if err := l.vswitchdFollowed(ctx); err != nil {
+		return err
+	}
+	if err := l.endTimeouts(ctx); err != nil {
 		return err
 	}
 	if err := vswitch.Rounds(ctx, l.RunDir); err != nil {

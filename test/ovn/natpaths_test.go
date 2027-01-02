@@ -500,6 +500,59 @@ func TestDNSFreesItsPort(t *testing.T) {
 	}
 }
 
+// By a block of a public address it is the zone that says so. The rows in the database of Open vSwitch do not show whether it does as they say, also after it started again, so this asks the kernel.
+func TestDNSFreesItsPublicPort(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	w.give(a, 0)
+	w.translate("h1")
+	s, vpc := w.stateOf("h1"), w.ways["h1"][a.vpc]
+	s.Public = nat.Public{Address: netip.MustParseAddr("fe80::a"), MAC: "02:00:00:00:00:0a", Forwarders: []nat.Forwarder{{Address: netip.MustParseAddr("fe80::b"), MAC: "02:00:00:00:00:0b"}}}
+	public4, public6 := netip.MustParseAddr("198.51.100.9"), netip.MustParseAddr("2001:db8:9::9")
+	s.Mappings = []nat.Mapping{{VPC: vpc, Inner: a.v4, Block: nat.Block{Address: public4, First: 1024, Last: 1087}, Public: true}, {VPC: vpc, Inner: a.v6, Block: nat.Block{Address: public6, First: 1024, Last: 1087}, Public: true}}
+	seconds := func(what string, to, by netip.Addr, port string) (most int) {
+		t.Helper()
+		for _, l := range connectionsOf(t, "h1", by) {
+			if m := regexp.MustCompile(`^udp +17 (\d+) .* sport=` + port + ` dport=`).FindStringSubmatch(l); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				most = max(most, n)
+			}
+		}
+		if most == 0 {
+			t.Fatalf("%s: no connection to %s port %s", what, to, port)
+		}
+		return most
+	}
+	look := func(what string) {
+		t.Helper()
+		// The device of public addresses is not there, and what goes to a forwarder ends at that.
+		if err := in("h1", func() error { return w.translators["h1"].Apply(w.ctx(), s) }); !errors.Is(err, nat.ErrNoPort) {
+			t.Fatal(err)
+		}
+		for to, by := range map[netip.Addr]netip.Addr{server4: public4, server6: public6} {
+			c := a.socket(":0")
+			for _, port := range []uint16{53, 54} {
+				_, err := c.WriteToUDPAddrPort([]byte("?"), netip.AddrPortFrom(to, port))
+				must(t, err)
+			}
+			time.Sleep(50 * time.Millisecond)
+			dns, other := seconds(what, to, by, "53"), seconds(what, to, by, "54")
+			if t.Logf("%s, by %s: port 53 for %d s, port 54 for %d s", what, by, dns, other); dns > 5 || other <= 5 {
+				t.Errorf("%s, by %s: port 53 is held for %d s, and port 54 for %d s", what, by, dns, other)
+			}
+		}
+	}
+	look("the VPC is new")
+	run(t, "lab", "stop", "h1", "ovs-vswitchd")
+	run(t, "lab", "start", "h1", "ovs-vswitchd")
+	w.apply("h1")
+	look("Open vSwitch started again")
+	w.connect("h1")
+	w.apply("h1")
+	look("the agent started again")
+}
+
 // Security groups judge what goes out: without a rule for that, nothing does.
 func TestWayOutWithGroups(t *testing.T) {
 	w := newNATWorld(t)
