@@ -10,6 +10,7 @@
 package claims
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -69,8 +70,9 @@ type Config struct {
 	// Used says whether the owner of a claim is there, or its value is still in use, by what is
 	// stored now. Once it said no, it never says yes again for that owner.
 	Used func(context.Context, *recordv1alpha1.Claim) (bool, error)
-	// Waiting are the hosts that have to apply a version first, and those that are not asked.
-	Waiting func(context.Context, dataplanev1alpha1.Version) (waiting, notAsked []string, err error)
+	// Applied is the newest version up to this one that every host with contact applied, nil if there is none, and the hosts that are not asked
+	// and did not reach this one.
+	Applied func(context.Context, dataplanev1alpha1.Version) (all *dataplanev1alpha1.Version, notAsked []string, err error)
 	// CatchUp tells a host that it counts again only once it applied a version.
 	CatchUp func(context.Context, string, dataplanev1alpha1.Version) error
 }
@@ -386,9 +388,10 @@ func (c *Claims) free(ctx context.Context, o *recordv1alpha1.Claim) error {
 	return nil
 }
 
-// Collect deletes the claims that were given back, once each host with contact applied the state
-// without them. The others are told to catch up first. It returns how many are left, and has to be
-// called again for these. No host holds it for long: it applies the version, or loses contact.
+// Collect deletes the claims that were given back, each once every host with contact applied the state
+// without it. The others are told to catch up first. It returns how many are left, and has to be
+// called again for these. No host holds one for long: it applies its version, or loses contact. If a
+// claim waited for the newest one too, none would ever go while more are given back.
 func (c *Claims) Collect(ctx context.Context) (left int, err error) {
 	l := &recordv1alpha1.ClaimList{}
 	if err := c.cfg.Client.List(ctx, l, client.MatchingFields{byFreed: "true"}); err != nil || len(l.Items) == 0 {
@@ -399,8 +402,8 @@ func (c *Claims) Collect(ctx context.Context) (left int, err error) {
 	if err != nil {
 		return left, err
 	}
-	// All of them at once, so that a host that is away gets one note, and not one for each.
-	var upTo *dataplanev1alpha1.Version
+	// The hosts are asked for the newest one only, so that one that is away gets one note, and not one for each.
+	var newest *dataplanev1alpha1.Version
 	for i := range l.Items {
 		o := &l.Items[i]
 		if o.Spec.FreedAt.History != now.History { // from before a restore: no host will ever say it
@@ -408,31 +411,44 @@ func (c *Claims) Collect(ctx context.Context) (left int, err error) {
 				return left, client.IgnoreNotFound(err)
 			}
 		}
-		if v := o.Spec.FreedAt; upTo == nil || later(v.ResourceVersion, upTo.ResourceVersion) {
-			upTo = v
+		if v := o.Spec.FreedAt; newest == nil || later(v.ResourceVersion, newest.ResourceVersion) {
+			newest = v
 		}
 	}
-	waiting, notAsked, err := c.cfg.Waiting(ctx, *upTo)
+	all, notAsked, err := c.cfg.Applied(ctx, *newest)
 	if err != nil {
 		return left, err
 	}
 	for _, h := range notAsked {
-		if err := c.cfg.CatchUp(ctx, h, *upTo); err != nil {
+		if err := c.cfg.CatchUp(ctx, h, *newest); err != nil {
 			return left, err
 		}
 	}
-	if len(waiting) > 0 {
-		return left, nil
-	}
+	var failed error
 	for i := range l.Items {
 		o := &l.Items[i]
-		if err := c.cfg.Client.Delete(ctx, o, client.Preconditions{UID: &o.UID, ResourceVersion: &o.ResourceVersion}); client.IgnoreNotFound(err) != nil {
+		if all == nil || !applied(*o.Spec.FreedAt, *all) {
+			continue
+		}
+		err := c.cfg.Client.Delete(ctx, o, client.Preconditions{UID: &o.UID, ResourceVersion: &o.ResourceVersion})
+		switch {
+		case client.IgnoreNotFound(err) == nil:
+		case apierrors.ReasonForError(err) == metav1.StatusReasonUnknown: // not the word of the API server about this one
 			return left, err
+		default:
+			failed = cmp.Or(failed, fmt.Errorf("claim %s: %w", o.Name, err))
+			continue
 		}
 		c.mu.Lock()
 		delete(c.given, o.Name)
 		c.mu.Unlock()
 		left--
 	}
-	return left, nil
+	return left, failed
+}
+
+// applied says whether who applied has has v too. Versions of two histories say nothing about each other.
+func applied(v, has dataplanev1alpha1.Version) bool {
+	n, err := resourceversion.CompareResourceVersion(v.ResourceVersion, has.ResourceVersion)
+	return v.History == has.History && err == nil && n <= 0
 }

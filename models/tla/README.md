@@ -126,7 +126,8 @@ They need `tlc` 2.18, which the dev shell has: the package `tlaplus18` of nixpkg
    confirmation names the life of the etcd as well as the version, as versions are counted again (`numbersGoOn`).
 6. **An agent starts from a fresh read.** From a replica that is behind, it would take a dropped host in again (`staleList`).
 7. **An address is given out again once every host that counts confirmed that its old owner is gone** (`givesAtOnce`). This goes on in the
-   background, with what the hosts say anyway. A host without contact is not waited for (`neverGivesUp`).
+   background, with what the hosts say anyway. A host without contact is not waited for (`neverGivesUp`). Each address waits for its own version,
+   and not for the newest: if all waited for that, none would be free while others are given back all the time.
 8. **"Up to date" is a fixed version**, from after the moment when the host was heard of again. If it were the newest one, a host would never
    catch up while others change things (`chasesNewest`). A host that was not waited for
    gets a note, before the address is given out (`HostState.spec.catchUp`). It counts once it has that version. Without the note nobody

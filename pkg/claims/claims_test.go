@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/netip"
 	"os"
@@ -83,6 +84,7 @@ func (o *old) see(ctx context.Context) {
 // world has the owners that are there, and what each host applied.
 type world struct {
 	c       client.Client
+	life    string // what the hosts say that they applied is of this one
 	mu      sync.Mutex
 	owners  map[string]bool
 	applied map[string]int // the hosts with contact
@@ -91,7 +93,7 @@ type world struct {
 }
 
 func newWorld(t testing.TB) *world {
-	w := &world{c: storetest.Empty(t), owners: map[string]bool{}, applied: map[string]int{}, away: map[string]int{}, catchUp: map[string]dataplanev1alpha1.Version{}}
+	w := &world{life: "h", c: storetest.Empty(t), owners: map[string]bool{}, applied: map[string]int{}, away: map[string]int{}, catchUp: map[string]dataplanev1alpha1.Version{}}
 	must(t, w.c.Create(t.Context(), &recordv1alpha1.History{ObjectMeta: metav1.ObjectMeta{Name: recordv1alpha1.HistoryName}, Spec: recordv1alpha1.HistorySpec{ID: "h"}}))
 	return w
 }
@@ -105,16 +107,12 @@ func (w *world) lead(live bool) (*Claims, *old) {
 			defer w.mu.Unlock()
 			return w.owners[o.Spec.Owner], nil
 		},
-		Waiting: func(_ context.Context, v dataplanev1alpha1.Version) (waiting, notAsked []string, err error) {
-			for h, at := range w.applied {
-				if at < number(v.ResourceVersion) {
-					waiting = append(waiting, h)
-				}
+		Applied: func(_ context.Context, v dataplanev1alpha1.Version) (*dataplanev1alpha1.Version, []string, error) {
+			all := number(v.ResourceVersion)
+			for _, at := range w.applied {
+				all = min(all, at)
 			}
-			for h := range w.away {
-				notAsked = append(notAsked, h)
-			}
-			return waiting, notAsked, nil
+			return &dataplanev1alpha1.Version{History: w.life, ResourceVersion: fmt.Sprint(all)}, slices.Collect(maps.Keys(w.away)), nil
 		},
 		CatchUp: func(_ context.Context, h string, v dataplanev1alpha1.Version) error { w.catchUp[h] = v; return nil },
 	}), cache
@@ -576,5 +574,103 @@ func TestAnother(t *testing.T) {
 		if a, err := c.Another(t.Context(), scope, "pool", "AddressPool//nat", r); err == nil {
 			t.Errorf("it gets %s before all hosts know that it was given back", a)
 		}
+	}
+}
+
+// Interfaces come and go all the time in a subnet that is full, and the hosts say late what they applied. Each address is free again once they
+// applied its own version: if all waited for the newest one, none would ever be.
+func TestCollectWhileMoreAreFreed(t *testing.T) {
+	w := newWorld(t)
+	c, _ := w.lead(true)
+	r := Addresses(netip.MustParsePrefix("10.0.1.0/29"))
+	const late = 3 // so many steps
+	w.applied["h1"], w.applied["h2"] = 0, 0
+	var has []string // the owners that have an address, the oldest one first
+	take := func(owner string) error {
+		w.owners[owner] = true
+		_, err := c.Take(t.Context(), scope, owner, object, "", r)
+		if err == nil {
+			has = append(has, owner)
+		}
+		return err
+	}
+	for i := range 5 {
+		must(t, take(fmt.Sprint("first", i)))
+	}
+	said, got := make([]int, late), 0
+	for i := range 20 {
+		if len(has) > 0 {
+			values, err := c.Of(t.Context(), scope, has[0])
+			must(t, err)
+			delete(w.owners, has[0])
+			has = has[1:]
+			must(t, c.Look(t.Context(), record.ClaimName(scope, values[0])))
+		}
+		now, err := c.Now(t.Context())
+		must(t, err)
+		said = append(said, number(now.ResourceVersion))
+		w.applied["h1"], w.applied["h2"] = said[len(said)-1-late], said[len(said)-late]
+		left, err := c.Collect(t.Context())
+		must(t, err)
+		if left > late {
+			t.Fatalf("step %d: %d addresses were given back, and none of them is free", i, left)
+		}
+		if err := take(fmt.Sprint("new", i)); err == nil {
+			got++
+		} else if !errors.Is(err, ErrFull) {
+			t.Fatal(err)
+		}
+	}
+	if got < 20-late {
+		t.Errorf("of 20 new ones, %d got an address", got)
+	}
+}
+
+// After a restore the versions begin again: what a host applied before says nothing of a claim, however high it is.
+func TestCollectAfterRestore(t *testing.T) {
+	w := newWorld(t)
+	c, _ := w.lead(true)
+	w.applied["h1"] = 0
+	w.owners["a"] = true
+	v, err := c.Take(t.Context(), "ports-s", "a", object, "", Numbers(2, 9))
+	must(t, err)
+	delete(w.owners, "a")
+	must(t, c.Look(t.Context(), "ports-s."+v))
+	h := &recordv1alpha1.History{}
+	must(t, w.c.Get(t.Context(), client.ObjectKey{Name: recordv1alpha1.HistoryName}, h))
+	h.Spec.ID = "after"
+	must(t, w.c.Update(t.Context(), h))
+	w.applied["h1"] = 1 << 30
+	for range 2 {
+		if left, err := c.Collect(t.Context()); left != 1 || err != nil {
+			t.Fatalf("%d are left, %v", left, err)
+		}
+	}
+	w.life = "after"
+	if left, err := c.Collect(t.Context()); left != 0 || err != nil {
+		t.Fatalf("%d are left, %v", left, err)
+	}
+}
+
+// One that cannot be deleted does not keep the others.
+func TestCollectPassesOne(t *testing.T) {
+	w := newWorld(t)
+	c, cache := w.lead(true)
+	for i := range 5 {
+		v, err := c.Take(t.Context(), "ports-s", fmt.Sprint("gone", i), object, "", Numbers(2, 9))
+		must(t, err)
+		must(t, c.Look(t.Context(), "ports-s."+v))
+	}
+	cache.see(t.Context())
+	cache.live = false
+	first := cache.items[0].DeepCopy() // it changes, and the cache did not hear of that
+	first.Annotations = map[string]string{"changed": "yes"}
+	must(t, w.c.Update(t.Context(), first))
+	if left, err := c.Collect(t.Context()); left != 1 || !apierrors.IsConflict(err) {
+		t.Errorf("%d are left, %v", left, err)
+	}
+	cache.see(t.Context())
+	if left, err := c.Collect(t.Context()); left != 0 || err != nil {
+		t.Errorf("%d are left, %v", left, err)
 	}
 }

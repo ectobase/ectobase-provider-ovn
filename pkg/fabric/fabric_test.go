@@ -560,21 +560,43 @@ func TestReadiness(t *testing.T) {
 	}
 }
 
-func TestWaiting(t *testing.T) {
-	w := newWorld(t, "h1", "h2", "h3")
+func TestApplied(t *testing.T) {
+	w := newWorld(t, "h1", "h2", "h3", "h4")
 	w.hosts["h3"].stuck = true
-	v := dataplanev1alpha1.Version{History: "first", ResourceVersion: w.hosts["h1"].state().ResourceVersion}
-	for number(v.ResourceVersion) <= max(number(w.hosts["h1"].applied.ResourceVersion), number(w.hosts["h3"].applied.ResourceVersion)) {
-		w.clock.Step(time.Second) // else it says the same as before, and that is no new version
-		w.hosts["h1"].say()
-		v.ResourceVersion = w.hosts["h1"].state().ResourceVersion
+	// later is a version after all that these hosts applied.
+	later := func(hosts ...string) (v dataplanev1alpha1.Version) {
+		for v.History = "first"; v.ResourceVersion == "" || slices.ContainsFunc(hosts, func(h string) bool { return number(v.ResourceVersion) <= number(w.hosts[h].applied.ResourceVersion) }); {
+			w.clock.Step(time.Second) // else it says the same as before, and that is no new version
+			w.hosts["h1"].say()
+			v.ResourceVersion = w.hosts["h1"].state().ResourceVersion
+		}
+		return v
 	}
+	later("h1")
 	w.hosts["h2"].apply()
 	w.hosts["h2"].say()
+	v := later("h1", "h2", "h3")
+	w.hosts["h4"].apply()
+	w.hosts["h4"].say()
 	w.hosts["h3"].say()
-	waiting, notAsked, err := w.b.Waiting(t.Context(), v)
-	if err != nil || !slices.Equal(waiting, []string{"c.h1"}) || !slices.Equal(notAsked, []string{"c.h3"}) {
-		t.Fatalf("waiting %v, not asked %v, %v", waiting, notAsked, err)
+	// h1 is furthest behind, then h2, and h4 is not. h3 is not ready, so nobody waits for it.
+	all, notAsked, err := w.b.Applied(t.Context(), v)
+	if err != nil || all == nil || *all != *w.hosts["h1"].state().Status.Applied || !slices.Equal(notAsked, []string{"c.h3"}) {
+		t.Fatalf("all have %v, not asked %v, %v", all, notAsked, err)
+	}
+	// What it applied in another life of the store says nothing, however high it is.
+	hs := w.hosts["h1"].state()
+	hs.Status.Applied = &dataplanev1alpha1.Version{History: "before", ResourceVersion: "999999999"}
+	must(t, w.c.Status().Update(t.Context(), hs))
+	if all, _, err := w.b.Applied(t.Context(), v); err != nil || all != nil {
+		t.Errorf("all have %v, %v", all, err)
+	}
+	for _, h := range []string{"h1", "h2"} {
+		w.hosts[h].apply()
+		w.hosts[h].say()
+	}
+	if all, _, err := w.b.Applied(t.Context(), v); err != nil || all == nil || *all != v {
+		t.Errorf("all have %v, and not %v: %v", all, v, err)
 	}
 }
 

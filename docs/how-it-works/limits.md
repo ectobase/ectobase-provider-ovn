@@ -301,7 +301,7 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 - **A [`NATGateway`](../use.md#dedicated) and [single VMs](../use.md#own) use them**, no load balancer yet.
 - **There is no limit for a namespace.** Whoever may use a [pool](../operate.md#pools) can take all of it. A `ResourceQuota` for
   `count/ipaddresses.ovn.ectobase.dev` does not help: central passes these requests on to the provider's API server, which knows no quotas. With a limit of 1, we got a second address.
-- **A free address may go to anybody who may use the pool**, once every host has read that it was given back. That takes seconds. If VMs used it, it takes ten minutes more. Whoever still sends to it from outside then
+- **A free address may go to anybody who may use the pool**, once every host has said that it read that it was given back. That takes up to about a minute. If VMs used it, it takes ten minutes more. Whoever still sends to it from outside then
   reaches the next owner.
 - **Nobody checks that the ranges are yours**, or that they are used nowhere else.
 

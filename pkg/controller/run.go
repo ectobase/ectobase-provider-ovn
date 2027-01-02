@@ -213,7 +213,7 @@ func Run(ctx context.Context, o Options) error {
 	if !o.DisableLeaderElection {
 		l.network.lease, l.network.identity = lease, identity
 	}
-	l.network.claims = claims.New(claims.Config{Client: c, Live: live, Used: l.network.claimUsed, Waiting: l.backend.Waiting, CatchUp: l.hosts.catchUp})
+	l.network.claims = claims.New(claims.Config{Client: c, Live: live, Used: l.network.claimUsed, Applied: l.backend.Applied, CatchUp: l.hosts.catchUp})
 	l.restore = &restore{network: l.network, c: c, live: live, central: fromCentral, backend: l.backend.Restore, plugin: o.Plugin, log: o.Log}
 	i := m.GetFieldIndexer()
 	if err := errors.Join(index(ctx, i), claims.Index(ctx, i), l.backend.SetupWithManager(ctx, m),
