@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"syscall"
@@ -235,10 +236,7 @@ func (t *Translator) connectionsOf(ctx context.Context, of []nat.From, numbers m
 // dump reads a family of the table. With from, it reads what comes from this address, in whatever VPC, by the first packet or by the answer (side). The
 // kernel walks through all for that too, but it writes only these.
 func (t *Translator) dump(ctx context.Context, family int, from netip.Addr, side int, f func(*connection) error) error {
-	// A change of the table while it is read: from the beginning. After some of those, what was there all the time was
-	// seen all the same.
-	var err error
-	for range 5 {
+	return uninterrupted(func() error {
 		var wrong error
 		r := request(msgGet, unix.NLM_F_DUMP, uint8(family)) //nolint:gosec // a family
 		if from.IsValid() {
@@ -256,7 +254,7 @@ func (t *Translator) dump(ctx context.Context, family int, from netip.Addr, side
 			r.AddData(tuple)
 			r.AddData(filter)
 		}
-		err = r.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool {
+		err := r.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool {
 			if c := t.read(m); c != nil {
 				wrong = f(c)
 			}
@@ -265,14 +263,19 @@ func (t *Translator) dump(ctx context.Context, family int, from netip.Addr, side
 		if wrong != nil || ctx.Err() != nil {
 			return errors.Join(wrong, ctx.Err())
 		}
-		if !errors.Is(err, nl.ErrDumpInterrupted) {
-			break
+		return err
+	})
+}
+
+// uninterrupted reads the table from the beginning if it changed meanwhile, a few times. If it still does, that is an error: a connection that nobody saw would go on after its
+// address is somebody else's. The next pass tries again.
+func uninterrupted(read func() error) (err error) {
+	for range 5 {
+		if err = read(); !errors.Is(err, nl.ErrDumpInterrupted) {
+			return err
 		}
 	}
-	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
-		return err
-	}
-	return nil
+	return fmt.Errorf("the kernel's table of connections changed each time that it was read: %w", err)
 }
 
 func (c *connection) end() error {

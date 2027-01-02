@@ -5,7 +5,9 @@ package ovs
 
 import (
 	"encoding/binary"
+	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/vishvananda/netlink/nl"
@@ -70,6 +72,27 @@ func TestWhoseConnection(t *testing.T) {
 		}
 		if who, _, stays := has.of(x); stays != c.stays || who != (nat.From{VPC: 1, Inner: c.of}) {
 			t.Errorf("%s: it is that of %v, and stays: %t", c.what, who, stays)
+		}
+	}
+}
+
+// Who reads the table has seen all of it, or hears that it has not.
+func TestUninterrupted(t *testing.T) {
+	other := errors.New("another one")
+	for what, c := range map[string]struct {
+		answers []error
+		want    error
+		reads   int
+	}{
+		"at once":            {[]error{nil}, nil, 1},
+		"with the third":     {[]error{nl.ErrDumpInterrupted, nl.ErrDumpInterrupted, nil}, nil, 3},
+		"another error":      {[]error{nl.ErrDumpInterrupted, other}, other, 2},
+		"interrupted always": {slices.Repeat([]error{nl.ErrDumpInterrupted}, 9), nl.ErrDumpInterrupted, 5},
+	} {
+		reads := 0
+		err := uninterrupted(func() error { reads++; return c.answers[reads-1] })
+		if !errors.Is(err, c.want) || reads != c.reads {
+			t.Errorf("%s: %v after %d reads", what, err, reads)
 		}
 	}
 }
