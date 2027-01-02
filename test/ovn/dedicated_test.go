@@ -87,6 +87,7 @@ func (w *edgeWorld) closed(what string, all ...v1alpha1.HostPiece) {
 func (w *edgeWorld) refused(g *vm, why v1alpha1.WayOutReason) {
 	w.t.Helper()
 	w.host.says("why "+g.attached+" does not get out", func(hs v1alpha1.HostState) bool { return lacks(hs, g.attached) == string(why) })
+	w.settled(w.host) // it may say that before OVN opened the port of a new VM
 	for _, to := range []netip.Addr{server4, server6} {
 		began := time.Now()
 		if err := g.refusal(netip.AddrPortFrom(to, 7)); !errors.Is(err, syscall.ECONNREFUSED) || time.Since(began) > 500*time.Millisecond {
