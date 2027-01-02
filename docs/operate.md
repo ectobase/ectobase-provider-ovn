@@ -260,6 +260,8 @@ Measured with 100,000 port blocks that all began in the same second, and one CPU
 
 With too little CPU, Open vSwitch also lowers the number of flows that the kernel may remember, and raises it again by about 2,000 a second. The [metrics](#dedicated-metrics) show both. If `forwarder_cached_flows` stays at its limit and `forwarder_uncached_packets_lost_total` grows for more than a minute, give the machine more CPUs, or add a forwarder.
 
+A scan of all ports of some 100 shared addresses fills the cache too, as each port block that somebody tries needs a place in it, also one that no VM has. Meanwhile the packets of VMs that were quiet for a while take the slow way. The same metrics show it.
+
 ### Watch them { #dedicated-metrics }
 
 The agents of hosts and forwarders have these at [`metrics-bind-address`](#way-out-metrics), and the controller at [its own](#pools):
@@ -404,7 +406,7 @@ Several VMs share an address with shared NAT from a pool, and with a `NATGateway
 
 - **Raise them if `forwarder_dropped_packets_total`** with `too_many_pings` or `too_many_icmp_errors` grows while nobody floods you, for example if many VMs watch something outside by ping. They hold for each forwarder, and nothing else of it gets slower at the limit.
 - **If errors are lost**, a connection may hang that needs smaller packets, until its sender finds that out by itself.
-- **A ping that is larger than one packet** gets no answer at such an address.
+- **A ping in parts** counts as one, after Open vSwitch has put it together. So at the limits the agent may get up to 64 KB for each.
 
 ### A host that does not come back { #remove-host }
 
