@@ -186,6 +186,7 @@ This is about shared NAT by the host. Most of it holds for public addresses too,
   So a VM gets more from the half on.
 - **More ports come within about a second**, as the agent looks each half second at who opens many connections. On a host with 200,000 connections on which many VMs are busy all the time it can take 3 seconds. Until then a new
   connection beyond the ports that the VM has gets no answer, and most programs ask again after a second.
+- **With public addresses, answers to new ports get in a moment later**, as the forwarders have to hear of them too. With 3,000 blocks in use that took 0.2 to 0.3 seconds, with 100,000 about 0.9 and at most 1.9. A first answer that comes sooner is lost.
 - **A VM has several blocks of ports, and may leave by several addresses** of its host, if that has more than one. A server sees them by chance.
 - **Ports go back only once they are empty.** A block with one TCP connection that stays open for days stays with the VM.
 - **What is missing is looked at every 10 seconds.** A shorter time without a port is not reported.
@@ -297,6 +298,8 @@ This is for the type `Dedicated`, and for [shared NAT from a pool](../install.md
 | new ones from outside | wait until the VM's port on the new host is open, which can be [some seconds after the VM goes on](#live-move). The forwarders did not add to that, also when one of them was cut off |
 | UDP from outside | goes on, but is a new connection for the security groups: if you took the right to it away since it began, it ends |
 | ping | goes on |
+
+The forwarders hear of the switch, and send to the new host once they have written that. They write changes that come close together at once, so it takes longer while others get ports or move. In 40 moves beside 5 other changes a second, packets still went to the old host for 0.2 to 0.3 seconds, and for 0.9 at most. In 20 moves with nothing beside them it was 0.05 at most. Measured with 3,000 port blocks in a small VM on a laptop. What goes to the old host is lost, and TCP sends it again.
 
 ## Public addresses { #public }
 

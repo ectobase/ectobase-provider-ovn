@@ -249,7 +249,7 @@ Nothing gets in or out by this forwarder meanwhile. So have at least two.
 
 ### Leave CPUs free for Open vSwitch { #forwarder-cpus }
 
-The kernel passes a packet on by itself once it remembers the flow for its port block. Until then `ovs-vswitchd` looks at the packet, and what is too much for it is lost. So a forwarder is slow while many port blocks come into use at once, as after a restart or when another forwarder is lost.
+The kernel passes a packet on by itself once it remembers the flow for its port block. Until then `ovs-vswitchd` looks at the packet, and what is too much for it is lost. So a forwarder is slow while many port blocks come into use at once, as when it starts or comes back. If another one is lost it is less, as routers spread connections, and a busy block has some at each forwarder.
 
 Measured with 100,000 port blocks that all began in the same second, and one CPU for the packets:
 
@@ -257,6 +257,18 @@ Measured with 100,000 port blocks that all began in the same second, and one CPU
 |---|---|---|
 | 3 | 0.7 million | 5 to 10 seconds |
 | 1 | 0.56 million | 40 seconds |
+
+It takes longer while VMs get and give back ports, as Open vSwitch checks all that it remembers after each change. Measured with 200,000 packets a second and one such change a second:
+
+| Port blocks that began at once | CPUs for Open vSwitch and all other programs | Full rate after |
+|---|---|---|
+| 10,000 or 30,000 | 1 | about 10 seconds |
+| 100,000 | 1 | about a minute. Until then a quarter to 43% of the packets were lost, and 61% in the first 5 seconds |
+| 100,000 | 4 | not for good within the minute that we measured: 7% were lost in its second half |
+
+So plan for 30,000 blocks in use at a forwarder. With 100,000 it can lose a part of the packets for a minute or longer, and more CPUs alone do not prevent that. Once all blocks were remembered, 50 changes a second cost nothing, also with 100,000 blocks and one CPU.
+
+Bring forwarders back one after the other, and wait with the next one until the rate is full again: `forwarder_uncached_packets_lost_total` does not grow any more, and `forwarder_cached_flows` stays below its limit, `forwarder_cached_flows_limit`.
 
 With too little CPU, Open vSwitch also lowers the number of flows that the kernel may remember, and raises it again by about 2,000 a second. The [metrics](#dedicated-metrics) show both. If `forwarder_cached_flows` stays at its limit and `forwarder_uncached_packets_lost_total` grows for more than a minute, give the machine more CPUs, or add a forwarder.
 
