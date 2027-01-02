@@ -248,7 +248,7 @@ func (w *ways) reach(want ovnlocal.State) {
 	if want.Public.Host.Number == 0 {
 		return
 	}
-	w.public = nat.Public{Device: ovnlocal.PublicHost, Address: dataplane.PublicAddress(want.Public.Host.Number)}
+	w.public = nat.Public{Address: dataplane.PublicAddress(want.Public.Host.Number), MAC: dataplane.PublicMAC(want.Public.Host.Number)}
 	w.names = map[int32]string{}
 	for _, h := range want.Hosts {
 		if h.ForwarderNumber != 0 && len(h.DroppedFor) == 0 {
@@ -261,36 +261,23 @@ func (w *ways) reach(want ovnlocal.State) {
 
 // lacks is what only the operator can change.
 func (w *ways) lacks() (all []string) {
-	dedicated, v6 := false, false
 	for _, l := range w.leavers {
-		if l.dedicated || l.owns {
-			_, has := l.address(false)
-			dedicated, v6 = true, v6 || has
-		} else if !w.shared && !slices.Contains(all, switchedOff) {
+		if !l.dedicated && !l.owns && !w.shared && !slices.Contains(all, switchedOff) {
 			all = append(all, switchedOff)
 		}
-	}
-	if v6 && w.asked && !w.host.Forwards6 && !w.shared { // else shared NAT says it
-		all = append(all, "the host does not forward IPv6: net.ipv6.conf.all.forwarding is 0")
-	}
-	if dedicated && w.byOne() {
-		all = append(all, "all connections from one address to another go by the same forwarder: net.ipv4.fib_multipath_hash_policy and net.ipv6.fib_multipath_hash_policy are not both 1")
 	}
 	return all
 }
 
-// byOne: this host does not spread the connections of a VM to one destination over the forwarders.
-func (w *ways) byOne() bool { return w.asked && !w.host.ByPort && len(w.forwarders) > 1 }
-
-// leavesBy is for the metrics.
-func (n *Node) leavesBy(w *ways) *wayForwarders {
+// leavesBy are the forwarders by name, and whether each answers, for the metrics.
+func (n *Node) leavesBy(w *ways) map[string]bool {
 	if len(w.forwarders) == 0 {
 		return nil
 	}
-	by := &wayForwarders{answers: map[string]bool{}, byOne: w.byOne()}
+	by := map[string]bool{}
 	for _, f := range w.forwarders {
 		s := n.answers[f]
-		by.answers[w.names[f]] = s != nil && s.ready
+		by[w.names[f]] = s != nil && s.ready
 	}
 	return by
 }

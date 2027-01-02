@@ -59,7 +59,7 @@ func TestMetrics(t *testing.T) {
 	h.opens("4", 1, 40)
 	h.opens("1", 1, 60)
 	h.look(true, now)
-	for reason, want := range map[string]float64{"NoBlock": 1, "NoMoreBlocks": 1, "NoPort": 1, "HostAddress": 0, "NotOffered": 0} {
+	for reason, want := range map[string]float64{"NoBlock": 1, "NoMoreBlocks": 1, "NoPort": 1, "NotOffered": 0} {
 		if got := without(reason); got != want {
 			t.Errorf("%v interfaces lack it for %s, not %v", got, reason, want)
 		}

@@ -9,6 +9,7 @@ package nat
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/bits"
@@ -62,6 +63,8 @@ type Mapping struct {
 	Public bool
 	// In: with a whole address, new connections from outside get in by it, as its VM is here. Those that the VM has go by it in any case.
 	In bool
+	// Local is the number of the address that the interface has on the host itself, if this is a block of the host (Locals). Each From has one.
+	Local int
 }
 
 // Share is that of a block that has so many ports in use for one destination: about as many as are free. One that is older has more in
@@ -92,20 +95,16 @@ type State struct {
 	VPCs     []int
 	Mappings []Mapping
 	// Never are addresses that no VM reaches, whatever AllowPrivate says: those that the hosts have their tunnels at.
-	Never []netip.Addr
-	// Dedicated are those of VPCs that leave by Public, and never by the addresses of the host. Of the others, each Mapping says it (Public), and whatever has a whole
-	// address leaves by Public too.
-	Dedicated []int
-	Public    Public
+	Never  []netip.Addr
+	Public Public
 }
 
-// Public is a device of the host with the forwarders behind it, for VPCs with public addresses of their own (dedicated NAT), and for VMs with a whole one.
-// From there the host takes only answers to their connections, what is for a whole address, and pings to the address of the device.
+// Public is how the host reaches the forwarders, for VPCs with public addresses of their own (dedicated NAT), and for VMs with a whole one.
+// From there the host takes only answers to their connections, what is for a whole address, and pings to its own address there.
 type Public struct {
-	// Device is its name. Empty: there is none, and then those VPCs do not get out. While it is not there yet, they do not either.
-	Device string
-	// Address is the link-local one that the device has.
+	// Address is the link-local one that the host has there, and MAC what the forwarders know it by. Without one those VPCs do not get out.
 	Address netip.Addr
+	MAC     string
 	// Forwarders get what leaves: each of them some of the connections.
 	Forwarders []Forwarder
 }
@@ -120,17 +119,14 @@ type Forwarder struct {
 type Host struct {
 	// Out are the addresses that VMs may leave with.
 	Out []netip.Addr
-	// Own are all addresses of the host, on any interface. A VM with one of them has no way out here.
+	// Own are all addresses of the host, on any interface.
 	Own []netip.Addr
 	// Missing says why Out has none of a family, or nothing.
 	Missing []string
-	// Forwards6: the host passes on packets with IPv6. ByPort: with several forwarders, it goes by the ports of a connection too, and not only by
-	// the addresses.
-	Forwards6, ByPort bool
 }
 
-// ErrNoPort: a VPC has no port here (Port), so nothing comes from it.
-var ErrNoPort = errors.New("a VPC has no port on this host yet")
+// ErrNoPort: something that the VPCs leave by is not there.
+var ErrNoPort = errors.New("the VPCs have no port on this host yet")
 
 // Translator changes the addresses of what leaves the VPCs.
 type Translator interface {
@@ -141,12 +137,12 @@ type Translator interface {
 	// Apply brings the translation to want. After it returned without an error, exactly these Mappings are in effect,
 	// and no connection is left that is not of one of them: those of a VM that is gone have ended. The connections of
 	// the others go on. Whatever is not translated does not leave.
-	// If the port of a VPC is not there (ErrNoPort), all else is done.
+	// With ErrNoPort some of these may not get out yet. But nothing else does, and no other connection is left.
 	Apply(ctx context.Context, want State) error
 	// Busy are those that opened many connections just now, for the size of their blocks. Whoever is not among them has not
 	// used half of its ports since the last Look. It is cheap, and Use is not.
 	Busy(ctx context.Context) ([]From, error)
-	// Use counts the connections, of these or, with nil, of all.
+	// Use counts the connections, of these or, with nil, of all. Then it also ends those that Apply would not leave.
 	Use(ctx context.Context, of []From) (Use, error)
 	// Remove takes away all that Apply made, and ends all connections. The ports of the VPCs may still be there: also then nothing
 	// of a VPC leaves as it is.
@@ -157,12 +153,90 @@ type Translator interface {
 // subnet of a VPC may have these addresses, and dataplane.MAC gives none of these MACs.
 const (
 	RouterMAC, HostMAC = "02:00:00:00:00:01", "02:00:00:00:00:02"
-	Router4, Host4     = "169.254.1.1", "169.254.1.2"
-	Router6, Host6     = "fe80::1", "fe80::2"
+	// These are of devices of the host.
+	LinuxMAC, RefuserMAC = "02:00:00:00:00:10", "02:00:00:00:00:11"
+	Router4, Host4       = "169.254.1.1", "169.254.1.2"
+	Router6, Host6       = "fe80::1", "fe80::2"
 )
 
 // PortPrefix is what the names of the ports begin with that VPCs have towards the host.
 const PortPrefix = "ovnout"
+
+// Locals are what the host itself knows the VMs by that leave with its own addresses. Two VPCs may have the same addresses, and the host and its pods use the same ports. So Open vSwitch gives each
+// of these VMs an address that only it has on this host, and Linux translates that one to a block. They are on no wire.
+type Locals struct{ V4, V6 netip.Prefix }
+
+// DefaultLocals: Calico, Cilium, OVN-Kubernetes, Antrea, Istio, NodeLocal DNS and the metadata services of clouds use other parts of 169.254.0.0/16, and the range for IPv6 is a random
+// one (RFC 4193). Links with BGP may have such addresses as well, so an operator can take others.
+var DefaultLocals = Locals{netip.MustParsePrefix("169.254.128.0/20"), netip.MustParsePrefix("fdc8:6bbb:4fad::/64")}
+
+// localBits is what the numbers need of an address, and lastLocal how many there can be at once. The first address of each range is that of the host.
+const (
+	localBits = 12
+	lastLocal = 1<<localBits - 3
+)
+
+// ParseLocals reads one range of each family.
+func ParseLocals(s string) (l Locals, err error) {
+	all := strings.Split(s, ",")
+	for _, one := range all {
+		p, err := netip.ParsePrefix(one)
+		if err != nil {
+			return l, err
+		}
+		if p.Addr().Is4() {
+			l.V4 = p
+		} else {
+			l.V6 = p
+		}
+	}
+	if len(all) != 2 || !l.V4.IsValid() || !l.V6.IsValid() {
+		return l, fmt.Errorf("%q: it has to be one range of IPv4 and one of IPv6", s)
+	}
+	return l, nil
+}
+
+func (l Locals) check() error {
+	for _, p := range []netip.Prefix{l.V4, l.V6} {
+		a := p.Addr()
+		if !p.IsValid() || p != p.Masked() || a.Is4In6() || a.BitLen()-p.Bits() < localBits || a.IsLoopback() || a.IsMulticast() || a.IsUnspecified() || a.Is6() && a.IsLinkLocalUnicast() {
+			return fmt.Errorf("the range %s for the VMs on the host itself: it has to be a prefix of at least %d addresses, such as %s or %s", p, 1<<localBits, DefaultLocals.V4, DefaultLocals.V6)
+		}
+	}
+	return nil
+}
+
+// Of is the range of a family.
+func (l Locals) Of(v4 bool) netip.Prefix {
+	if v4 {
+		return l.V4
+	}
+	return l.V6
+}
+
+// Has says whether an address is one of these, or the host's own there.
+func (l Locals) Has(a netip.Addr) bool { return l.V4.Contains(a) || l.V6.Contains(a) }
+
+// Address is that with a number, from 1 on. 0 is the host itself.
+func (l Locals) Address(number int, v4 bool) netip.Addr {
+	b := l.Of(v4).Addr().AsSlice()
+	end := b[len(b)-2:]
+	binary.BigEndian.PutUint16(end, binary.BigEndian.Uint16(end)+uint16(number+1)) //nolint:gosec // up to lastLocal
+	a, _ := netip.AddrFromSlice(b)
+	return a
+}
+
+// Number is that of such an address, or 0.
+func (l Locals) Number(a netip.Addr) int {
+	if !l.Has(a) {
+		return 0
+	}
+	b := a.AsSlice()
+	if n := int(binary.BigEndian.Uint16(b[len(b)-2:]))&(1<<localBits-1) - 1; n > 0 && n <= lastLocal && l.Address(n, a.Is4()) == a {
+		return n
+	}
+	return 0
+}
 
 // Port is the name of that of a VPC, by its number.
 func Port(vpc int) string { return fmt.Sprintf("%s%d", PortPrefix, vpc) }
@@ -185,6 +259,8 @@ type Config struct {
 	VMsPerHost int
 	// AllowPrivate are private ranges that VMs may reach.
 	AllowPrivate []netip.Prefix
+	// Locals are only on the host itself. Dedicated NAT needs none, but the device for them is there in any case.
+	Locals Locals
 	// Wait is how long a block is kept from all other interfaces after its VM is gone: a late answer may still come.
 	Wait time.Duration
 	// Idle is for how long an interface has not needed a block before it goes back.
@@ -192,7 +268,7 @@ type Config struct {
 }
 
 // DefaultConfig is that of the chart, without an interface.
-var DefaultConfig = Config{First: 32768, Last: 65535, StartPorts: 64, MaxPorts: 4096, VMsPerHost: 24, Wait: 10 * time.Minute, Idle: 5 * time.Minute}
+var DefaultConfig = Config{First: 32768, Last: 65535, StartPorts: 64, MaxPorts: 4096, VMsPerHost: 24, Wait: 10 * time.Minute, Idle: 5 * time.Minute, Locals: DefaultLocals}
 
 // On says whether VMs get a way out at all.
 func (c Config) On() bool { return c.Interface != "" }
@@ -231,6 +307,7 @@ func (c Config) Check() error {
 			errs = append(errs, fmt.Errorf("the private range %s: it has to be within one of %s", p, private))
 		}
 	}
+	errs = append(errs, c.Locals.check())
 	if !c.On() {
 		return errors.Join(errs...)
 	}

@@ -134,7 +134,7 @@ func (n *Node) beginWays(ctx context.Context, want *ovnlocal.State, says *v1alph
 		return w
 	}
 	w.reach(*want)
-	w.on = w.shared || w.public.Device != "" || len(had.open()) > 0 || slices.ContainsFunc(w.leavers, func(l *leaver) bool { return l.dedicated || l.owns })
+	w.on = w.shared || w.public.MAC != "" || len(had.open()) > 0 || slices.ContainsFunc(w.leavers, func(l *leaver) bool { return l.dedicated || l.owns })
 	if w.err = n.giveWays(ctx, *want, says, w); w.err != nil {
 		n.unsure = true
 	} else if w.on {
@@ -213,16 +213,20 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 			if err := t.Remove(ctx); err != nil {
 				return err
 			}
+			if now, err = uptime(); err != nil { // the wait begins now, not before that
+				return err
+			}
 			r.Release(now, func(nat.Lease) bool { return false })
 			r.Forget(func(types.UID) bool { return false })
-			n.waysKnown, n.way = true, nil
 		}
 		if r.Expire(now, n.cfg.NAT.Wait); r.Empty() {
 			r = nil
 		}
-		err := n.keepWays(r, next)
-		w.ports = err == nil && says != nil
-		return err
+		if err := n.keepWays(r, next); err != nil {
+			return err // the next pass does all of that again
+		}
+		n.waysKnown, n.way, w.ports = true, nil, says != nil
+		return nil
 	}
 	if w.host, err = t.Host(ctx); err != nil {
 		return err
@@ -234,7 +238,7 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		}
 	}
 
-	// First what goes: those that have no port here any more, or whose block or own address is one that the host lost or got, and the pieces that
+	// First what goes: those that have no port here any more, or whose block is of an address that the host lost, and the pieces that
 	// the provider took.
 	mine := map[string]*leaver{}
 	for _, l := range w.leavers {
@@ -246,8 +250,8 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		if of == nil || of.isolated || of.coming || !w.shared || !slices.Contains(w.host.Own, l.Address) {
 			return false
 		}
-		a, has := of.address(l.Address.Is4())
-		return has && !slices.Contains(w.host.Own, a)
+		_, has := of.address(l.Address.Is4())
+		return has
 	}
 	kept := p.both(next)
 	if first || p != nil && len(kept) < len(p.Open) || slices.ContainsFunc(r.Taken(), func(l nat.Lease) bool { return !stays(l) }) {
@@ -282,8 +286,11 @@ func (n *Node) giveWays(ctx context.Context, want ovnlocal.State, says *v1alpha1
 		}
 	}
 	err = n.keepWays(r, next)
-	if opened := slices.ContainsFunc(next.open(), func(x piece) bool { return !slices.Contains(p.open(), x) }); err == nil && opened && n.way != nil {
-		// OVN needs about a second to confirm a pass, and a VM that is here already does not wait for that. From one that is new to OVN nothing comes yet.
+	opened := slices.ContainsFunc(next.open(), func(x piece) bool { return !slices.Contains(p.open(), x) })
+	left := n.way != nil && slices.ContainsFunc(n.way.forwarders, func(f int32) bool { return !slices.Contains(w.forwarders, f) })
+	if err == nil && n.way != nil && (opened || left) {
+		// OVN needs about a second to confirm a pass, and a VM that is here already does not wait for that: neither for its ports, nor to hear that the last forwarder is gone.
+		// From one that is new to OVN nothing comes yet.
 		if err = t.Apply(ctx, n.translation(r, next.open(), w)); errors.Is(err, nat.ErrNoPort) {
 			err = nil
 		}
@@ -330,8 +337,8 @@ func (n *Node) firstBlocks(r *nat.Record, w *ways) (got bool) {
 	for _, v4 := range []bool{true, false} {
 		room := n.cfg.NAT.Room(w.host.Out, v4)
 		for _, l := range w.leavers {
-			a, has := l.address(v4)
-			if !has || l.dedicated || l.isolated || l.coming || w.own[side{l.attachment, v4}] || slices.Contains(w.host.Own, a) || len(sides[side{l.attachment, v4}]) > 0 || len(room) == 0 || !r.Number(l.vpc) {
+			_, has := l.address(v4)
+			if !has || l.dedicated || l.isolated || l.coming || w.own[side{l.attachment, v4}] || len(sides[side{l.attachment, v4}]) > 0 || len(room) == 0 || !r.Number(l.vpc) {
 				continue
 			}
 			if _, ok := r.Give(room, n.cfg.NAT.StartPorts, l.owner()); ok {
@@ -363,7 +370,7 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 	for _, l := range w.leavers {
 		of[l.attachment] = l
 	}
-	has := map[int]bool{} // and whether nothing of it leaves by the host
+	has := map[int]bool{} // the VPCs
 	// An address of a VPC has one VM. If the provider ever gives it to two, only the first one counts: with blocks of both for one
 	// address, the connections of each would be wrong for the other.
 	whose := map[nat.From]string{}
@@ -381,10 +388,9 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 				return
 			}
 			twice[l.Address] = l.Whole()
-			never, seen := has[vpc]
-			has[vpc], whose[from] = (i.dedicated || i.isolated) && (never || !seen) && public, l.Attachment
+			has[vpc], whose[from] = true, l.Attachment
 			rests := l.Rests || public && !l.Whole() && !i.dedicated // the last connections of before
-			s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: rests, Share: n.shares[l.Block], Public: public, In: in})
+			s.Mappings = append(s.Mappings, nat.Mapping{VPC: vpc, Inner: a, Block: l.Block, Rests: rests, Share: n.shares[l.Block], Public: public, In: in, Local: l.Local})
 		}
 	}
 	for _, l := range r.Taken() {
@@ -393,27 +399,12 @@ func (n *Node) translation(r *nat.Record, open []piece, w *ways) nat.State {
 	// Whole ones first: if they are two, or there are ports of the same address, the first one counts.
 	slices.SortStableFunc(open, func(a, b piece) int { return cmp.Compare(b.Ports, a.Ports) })
 	for _, p := range open {
-		// A VM with an address of the host keeps its pieces, and does not get out while the host has that address.
-		if l, ok := p.lease(); ok && !w.hosts(of[l.Attachment], l.Address.Is4()) {
+		if l, ok := p.lease(); ok {
 			add(l, true, l.Whole() && !p.Coming)
 		}
 	}
 	s.VPCs = slices.Sorted(maps.Keys(has))
-	for _, v := range s.VPCs {
-		if has[v] {
-			s.Dedicated = append(s.Dedicated, v)
-		}
-	}
 	return s
-}
-
-// hosts says whether the address of an interface is also one of the host.
-func (w *ways) hosts(l *leaver, v4 bool) bool {
-	if l == nil {
-		return false
-	}
-	a, has := l.address(v4)
-	return has && slices.Contains(w.host.Own, a)
 }
 
 // keepWays writes the record. It keeps copies: the caller goes on with r and p, and what it changes then has to be written too.
@@ -462,7 +453,7 @@ func (n *Node) finishWays(ctx context.Context, w *ways) {
 const switchedOff = "it is switched off"
 
 // tellWays has the host say it, if it is new.
-func (n *Node) tellWays(says *v1alpha1.WayOutStatus, counts []wayCounts, needs []v1alpha1.PortsNeed, by *wayForwarders) {
+func (n *Node) tellWays(says *v1alpha1.WayOutStatus, counts []wayCounts, needs []v1alpha1.PortsNeed, by map[string]bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.counts, n.by = counts, by
@@ -520,12 +511,8 @@ func (n *Node) sayWays(r *nat.Record, p *ports, w *ways) (says *v1alpha1.WayOutS
 			return "" // it is meant to have none
 		case !w.asked && len(has[s]) == 0:
 			return "" // nobody knows what the host has
-		case w.hosts(l, v4):
-			return v1alpha1.WayOutHostAddress
 		case l.dedicated && !w.own[s] && slices.ContainsFunc(has[s], func(l nat.Lease) bool { return !l.Rests }):
 			return n.looked[s].lacks // it has no piece yet, and goes on by the host until then
-		case byForwarder && !v4 && !w.host.Forwards6:
-			return v1alpha1.WayOutNotOffered
 		case byForwarder && len(w.forwarders) == 0:
 			return v1alpha1.WayOutNoForwarder
 		case w.own[s]:

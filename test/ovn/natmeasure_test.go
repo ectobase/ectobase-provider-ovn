@@ -175,8 +175,8 @@ func TestMeasureWayOut(t *testing.T) {
 			six := block
 			six.Address = publicOf("h2", false)
 			number := 1 + i%10
-			s.Mappings = append(s.Mappings, nat.Mapping{VPC: number, Inner: netip.AddrFrom4([4]byte{10, 0, 1, byte(i / 10)}), Block: block},
-				nat.Mapping{VPC: number, Inner: netip.MustParseAddr(fmt.Sprintf("fd00::%x", i/10)), Block: six})
+			s.Mappings = append(s.Mappings, nat.Mapping{VPC: number, Inner: netip.AddrFrom4([4]byte{10, 0, 1, byte(i / 10)}), Block: block, Local: i + 1},
+				nat.Mapping{VPC: number, Inner: netip.MustParseAddr(fmt.Sprintf("fd00::%x", i/10)), Block: six, Local: i + 1})
 			if i < 10 {
 				s.VPCs = append(s.VPCs, number)
 			}

@@ -26,9 +26,9 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
-	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/vswitch"
 )
 
 // The addresses that the forwarders pass on. The outside sends them to all that announce them.
@@ -85,6 +85,7 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 			}
 		})
 	}
+	joined(t, w.host)
 	run(t, "ip", "-n", w.host, "link", "set", "pub0", "up")
 	run(t, "ip", "-n", w.host, "addr", "replace", dataplane.PublicAddress(w.number).String()+"/64", "dev", "pub0", "nodad")
 	on(t, w.host, "sysctl", "-qw", "net.ipv4.conf.pub0.rp_filter=2", "net.ipv4.tcp_max_tw_buckets=0")
@@ -93,6 +94,13 @@ func newForwarderWorld(t *testing.T, edges ...string) *forwarderWorld {
 			"net.ipv4.fwmark_reflect=0", "net.ipv6.fwmark_reflect=0", inboundIs+"=0") // as on a router
 	}
 	return w
+}
+
+// joined has Linux of a host send to the forwarders by pub0 whatever it likes, where no agent writes the flows.
+func joined(t *testing.T, h string) {
+	t.Helper()
+	on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-nat", "in_port=1003,actions=output:1004")
+	on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-nat", "in_port=1004,actions=output:1003")
 }
 
 // hostTable is the routing table of a host for what goes to forwarders.
@@ -518,19 +526,19 @@ func TestHostAndForwarder(t *testing.T) {
 	g.place()
 	w.ways[w.host] = map[types.UID]int{"a": 1}
 	w.apply()
-	translator := &linux.Translator{Config: nat.DefaultConfig, SysctlDir: "/proc/sys/net"}
+	translator := translatorOn(t, w.host, nat.DefaultConfig)
 	t.Cleanup(func() { must(t, in(w.host, func() error { return translator.Remove(w.ctx()) })) })
 	b4 := nat.Block{Address: public4, First: 1024, Last: 1087}
 	b6 := b4
 	b6.Address = public6
 	by := func(edges ...string) { // the VM sends by these
 		t.Helper()
-		public := nat.Public{Device: "pub0", Address: dataplane.PublicAddress(w.number)}
+		public := nat.Public{MAC: dataplane.PublicMAC(w.number), Address: dataplane.PublicAddress(w.number)}
 		for _, e := range edges {
 			public.Forwarders = append(public.Forwarders, nat.Forwarder{Address: dataplane.PublicAddress(portOf[e]), MAC: dataplane.PublicMAC(portOf[e])})
 		}
 		must(t, in(w.host, func() error {
-			return translator.Apply(w.ctx(), nat.State{VPCs: []int{1}, Dedicated: []int{1}, Public: public, Mappings: []nat.Mapping{{VPC: 1, Inner: g.v4, Block: b4}, {VPC: 1, Inner: g.v6, Block: b6}}})
+			return translator.Apply(w.ctx(), nat.State{VPCs: []int{1}, Public: public, Mappings: []nat.Mapping{{VPC: 1, Inner: g.v4, Block: b4, Public: true}, {VPC: 1, Inner: g.v6, Block: b6, Public: true}}})
 		}))
 	}
 	by() // without the first rules, pub0 takes nothing from a forwarder
@@ -586,24 +594,6 @@ func TestHostAndForwarder(t *testing.T) {
 	}
 
 	t.Run("out by both", func(t *testing.T) {
-		policies := []string{"net.ipv4.fib_multipath_hash_policy", "net.ipv6.fib_multipath_hash_policy"}
-		spreads := func(want bool) {
-			t.Helper()
-			must(t, in(w.host, func() error {
-				if h, err := translator.Host(w.ctx()); err != nil || h.ByPort != want {
-					t.Errorf("it says that it spreads connections: %v, %v", h.ByPort, err)
-				}
-				return nil
-			}))
-		}
-		for _, p := range policies {
-			on(t, w.host, "sysctl", "-qw", p+"=0")
-		}
-		spreads(false)
-		for _, p := range policies {
-			on(t, w.host, "sysctl", "-qw", p+"=1")
-		}
-		spreads(true)
 		by("h1", "h2")
 		routes(t, "h2")
 		for _, server := range []netip.Addr{server4, server6} {
@@ -627,10 +617,8 @@ func TestHostAndForwarder(t *testing.T) {
 			// One of them is left out: its connections go on by the other one.
 			for _, left := range []string{"h2", "h1"} {
 				by(left)
-				for _, f := range []string{"-4", "-6"} {
-					if got := on(t, w.host, "sh", "-c", "ip "+f+" route show table all | grep default | grep -o \"via.*pub0\""); strings.Count(got, "pub0") != 1 || !strings.Contains(got, dataplane.PublicAddress(portOf[left]).String()) {
-						t.Errorf("only %s is left, and the routes are %s", left, got)
-					}
+				if got := on(t, w.host, "ovs-ofctl", "-O", "OpenFlow15", "dump-groups", "br-nat"); strings.Count(got, "bucket=") != 1 || !strings.Contains(got, dataplane.PublicMAC(portOf[left])) {
+					t.Errorf("only %s is left, and the groups are %s", left, got)
 				}
 				w.edge = map[string]string{"h1": "h2", "h2": "h1"}[left]
 				other := w.passes(true)
@@ -644,6 +632,8 @@ func TestHostAndForwarder(t *testing.T) {
 			hangUp(all)
 		}
 		by()
+		// Apply does not wait for the kernel here, as no address gets another owner. Until the two rounds are over, a SYN can still go the old way, or be lost in the middle of it.
+		must(t, vswitch.Rounds(w.ctx(), "/run/lab/hosts/"+w.host))
 		if err := g.refusal(netip.AddrPortFrom(server4, 7)); !errors.Is(err, syscall.ECONNREFUSED) {
 			t.Errorf("without a forwarder the VM hears %v", err)
 		}

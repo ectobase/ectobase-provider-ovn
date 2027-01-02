@@ -6,6 +6,7 @@ package vswitch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -43,6 +44,18 @@ func Control(ctx context.Context, dir, program, command string, args ...string) 
 		return "", fmt.Errorf("%s: %v", command, answer.Error)
 	}
 	return answer.Result, nil
+}
+
+// Run names the run of ovs-vswitchd that is there, or is "" without one. Another one wrote its pid file anew, but in a container it may have the same pid.
+func Run(dir string) (string, error) {
+	f, err := os.Stat(filepath.Join(dir, "ovs-vswitchd.pid"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return f.ModTime().String(), nil
 }
 
 // Cache is what the kernel remembers of the flows, for all bridges of the machine together.

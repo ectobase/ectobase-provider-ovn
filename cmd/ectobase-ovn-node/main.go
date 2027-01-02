@@ -41,7 +41,7 @@ import (
 	recordv1alpha1 "github.com/ectobase/ectobase-provider-ovn/api/record/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/forward"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
-	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/linux"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/nat/ovs"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/node"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
@@ -60,6 +60,7 @@ type options struct {
 	limits        node.Limits
 	probes        node.Probes
 	nat           nat.Config
+	natLimits     ovs.Limits
 	level         slog.Level
 	metrics       string
 }
@@ -136,6 +137,13 @@ func parse(args []string) (*options, error) {
 	fs.IntVar(&o.nat.MaxPorts, "nat-max-ports", o.nat.MaxPorts, "How many of them each interface of a VM can have at most: a power of two, up to 32768. It can have as many connections to one destination.")
 	fs.IntVar(&o.nat.VMsPerHost, "nat-vms-per-host", o.nat.VMsPerHost, "How many interfaces have to get out. With fewer blocks of ports than that, none does, and the HostState says which values would fit.")
 	prefixes(&o.nat.AllowPrivate, "nat-allow-private", "Private ranges that VMs may reach by it: prefixes, separated by commas. Never the hosts themselves. Default: none.")
+	fs.Func("nat-local-ranges", fmt.Sprintf("Addresses that VMs have on the host itself when they leave by --nat-interface: one range of IPv4 and one of IPv6, separated by a comma, each of at least 4096 addresses. They are on no wire, and nothing else of the host may use them. With a change, the open connections of these VMs end. Default: %s,%s.", o.nat.Locals.V4, o.nat.Locals.V6), func(s string) (err error) {
+		o.nat.Locals, err = nat.ParseLocals(s)
+		return err
+	})
+	o.natLimits = ovs.DefaultLimits
+	fs.IntVar(&o.natLimits.Pings, "nat-pings", o.natLimits.Pings, "How many pings a second this host takes for its VMs by public addresses that several VMs share. The agent looks at each of these itself, and so at the errors of --nat-icmp-errors. What is above is dropped. At least 1.")
+	fs.IntVar(&o.natLimits.Errors, "nat-icmp-errors", o.natLimits.Errors, "How many ICMP errors a second this host takes by those addresses, such as that a packet is too large. At least 1.")
 	fs.DurationVar(&o.nat.Wait, "nat-wait", o.nat.Wait, "For how long nobody else gets the ports of a VM that is gone, as late answers may come for it.")
 	fs.DurationVar(&o.nat.Idle, "nat-idle", o.nat.Idle, "For how long a VM has not needed some of its ports before they go back to the host.")
 	fs.StringVar(&o.metrics, "metrics-bind-address", "0", "Address of the metrics; 0 turns them off.")
@@ -174,6 +182,9 @@ func parse(args []string) (*options, error) {
 	}
 	if err := o.limits.Check(); err != nil {
 		return nil, fmt.Errorf("--vm-bandwidth-*, --vm-packets-* or --vm-connections-*: %w", err)
+	}
+	if err := o.natLimits.Check(); err != nil {
+		return nil, fmt.Errorf("--nat-pings or --nat-icmp-errors: %w", err)
 	}
 	if err := o.forwarder.limits.Check(); err != nil {
 		return nil, fmt.Errorf("--forwarder-pings-per-address, --forwarder-pings or --forwarder-icmp-errors: %w", err)
@@ -224,7 +235,7 @@ func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Lo
 		},
 		Connections: func() (int, int, error) { return node.Connections(o.sysctl) },
 		Filled:      o.filled,
-		NAT:         o.nat, Translator: &linux.Translator{Config: o.nat, SysctlDir: o.sysctl},
+		NAT:         o.nat, Translator: &ovs.Translator{Config: o.nat, SysctlDir: o.sysctl, RunDir: o.ovn.RunDir, Limits: o.natLimits, Log: log.WithName("nat")},
 		Look:     forward.Forwarders,
 		Renew:    o.renew,
 		Patience: o.patience,
@@ -236,9 +247,13 @@ func (o *options) hostConfig(api client.WithWatch, connect connects, log logr.Lo
 
 // forwarderConfig is for the agent of a forwarder. n is that of the host, if the machine is one too.
 func (o *options) forwarderConfig(api, ask client.WithWatch, connect connects, n *node.Node, log logr.Logger) node.ForwarderConfig {
+	edge := &forward.Linux{SysctlDir: o.sysctl, RunDir: o.ovn.RunDir, VRF: o.forwarder.vrf, Limits: o.forwarder.limits, Log: log.WithName("forwarder")}
+	if n != nil && o.nat.On() {
+		edge.FirstNAT, edge.LastNAT = o.nat.First, o.nat.Last
+	}
 	c := node.ForwarderConfig{
 		Name: o.forwarder.name, API: api, Ask: ask, CertFile: o.forwarder.cert,
-		Edge:     &forward.Linux{SysctlDir: o.sysctl, RunDir: o.ovn.RunDir, VRF: o.forwarder.vrf, Limits: o.forwarder.limits, Log: log.WithName("forwarder")},
+		Edge:     edge,
 		Connect:  connect,
 		Node:     n,
 		Patience: o.patience,

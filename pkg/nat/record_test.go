@@ -5,6 +5,7 @@ package nat
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -666,5 +667,76 @@ func TestConfig(t *testing.T) {
 	good.AllowPrivate = append(prefixes("10.1.0.0/16"), prefixes("fd00:1::/32")...)
 	if err := good.Check(); err != nil {
 		t.Error(err)
+	}
+}
+
+// Each interface has one number on the host, for all its blocks of both families. Nobody else gets it while a block of it waits, and then the others come first.
+func TestLocal(t *testing.T) {
+	r := &Record{}
+	four, six := []Block{{netip.MustParseAddr("203.0.113.1"), 32768, 65535}}, []Block{{netip.MustParseAddr("2001:db8::1"), 32768, 65535}}
+	a, b := Owner{VPC: "v", Interface: "a", Attachment: "a1"}, Owner{VPC: "v", Interface: "b", Attachment: "b1"}
+	numbers := func(attachment string) (all []int) {
+		for _, l := range r.Leases {
+			if l.Attachment == attachment {
+				all = append(all, l.Local)
+			}
+		}
+		return all
+	}
+	for _, who := range []Owner{a, b, a} {
+		if _, ok := r.Give(four, 64, who); !ok {
+			t.Fatal("there is no block")
+		}
+	}
+	r.Give(six, 64, a)
+	if x, y := numbers("a1"), numbers("b1"); !slices.Equal(x, []int{1, 1, 1}) || !slices.Equal(y, []int{2}) {
+		t.Errorf("the numbers of a are %v, and those of b %v", x, y)
+	}
+	r.Release(time.Minute, func(l Lease) bool { return l.Attachment != "a1" })
+	c := Owner{VPC: "v", Interface: "c", Attachment: "c1"}
+	r.Give(four, 64, c)
+	again := a
+	again.Attachment = "a2"
+	r.Give(four, 64, again)
+	if x, y := numbers("c1"), numbers("a2"); !slices.Equal(x, []int{3}) || !slices.Equal(y, []int{1}) {
+		t.Errorf("a waits, and c has %v. a starts again and has %v", x, y)
+	}
+	r.Release(time.Minute, func(Lease) bool { return false })
+	r.Expire(time.Hour, time.Minute)
+	r.Give(four, 64, c)
+	if x := numbers("c1"); !slices.Equal(x, []int{4}) {
+		t.Errorf("a number that somebody just had is given out again: %v", x)
+	}
+	r.LastLocal = lastLocal
+	r.Give(four, 64, a)
+	if x := numbers("a1"); !slices.Equal(x, []int{1}) {
+		t.Errorf("after the last number comes %v", x)
+	}
+}
+
+func TestLocals(t *testing.T) {
+	for _, s := range []string{"169.254.128.0/20,fdc8:6bbb:4fad::/64", "fd00:1::ab:0/112,100.64.0.0/16"} {
+		l, err := ParseLocals(s)
+		if err := errors.Join(err, l.check()); err != nil {
+			t.Error(err)
+		}
+		for _, n := range []int{1, 255, 256, lastLocal} {
+			for _, v4 := range []bool{true, false} {
+				if a := l.Address(n, v4); l.Number(a) != n || !l.Has(a) {
+					t.Errorf("%s: %d is %s, and that is %d", s, n, a, l.Number(a))
+				}
+			}
+		}
+	}
+	for _, s := range []string{"", "x", "169.254.128.0/20", "169.254.128.0/20,169.254.0.0/20", "169.254.128.0/20,fd00::/64,fd01::/64", "169.254.128.0/21,fd00::/64", "169.254.128.1/20,fd00::/64",
+		"169.254.128.0/20,fd00::/117", "127.0.0.0/8,fd00::/64", "169.254.128.0/20,fe80::/64", "169.254.128.0/20,::ffff:10.0.0.0/112"} {
+		if l, err := ParseLocals(s); err == nil && l.check() == nil {
+			t.Errorf("%q is taken as %v", s, l)
+		}
+	}
+	for _, s := range []string{"169.254.128.0", "169.254.128.1", "169.254.144.3", "169.254.1.1", "fdc8:6bbb:4fad::1", "fdc8:6bbb:4fad::1:3", "10.0.0.5"} {
+		if n := DefaultLocals.Number(netip.MustParseAddr(s)); n != 0 {
+			t.Errorf("%s has the number %d", s, n)
+		}
 	}
 }

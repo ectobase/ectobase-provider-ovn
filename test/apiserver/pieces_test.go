@@ -30,7 +30,7 @@ type fakeNAT struct {
 }
 
 func (f *fakeNAT) Host(context.Context) (nat.Host, error) {
-	return nat.Host{Forwards6: true, ByPort: true}, nil
+	return nat.Host{}, nil
 }
 
 func (f *fakeNAT) Found(context.Context) ([]nat.Block, bool, error) { return nil, false, nil }

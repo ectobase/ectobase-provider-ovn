@@ -9,6 +9,8 @@ import (
 	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 )
 
@@ -29,11 +31,12 @@ func TestPublic(t *testing.T) {
 		devices    []string
 	}{
 		{"it takes no part", "a.h1", Public{}, nil, nil},
-		{"a host has only the forwarders", "a.h1", Public{Host: host}, []string{"edge-a.h2", "edge-edge", "pub-a.h1"}, []string{"pub0"}},
+		{"a host has only the forwarders", "a.h1", Public{Host: host}, []string{"edge-a.h2", "edge-edge", "pub-a.h1"}, []string{"nat-to-public", "nat0", "pub0", "public-to-nat", "refuse0"}},
 		{"a forwarder has only the hosts", "edge", Public{Forwarder: forwarder}, []string{"edge-edge", "pub-a.h1", "pub-a.h2"}, []string{"edge-to-ovn", "edge0", "ovn-to-edge"}},
-		{"both", "a.h2", Public{Host: PublicPort{3, 1422}, Forwarder: PublicPort{4, 1422}}, []string{"edge-a.h2", "edge-edge", "pub-a.h1", "pub-a.h2"}, []string{"edge-to-ovn", "edge0", "ovn-to-edge", "pub0"}},
+		{"both", "a.h2", Public{Host: PublicPort{3, 1422}, Forwarder: PublicPort{4, 1422}}, []string{"edge-a.h2", "edge-edge", "pub-a.h1", "pub-a.h2"}, []string{"edge-to-ovn", "edge0", "nat-to-public", "nat0", "ovn-to-edge", "pub0", "public-to-nat", "refuse0"}},
 	} {
-		rows, devices := publicRows(c.self, State{Hosts: hosts, Public: c.public})
+		s := State{Hosts: hosts, Public: c.public}
+		rows, devices := publicRows(c.self, s), devicesOf(c.self, s)
 		var ports []string
 		if rows != nil {
 			ports = slices.Sorted(maps.Keys(rows.ports))
@@ -46,7 +49,10 @@ func TestPublic(t *testing.T) {
 		}
 	}
 
-	rows, devices := publicRows("a.h1", State{Hosts: hosts, Public: Public{Host: host}})
+	s := State{Hosts: hosts, Public: Public{Host: host}, VPCs: map[types.UID]VPC{
+		"v": {VPCStateSpec: v1alpha1.VPCStateSpec{MTU: 1400}, WayOut: 7}, "same": {VPCStateSpec: v1alpha1.VPCStateSpec{MTU: 1422}, WayOut: 8}, "closed": {VPCStateSpec: v1alpha1.VPCStateSpec{MTU: 1300}},
+	}}
+	rows, devices := publicRows("a.h1", s), devicesOf("a.h1", s)
 	for _, want := range []*logicalSwitchPort{
 		{Name: "pub-a.h1", Addresses: []string{"02:ff:00:00:00:02 fe80::ff:ff:fe00:2"}, Options: map[string]string{"requested-tnl-key": "2", "requested-chassis": "a.h1"}},
 		{Name: "edge-edge", Type: "remote", Addresses: []string{"02:ff:00:00:01:2c fe80::ff:ff:fe00:12c"},
@@ -56,10 +62,28 @@ func TestPublic(t *testing.T) {
 			t.Errorf("%+v, not\n%+v", got, want)
 		}
 	}
-	if d := devices["pub0"]; d.Type != "internal" || *d.MAC != "02:ff:00:00:00:02" || *d.MTU != 1422 || d.ExternalIDs["iface-id"] != "pub-a.h1" {
+	if d := devices["pub0"]; d.bridge != "br-nat" || d.Type != "internal" || *d.MAC != "02:ff:00:00:00:02" || *d.MTU != 1422 || d.ExternalIDs["iface-id"] != "" {
 		t.Errorf("the device is %+v", d)
 	}
-	_, devices = publicRows("edge", State{Hosts: hosts, Public: Public{Forwarder: forwarder}})
+	for a, b := range map[string]struct {
+		peer, port string
+		number     int
+	}{"nat-to-public": {"public-to-nat", "pub-a.h1", 1004}, "nat7-out": {"ovnout7", "host-out-v", 7}} {
+		if x, y := devices[a], devices[b.peer]; x.bridge != "br-nat" || *x.Number != b.number || x.Options["peer"] != b.peer || y.bridge != "br-int" || y.Options["peer"] != a || y.ExternalIDs["iface-id"] != b.port {
+			t.Errorf("%s is %+v, and its other end %+v", a, x, y)
+		}
+	}
+	// Only the router of the VPC with the smaller MTU has to look.
+	for id, v := range narrow(s) {
+		r, err := rowsOf("a.h1", id, VPC{VPCStateSpec: v1alpha1.VPCStateSpec{MTU: v.MTU, Subnets: []subnet{{UID: "s", IPv4: "10.0.1.0/24"}}}, WayOut: v.WayOut, arrives: v.arrives}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.routerPorts[routerPortName("s")].Options["gateway_mtu"]; got != map[types.UID]string{"v": "1400"}[id] {
+			t.Errorf("the router of %s takes packets up to %q", id, got)
+		}
+	}
+	devices = devicesOf("edge", State{Hosts: hosts, Public: Public{Forwarder: forwarder}})
 	if d := devices["edge0"]; d.bridge != "br-edge" || *d.Number != 2 || *d.MAC != "02:ff:00:00:01:2c" || d.ExternalIDs["iface-id"] != "" {
 		t.Errorf("edge0 is %+v", d)
 	}

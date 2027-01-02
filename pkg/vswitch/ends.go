@@ -8,10 +8,11 @@ import (
 	"net/netip"
 )
 
-// Ends are the two sides of a packet: addresses and ports.
+// Ends are the two sides of a packet: addresses and ports. Protocol is that of the connection that it belongs to, so with an error that of the packet inside.
 type Ends struct {
 	Source, Destination         netip.Addr
 	SourcePort, DestinationPort uint16
+	Protocol                    uint8
 }
 
 // ICMPEnds are those of a ping or an ICMP error, from its Ethernet header on. A flow cannot find the ports of these: with a ping both are its ID, and with an error
@@ -30,6 +31,7 @@ func ICMPEnds(packet []byte) (e Ends, ok bool) {
 	if len(b) < 8 || outer.protocol != icmpOf(e.Source) {
 		return e, false
 	}
+	e.Protocol = outer.protocol
 	switch what(e.Source, b[0]) {
 	case ping:
 		e.SourcePort = binary.BigEndian.Uint16(b[4:])
@@ -40,6 +42,7 @@ func ICMPEnds(packet []byte) (e Ends, ok bool) {
 		if !ok || len(inner.body) < 8 || inner.source.Is4() != e.Source.Is4() {
 			return e, false
 		}
+		e.Protocol = inner.protocol
 		switch inner.protocol {
 		case TCP, UDP:
 			e.SourcePort, e.DestinationPort = binary.BigEndian.Uint16(inner.body[2:]), binary.BigEndian.Uint16(inner.body)

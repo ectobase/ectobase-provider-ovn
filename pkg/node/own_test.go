@@ -4,7 +4,6 @@
 package node
 
 import (
-	"net/netip"
 	"testing"
 	"time"
 
@@ -56,7 +55,7 @@ func TestOwnAddress(t *testing.T) {
 		says, want := h.pass()
 		h.translatedNow("it is given", x)
 		h.gets("it is given", a, true)
-		if len(h.wants.Dedicated) != 1 || want.VPCs["v"].WayOut == 0 || want.Public.Host.Number == 0 || len(says.Without) > 0 {
+		if len(never(h.wants)) != 1 || want.VPCs["v"].WayOut == 0 || want.Public.Host.Number == 0 || len(says.Without) > 0 {
 			t.Errorf("the translator hears %+v, the VPC has the port %d, and the host %+v, and says %+v", h.wants, want.VPCs["v"].WayOut, want.Public.Host, says)
 		}
 		h.gives(is(x, v1alpha1.PieceClosing))
@@ -76,7 +75,7 @@ func TestOwnAddress(t *testing.T) {
 		now := time.Now()
 		h.gives(x)
 		h.has("1", "2")
-		if len(h.open) != 1 || len(h.wants.Dedicated) != 0 || len(h.rules) != 3 {
+		if len(h.open) != 1 || len(never(h.wants)) != 0 || len(h.rules) != 3 {
 			t.Errorf("it is given: the connections are %v, and the translator hears %+v", h.open, h.wants)
 		}
 		h.gets("it is given", a, true)
@@ -222,9 +221,6 @@ func TestOwnAddressOfTwo(t *testing.T) {
 	h.says.Restored = true
 	h.translated("after a restore", wholeOf(a, 1, "i-1"))
 
-	h.own = []netip.Addr{netip.MustParseAddr("10.0.0.5")}
-	h.translated("the host has the address of the VM")
-	h.own = nil
 	h.restart()
 	h.translated("the agent starts again", wholeOf(a, 1, "i-1"))
 	if (nat.Block{Last: 65535}).Size() != int(dataplane.AllPorts) {

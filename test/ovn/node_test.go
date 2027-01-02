@@ -274,15 +274,17 @@ func (a *agent) clean() {
 		output("ip", "-n", a.host, "link", "del", tap)
 	}
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-nat")
+	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "netdev", "ectobase-nat")
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-tunnels")
 	output("ip", "netns", "exec", a.host, "nft", "delete", "table", "inet", "ectobase-forwarder")
+	output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-br", ovnlocal.NATBridge, "--", "--if-exists", "del-br", ovnlocal.ForwarderBridge)
 	for _, port := range a.ports() {
-		if strings.HasPrefix(port, nat.PortPrefix) || port == ovnlocal.PublicHost || port == ovnlocal.PublicForwarder {
+		if strings.HasPrefix(port, nat.PortPrefix) || port == "public-to-nat" || port == "ovn-to-edge" {
 			output("lab", "on", a.host, "ovs-vsctl", "--if-exists", "del-port", "br-int", port)
 		}
 	}
 	for _, family := range []string{"-4", "-6"} {
-		for _, pref := range []string{"90", "91", "92", "93", "94"} {
+		for _, pref := range []string{"94"} {
 			for exec.Command("ip", "-n", a.host, family, "rule", "del", "pref", pref).Run() == nil {
 			}
 		}

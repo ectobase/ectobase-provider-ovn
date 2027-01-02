@@ -370,7 +370,6 @@ var wayOutSays = map[dataplanev1alpha1.WayOutReason]string{
 	dataplanev1alpha1.WayOutNoBlock:      "there are no ports left for its %s address. It gets some as soon as those of others are free",
 	dataplanev1alpha1.WayOutNoMoreBlocks: "it needs more ports for its %s address than it has, for one destination, and there are none left. It gets some as soon as those of others are free. Until then new connections to that may get no answer",
 	dataplanev1alpha1.WayOutNoPort:       "it has as many ports for its %s address as one can get, and nearly all are in use for one destination. New connections to that may get no answer until others end",
-	dataplanev1alpha1.WayOutHostAddress:  "its %s address is also one of the host, so it has no way out there",
 	dataplanev1alpha1.WayOutNoForwarder:  "there is no forwarder that passes on what comes from its %s address. That is up to the operator",
 	dataplanev1alpha1.WayOutNotOffered:   "the host offers no way out for its %s address. That is up to the operator",
 }

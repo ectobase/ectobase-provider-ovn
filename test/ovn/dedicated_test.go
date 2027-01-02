@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
+	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
 
 // Dedicated NAT with the real agents of a host and of a forwarder. The test is the controller, and writes HostPorts.
@@ -67,6 +69,7 @@ func (w *edgeWorld) hostPorts() v1alpha1.HostPortsStatus {
 	return p.Status
 }
 
+// closed waits until the host says that just these are. Then the kernel must not have a connection by one of them, whoever began it: the agent has to find the same by the address of a VM as in the whole table.
 func (w *edgeWorld) closed(what string, all ...v1alpha1.HostPiece) {
 	w.t.Helper()
 	eventually(w.t, what+": the host says what is closed", func() error {
@@ -81,12 +84,30 @@ func (w *edgeWorld) closed(what string, all ...v1alpha1.HostPiece) {
 		}
 		return nil
 	})
+	for l := range strings.Lines(on(w.t, w.host.host, "sh", "-c", "conntrack -L; conntrack -L -f ipv6")) {
+		zone, to := 0, ""
+		if _, v, there := strings.Cut(l, " zone="); there {
+			zone, _ = strconv.Atoi(strings.Fields(v)[0])
+		}
+		for _, f := range strings.Fields(l) {
+			name, v, _ := strings.Cut(f, "=")
+			if name == "dst" {
+				to = v
+			}
+			if port, err := strconv.Atoi(v); name == "dport" && err == nil && zone >= ovnlocal.FirstDNSZone && slices.ContainsFunc(all, func(x v1alpha1.HostPiece) bool {
+				return x.Address == to && int(x.First) <= port && port < int(x.First)+int(x.Ports)
+			}) {
+				w.t.Errorf("%s: the host says that it is closed, and has %s", what, strings.TrimSpace(l))
+			}
+		}
+	}
 }
 
 // refused checks that a VM hears at once that it does not get out, and why the host says so.
 func (w *edgeWorld) refused(g *vm, why v1alpha1.WayOutReason) {
 	w.t.Helper()
 	w.host.says("why "+g.attached+" does not get out", func(hs v1alpha1.HostState) bool { return lacks(hs, g.attached) == string(why) })
+	w.settled(w.host) // it may say that before OVN opened the port of a new VM
 	for _, to := range []netip.Addr{server4, server6} {
 		began := time.Now()
 		if err := g.refusal(netip.AddrPortFrom(to, 7)); !errors.Is(err, syscall.ECONNREFUSED) || time.Since(began) > 500*time.Millisecond {
@@ -182,8 +203,9 @@ func TestDedicated(t *testing.T) {
 				}
 				return nil
 			})
-			// The forwarder answers that it was on the way for too long.
-			if out := output("ip", "netns", "exec", w.e.ns, "ping", "-n", "-c2", "-i0.2", "-W1", "-t", "3", to.String()); !strings.Contains(out, "exceeded") {
+			w.out.hearsOfNobody(t, w.e, to)
+			// The forwarder answers that it was on the way for too long. It is the second hop: the host is none.
+			if out := output("ip", "netns", "exec", w.e.ns, "ping", "-n", "-c2", "-i0.2", "-W1", "-t", "2", to.String()); !strings.Contains(out, "exceeded") {
 				t.Errorf("with few hops to %s: %s", to, out)
 			}
 		}
@@ -205,6 +227,46 @@ func TestDedicated(t *testing.T) {
 	t.Run("strangers", func(t *testing.T) {
 		defer wrongTable(t, "h2")()
 		w.strangers(t, "a forwarder with an old table", "h2", "edge0")
+	})
+
+	t.Run("the host gets a ping in parts", func(t *testing.T) {
+		const body = "an answer"
+		for i, to := range []netip.Addr{server4, server6} {
+			w.out.forget()
+			output("ip", "netns", "exec", w.e.ns, "ping", "-c1", "-W1", to.String())
+			asked := w.out.seen(func(p packet) bool { return p.to.Addr() == to && !p.answer && p.from.Port() != 0 })
+			if len(asked) == 0 {
+				t.Fatalf("no ping came to %s", to)
+			}
+			at := asked[0].from
+			echo := append([]byte{0, 0, 0, 0, byte(at.Port() >> 8), byte(at.Port()), 0, 2}, body+strings.Repeat(".", 64-8-len(body))...)
+			protocol, pseudo := byte(unix.IPPROTO_ICMP), []byte(nil)
+			if to.Is6() {
+				echo[0], protocol = 129, unix.IPPROTO_ICMPV6
+				pseudo = append(slices.Concat(to.AsSlice(), at.Addr().AsSlice()), 0, 0, 0, byte(len(echo)), 0, 0, 0, protocol)
+			}
+			binary.BigEndian.PutUint16(echo[2:], checksum(pseudo, echo))
+			parts := [][]byte{packetOf(to, at.Addr(), protocol, echo[:32], 7, 0x2000), packetOf(to, at.Addr(), protocol, echo[32:], 7, 32/8)}
+			if to.Is6() {
+				parts[0] = packetOf(to, at.Addr(), unix.IPPROTO_FRAGMENT, append([]byte{protocol, 0, 0, 1, 0, 0, 0, 7}, echo[:32]...), 0, 0)
+				parts[1] = packetOf(to, at.Addr(), unix.IPPROTO_FRAGMENT, append([]byte{protocol, 0, 0, 32, 0, 0, 0, 7}, echo[32:]...), 0, 0)
+			}
+			got := sniff(t, w.e.ns, "eth0", body)
+			for _, c := range []struct {
+				what    string
+				packets [][]byte
+				want    int
+			}{{"in one", [][]byte{packetOf(to, at.Addr(), protocol, echo, 0, 0)}, 1}, {"in parts", parts, 0}} {
+				right := wrongTable(t, "h2") // the forwarder drops the parts too
+				for _, p := range c.packets {
+					sendFrame(t, "h2", "edge0", dataplane.PublicMAC(w.number), p)
+				}
+				if n, _ := got(); n != c.want {
+					t.Errorf("IPv%d, an answer %s: the VM gets %d, not %d", []int{4, 6}[i], c.what, n, c.want)
+				}
+				right()
+			}
+		}
 	})
 
 	t.Run("a VM needs more", func(t *testing.T) {
@@ -317,7 +379,7 @@ func TestDedicated(t *testing.T) {
 		p := &v1alpha1.HostPorts{ObjectMeta: metav1.ObjectMeta{Name: w.host.name}}
 		must(t, w.client.Delete(t.Context(), p))
 		time.Sleep(2 * time.Second) // the forwarder has dropped them by then, and the host may not
-		if got := on(t, "h1", "nft", "list", "table", "inet", "ectobase-nat"); strings.Count(got, ":1024-1087") != 2 {
+		if got := on(t, "h1", "ovs-ofctl", "-O", "OpenFlow15", "dump-flows", "br-nat"); strings.Count(got, "1024-1087)") != 2 {
 			t.Errorf("the host has not kept what it has: %s", got)
 		}
 		w.create(&v1alpha1.HostPorts{ObjectMeta: p.ObjectMeta, Spec: v1alpha1.HostPortsSpec{Restored: true, Pieces: pieces(1024, 2048)}})
@@ -374,10 +436,8 @@ func TestDedicated(t *testing.T) {
 		w.settled(w.host)
 		eventually(t, "nothing is left on the host", func() error {
 			left := output("ip", "netns", "exec", "h1", "nft", "list", "tables") + strings.Join(w.host.wayPorts(), " ")
-			for _, f := range []string{"-4", "-6"} {
-				left += output("sh", "-c", "ip -n h1 "+f+" rule | grep -E '^9[0-3]:'") + output("sh", "-c", "ip -n h1 "+f+" route show table all | grep pub0 | grep -v ' local\\|^local\\|fe80\\|^ff00\\|multicast'")
-			}
-			if strings.Contains(left, "ectobase-nat") || strings.Contains(left, "pub0") || strings.Contains(left, nat.PortPrefix) {
+			left += output("ip", "-n", "h1", "link") + output("lab", "on", "h1", "ovs-vsctl", "show")
+			if strings.Contains(left, "ectobase-nat") || strings.Contains(left, "pub0") || strings.Contains(left, "br-nat") || strings.Contains(left, nat.PortPrefix) {
 				return errors.New(left)
 			}
 			return nil
@@ -474,7 +534,7 @@ func sniff(t *testing.T, ns, device, body string) (count func() (come, go_ int))
 	}
 }
 
-// strangers sends to pub0 of the host, from a device of another machine, what belongs to no connection of a VM: nobody gets it, and nobody
+// strangers sends to the bridge of the host, from a device of another machine, what belongs to no connection of a VM: nobody gets it, and nobody
 // answers.
 func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 	t.Helper()
@@ -486,7 +546,7 @@ func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 		return err
 	}))
 	defer func() { _ = host.Close() }()
-	wire, vm := sniff(t, "h1", "pub0", body), sniff(t, w.e.ns, "eth0", body)
+	count, vm := sniff(t, "h1", wire, body), sniff(t, w.e.ns, "eth0", body)
 	w.out.forget()
 
 	to := []netip.Addr{public4, public6, w.e.v4, w.e.v6, publicOf("h1", true), publicOf("h1", false), netip.MustParseAddr("10.9.0.1"), netip.MustParseAddr("fd09::1"),
@@ -525,7 +585,7 @@ func (w *edgeWorld) strangers(t *testing.T, who, machine, device string) {
 			}
 		}
 	}
-	came, went := wire()
+	came, went := count()
 	if came < n {
 		t.Errorf("%s: of %d packets %d came to the host, so this tests less than it should", who, n, came)
 	}
@@ -588,7 +648,7 @@ func (w *edgeWorld) dump() {
 	w.t.Cleanup(func() {
 		if w.t.Failed() {
 			b, _ := json.Marshal(w.hostPorts())
-			w.t.Logf("%s\n%s", b, output("sh", "-c", "ip netns exec h1 nft list ruleset; for f in -4 -6; do ip -n h1 $f rule; ip -n h1 $f route show table all | grep -E 'pub0|ovnout'; done; ip -n h1 addr show pub0; ip -n h1 neigh show dev pub0"))
+			w.t.Logf("%s\n%s", b, output("sh", "-c", "ip netns exec h1 nft list ruleset; ip -n h1 addr show pub0; ip -n h1 neigh show dev pub0; lab on h1 ovs-ofctl -O OpenFlow15 dump-flows br-nat; lab on h1 ovs-ofctl -O OpenFlow15 dump-groups br-nat; conntrack -L 2>/dev/null"))
 		}
 	})
 }

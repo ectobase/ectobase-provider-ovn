@@ -237,7 +237,7 @@ func TestWriteOfARefusedFlow(t *testing.T) {
 	s, b, ctx := open(t)
 	must(t, b.Write(ctx, rules(1), nil))
 	was := s.Flows()
-	s.Do(func() { s.Refuse = func(cookie uint64) bool { return cookie>>8 == 3 } })
+	s.Do(func() { s.Refuse = func(_ byte, cookie uint64) bool { return cookie>>8 == 3 } })
 	if err := b.Write(ctx, rules(2, 3, 4), nil); err == nil {
 		t.Error("it refused a flow, and nobody says so")
 	}
@@ -250,6 +250,39 @@ func TestWriteOfARefusedFlow(t *testing.T) {
 	s.Do(func() { s.Refuse = nil })
 	must(t, b.Write(ctx, rules(2, 3, 4), nil))
 	if got := s.Flows(); len(got) != 4 {
+		t.Errorf("it has %v", got)
+	}
+}
+
+// It is the same if it refuses a group.
+func TestWriteOfARefusedGroup(t *testing.T) {
+	s, b, ctx := open(t)
+	to := func(port uint32, ids ...uint32) func() vswitch.Rules {
+		return func() vswitch.Rules {
+			var flows []vswitch.Flow
+			var groups []vswitch.Group
+			for _, id := range ids {
+				flows = append(flows, vswitch.NewFlow(0, 1, 1, 0, []vswitch.Field{vswitch.InPort(id)}, vswitch.ToGroup(id)))
+				groups = append(groups, vswitch.Group{ID: id, Buckets: []vswitch.Bucket{{Weight: 1, Do: []vswitch.Action{vswitch.Output(port)}}}})
+			}
+			return vswitch.Rules{Flows: slices.Values(flows), Groups: slices.Values(groups)}
+		}
+	}
+	must(t, b.Write(ctx, to(7, 1, 2), nil))
+	was := s.Flows()
+	s.Do(func() { s.Refuse = func(kind byte, which uint64) bool { return kind == 15 && which == 2 } })
+	if err := b.Write(ctx, to(8, 1, 2, 3), nil); err == nil {
+		t.Error("it refused a group, and nobody says so")
+	}
+	if got := s.Flows(); !slices.Equal(got, was) {
+		t.Errorf("it had %v, and after the refusal %v", was, got)
+	}
+	if b.There() || !b.Passes() {
+		t.Errorf("the bridge has what it had before: %v, %v", b.There(), b.Passes())
+	}
+	s.Do(func() { s.Refuse = nil })
+	must(t, b.Write(ctx, to(8, 1, 2, 3), nil))
+	if got := s.Flows(); len(got) != 6 {
 		t.Errorf("it has %v", got)
 	}
 }

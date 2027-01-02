@@ -172,7 +172,7 @@ func TestPieceLives(t *testing.T) {
 		t.Errorf("with a piece the host says %+v, and the port of its VPC is %d", says, want.VPCs["v"].WayOut)
 	}
 	h.translatedNow("one is given", x)
-	if got := h.wants; len(got.Dedicated) != 1 || got.Public.Device != "pub0" || len(got.Public.Forwarders) != 1 {
+	if got := h.wants; len(never(got)) != 1 || got.Public.MAC == "" || len(got.Public.Forwarders) != 1 {
 		t.Errorf("the translator hears %+v", got)
 	}
 	h.gives(x, y)
@@ -226,6 +226,14 @@ func TestPieceDoesNotWaitForOVN(t *testing.T) {
 	h.stays = nat.ErrNoPort
 	h.between = func() { h.stays = nil }
 	h.translated("once the port is there", x, y, pieceOf(4096, 3, "i-1"))
+	// The last forwarder is gone. Nothing more goes to it while OVN takes its port away: a VM has to hear that at once.
+	delete(h.hosts, "edge")
+	h.between = func() {
+		if to := h.wants.Public.Forwarders; len(to) > 0 {
+			t.Errorf("it still sends to %v", to)
+		}
+	}
+	h.translated("without a forwarder", x, y, pieceOf(4096, 3, "i-1"))
 	// Without the rest of the host, the pass begins again.
 	h.gives(x)
 	h.fails = errors.New("no kernel")
@@ -410,13 +418,6 @@ func TestLacksPieces(t *testing.T) {
 	h.gives(is(x, v1alpha1.PieceResting))
 	check("one that rests", v1alpha1.WayOutNoBlock)
 	h.gives(x)
-	h.own = []netip.Addr{netip.MustParseAddr("10.0.0.1")}
-	check("an address of the host", v1alpha1.WayOutHostAddress)
-	if len(h.rules) != 0 || len(h.rec.Ports.Open) != 1 {
-		t.Errorf("with an address of the host: %v is translated, and it has %v", h.rules, h.rec.Ports.Open)
-	}
-	h.own = nil
-	check("its own address again", "")
 	edge := h.hosts["edge"]
 	edge.DroppedFor = []string{"x"}
 	h.hosts["edge"] = edge
@@ -440,12 +441,12 @@ func TestBothKinds(t *testing.T) {
 	h.starts("1", "d")
 	h.gives(pieceOf(1024, 1, "i-1"))
 	h.pass()
-	if len(h.rules) != 2 || len(h.wants.VPCs) != 2 || len(h.wants.Dedicated) != 1 {
+	if len(h.rules) != 2 || len(h.wants.VPCs) != 2 || len(never(h.wants)) != 1 {
 		t.Errorf("of both kinds the translator hears %+v", h.wants)
 	}
 	delete(h.vms, "1")
 	h.has("2")
-	if len(h.open) != 1 || len(h.wants.Dedicated) != 0 {
+	if len(h.open) != 1 || len(never(h.wants)) != 0 {
 		t.Errorf("the other kind left, and the connections are %v, and the translator hears %+v", h.open, h.wants)
 	}
 
@@ -483,8 +484,8 @@ func TestTurned(t *testing.T) {
 				t.Errorf("%s: %+v is translated", what, m)
 			}
 		}
-		if only := open == l.Block && len(rests) == 0; only != (len(h.wants.Dedicated) > 0) {
-			t.Errorf("%s: of VPCs that never leave by the host the translator hears %v", what, h.wants.Dedicated)
+		if only := open == l.Block && len(rests) == 0; only != (len(never(h.wants)) > 0) {
+			t.Errorf("%s: of VPCs that never leave by the host the translator hears %v", what, never(h.wants))
 		}
 		if h.kernel.connect(h.from("1"), 9); h.open[len(h.open)-1].by != open {
 			t.Errorf("%s: a new connection goes by %s", what, h.open[len(h.open)-1].by)
@@ -573,25 +574,21 @@ func TestForwarderMetrics(t *testing.T) {
 		t.Helper()
 		h.pass()
 		h.growWays(t.Context(), false, time.Now())
-		for _, l := range []string{`forwarder_answers{forwarder="edge"} 1`, `forwarder_answers{forwarder="edge"} 0`, `forwarder_answers{forwarder="other"} 1`, `hash_policy_missing 1`, `hash_policy_missing 0`} {
+		for _, l := range []string{`forwarder_answers{forwarder="edge"} 1`, `forwarder_answers{forwarder="edge"} 0`, `forwarder_answers{forwarder="other"} 1`} {
 			if said := strings.Contains(metricsOf(t, h.Node), "\nectobase_ovn_way_out_"+l+"\n"); said != slices.Contains(lines, l) {
 				t.Errorf("%s: the metrics say %q: %v", what, l, said)
 			}
 		}
-		if said := strings.Contains(h.wayOut.Message, "fib_multipath_hash_policy"); said != slices.Contains(lines, "hash_policy_missing 1") {
-			t.Errorf("%s: the host says %q", what, h.wayOut.Message)
-		}
 	}
-	h.byOne = true
-	is("only one", `forwarder_answers{forwarder="edge"} 1`, `hash_policy_missing 0`)
+	is("only one", `forwarder_answers{forwarder="edge"} 1`)
 	h.hosts["other"] = v1alpha1.TunnelHostSpec{Forwarder: "other", ForwarderNumber: 301}
 	h.restart()
-	is("two", `forwarder_answers{forwarder="edge"} 1`, `forwarder_answers{forwarder="other"} 1`, `hash_policy_missing 1`)
-	h.byOne, answer = false, answer[1:]
+	is("two", `forwarder_answers{forwarder="edge"} 1`, `forwarder_answers{forwarder="other"} 1`)
+	answer = answer[1:]
 	for range DefaultProbes.Failures {
 		h.turnTo(t.Context(), answer)
 	}
-	is("one does not answer", `forwarder_answers{forwarder="edge"} 0`, `forwarder_answers{forwarder="other"} 1`, `hash_policy_missing 0`)
+	is("one does not answer", `forwarder_answers{forwarder="edge"} 0`, `forwarder_answers{forwarder="other"} 1`)
 	clear(h.hosts)
 	h.hosts["c.h"] = v1alpha1.TunnelHostSpec{Number: 2}
 	is("none is there")

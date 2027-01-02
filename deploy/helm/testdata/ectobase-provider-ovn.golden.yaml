@@ -203,30 +203,6 @@ spec:
               mountPath: /run/ovn
             - name: tmp
               mountPath: /tmp
-        # Only with this do the connections to one address spread over several forwarders or routers. Another value than 0 is the choice of
-        # whoever set it. The pod starts also if it fails: the agent says what is missing.
-        - name: hash-policy
-          image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
-          imagePullPolicy: IfNotPresent
-          command:
-            - sh
-            - -c
-            - for f in /host/proc/sys/net/ipv?/fib_multipath_hash_policy; do [ "$(cat "$f")" != 0 ] || echo 1 > "$f"; done; true
-          resources:
-            limits:
-              memory: 1Gi
-            requests:
-              cpu: 20m
-              memory: 32Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-              add: [NET_ADMIN]
-          volumeMounts:
-            - name: proc-sys-net
-              mountPath: /host/proc/sys/net
       containers:
         - name: northbound
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
@@ -306,6 +282,9 @@ spec:
             - "--key-file=/etc/ectobase/host/tls.key"
             - "--log-level=info"
             - "--metrics-bind-address=0"
+            - "--nat-icmp-errors=1000"
+            - "--nat-local-ranges=169.254.128.0/20,fdc8:6bbb:4fad::/64"
+            - "--nat-pings=1000"
             - "--ovn-timeout=30s"
             - "--probe-failure-threshold=3"
             - "--probe-period=500ms"
@@ -468,30 +447,6 @@ spec:
               mountPath: /run/ovn
             - name: tmp
               mountPath: /tmp
-        # Only with this do the connections to one address spread over several forwarders or routers. Another value than 0 is the choice of
-        # whoever set it. The pod starts also if it fails: the agent says what is missing.
-        - name: hash-policy
-          image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
-          imagePullPolicy: IfNotPresent
-          command:
-            - sh
-            - -c
-            - for f in /host/proc/sys/net/ipv?/fib_multipath_hash_policy; do [ "$(cat "$f")" != 0 ] || echo 1 > "$f"; done; true
-          resources:
-            limits:
-              memory: 1Gi
-            requests:
-              cpu: 20m
-              memory: 32Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-              add: [NET_ADMIN]
-          volumeMounts:
-            - name: proc-sys-net
-              mountPath: /host/proc/sys/net
       containers:
         - name: northbound
           image: ghcr.io/ectobase/ectobase-ovn-ovn:e2e
@@ -571,6 +526,9 @@ spec:
             - "--key-file=/etc/ectobase/host/tls.key"
             - "--log-level=info"
             - "--metrics-bind-address=0"
+            - "--nat-icmp-errors=1000"
+            - "--nat-local-ranges=169.254.128.0/20,fdc8:6bbb:4fad::/64"
+            - "--nat-pings=1000"
             - "--ovn-timeout=30s"
             - "--probe-failure-threshold=3"
             - "--probe-period=500ms"

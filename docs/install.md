@@ -28,9 +28,9 @@ You need central and a cell, [installed with cert-manager](https://ectobase.dev/
   are elsewhere: set `node.modulesPath: /run/booted-system/kernel-modules/lib/modules` and `node.hostNixStore: true`.
 - **nftables in the kernel.** The kernel loads what it needs by itself. If it may not, load `nf_tables`, `nft_ct` and `nft_fib_inet`. Without them the VMs go on, and the message in the host's `HostState` says so.
 - **No other Open vSwitch.** The provider brings its own, and keeps its database in `/var/lib/openvswitch`.
-- **A DHCP client and a network manager that leave `ovn-*`, `ovnout*`, `ovs-system`, `br-int` and `genev_sys_*` alone.** `ovn-*` are the network
+- **A DHCP client and a network manager that leave `ovn-*`, `nat0`, `pub0`, `refuse0`, `ovs-system`, `br-int`, `br-nat` and `genev_sys_*` alone.** `ovn-*` are the network
   devices of the VMs: a DHCP client on one asks the VM for an address. For dhcpcd that is
-  `denyinterfaces ovn-* ovnout* ovs-system br-int genev_sys_*`.
+  `denyinterfaces ovn-* nat0 pub0 refuse0 ovs-system br-int br-nat genev_sys_*`.
 
 **Connections:**
 
@@ -152,14 +152,15 @@ nat:
 
 - **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent does not switch it on, as it makes the host a router for others
   too, and says if it is off. A host that gets its IPv6 routes from router advertisements also needs `accept_ra=2` on that interface, or it loses them.
+- **IPv6 in the kernel**, also if your hosts and VMs use only IPv4: no `ipv6.disable=1`, and no `disable_ipv6` for all devices. Linux has an IPv6 address on the device `nat0`.
 - **An address on that interface.** The first one of each family is used. To use others or more of them, name their ranges in `nat.addressRanges`.
-- **nftables in the kernel.** The kernel loads what it needs by itself. If it may not, load `nf_tables`, `nft_ct`, `nft_nat`, `nft_chain_nat`, `nft_reject_inet`,
-  `nf_conntrack_netlink`, `sch_ingress`, `cls_matchall` and `act_skbedit`.
-- **A firewall that lets the VMs through.** The agent has a table of its own, `inet ectobase-nat`, and changes no rule of others. What another table drops stays
-  dropped. Docker drops all that it does not forward itself. Then let the devices `ovnout*` through:
+- **nftables in the kernel.** The kernel loads what it needs by itself. If it may not, load `nf_tables`, `nft_ct`, `nft_nat`, `nft_chain_nat`, `nft_numgen`, `nft_reject_inet`, `nft_reject_netdev`,
+  `nf_conntrack_netlink` and `nfnetlink_cttimeout`.
+- **A firewall that lets the VMs through.** The agent has tables of its own, and changes no rule of others. What another table drops stays
+  dropped. Docker drops all that it does not forward itself. Then let the device `nat0` through:
 
     ```sh
-    for c in iptables ip6tables; do $c -I DOCKER-USER -i ovnout+ -j ACCEPT; $c -I DOCKER-USER -o ovnout+ -j ACCEPT; done
+    for c in iptables ip6tables; do $c -I DOCKER-USER -i nat0 -j ACCEPT; $c -I DOCKER-USER -o nat0 -j ACCEPT; done
     ```
 
 **How many VMs get out.** Each interface of a VM has 64 ports of an address of the host at first. With so many ports it can have as many connections at once **to the same destination**, which is an
@@ -214,8 +215,31 @@ ranges with `nat.allowPrivate`, for example for your DNS server. **Never open ar
     Whoever trusts the address of a host, such as an NFS server or a firewall in front of the hosts, trusts all VMs on it. Think of that before you open a private range, and use
     addresses that nobody trusts in `nat.addressRanges`.
 
-The agent uses these on the host. Leave them to it: the marks and routing tables from `0x5ec00000` to `0x5ec003ff`, the marks from `0x5ec10000` to `0x5ec103ff`, the rules of policy routing with the preferences 90 to 93, and the conntrack zones from
-64512 on. OVN gets the zones below. It also sets `fwmark_reflect`.
+**These are the agent's:**
+
+- **The bridge `br-nat`** in Open vSwitch, with the devices `nat0`, `pub0` and `refuse0`, and the tables `inet ectobase-nat` and `netdev ectobase-nat` of nftables.
+- **The addresses `169.254.128.0/20` and `fdc8:6bbb:4fad::/64`.** Each VM has one of them on its host, and Linux translates that. They never leave the host, and every host has the same. Nothing else of the host may use them:
+  the agent offers no way out if an interface has one, such as the link to a router. Then [take others](#local-ranges).
+- **The conntrack zones from 63488 on.** OVN gets those below.
+
+
+It uses no marks, no rules of policy routing and no routing table of its own, so what the rules of others do with these changes nothing. It is tested beside the rules of Calico and kube-proxy, by iptables and by nftables. Cilium is not tested.
+Four things of others get in the way:
+
+- **Rules that drop what the host forwards.** Let `nat0` through, as with Docker above.
+- **Rules that give what comes by the way out another conntrack zone, or no connection (`notrack`).** Then no answer finds its VM. Calico does that for a policy with `doNotTrack` on a host endpoint.
+- **Rules that translate before ours**, at a priority before 99 of `postrouting`. Then a VM leaves by any port of the host, and not only by its own ones. It still gets its own answers, and nobody else does. Calico, kube-proxy and Docker come after ours.
+- **Something else with addresses of `169.254.128.0/20`**, such as the links of BGP to your routers. The address for metadata (`169.254.169.254`), NodeLocal DNS, Calico's gateway and what OVN-Kubernetes takes by default are not among them.
+
+**To take others**{ #local-ranges }, name a range of IPv4 and one of IPv6 with at least 4,096 addresses each (`/20` and `/116`), which your hosts need for nothing else:
+
+```yaml
+node:
+  flags:
+    nat-local-ranges: 169.254.64.0/20,fdc8:6bbb:4fad::/64
+```
+
+Do it before the hosts have VMs, if you can. Later it ends the open connections of those that leave by an address of their host. Linux forgets its half of them only when it times out, and until then a VM cannot use the same port for the same destination again.
 
 ### DNS servers for all VPCs { #dns }
 
@@ -293,6 +317,8 @@ Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ect
   The table of nftables keeps the kernel from remembering the connections that pass here. So kube-proxy does not masquerade them, and a flood does not fill the kernel's table of connections.
 - **Forwarding:** `net.ipv4.ip_forward=1`, and `net.ipv6.conf.all.forwarding=1` for IPv6. The agent says if it is off, and changes nothing.
 - **A default route for each family** that the pools have, in the main table or in a VRF. The next routers of this route are those that it looks at. It may be static, or come from BGP.
+- **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if that route has more than one next router. Otherwise all packets from one address to another take the same one. The chart sets both if they are 0.
+  `node.multipathHashPolicy: false` leaves that to you, and the agent says if it is missing.
 - **UDP port 6081** open from and to all hosts, and a way to the provider's API server.
 - **A firewall that lets the packets through**, from and to the device `edge0`. The agent changes no rule of others. **Docker drops all that it does not forward itself**, unless forwarding was on before it started. So on a
   machine with Docker:
@@ -304,8 +330,6 @@ Forwarders belong to no cell. One can be a node of any Kubernetes, a host of ect
 **Each host of the cells**, for both:
 
 - **`net.ipv6.conf.all.forwarding=1`** for IPv6. For IPv4 nothing is needed. `nat.enabled` can stay off: it is for shared NAT by the host.
-- **`net.ipv4.fib_multipath_hash_policy=1`, and the same for `ipv6`**, if there is more than one forwarder. Otherwise all connections of a VM to one address take the same one. The chart sets both if they are 0.
-  `node.multipathHashPolicy: false` leaves that to you.
 - **`nat.allowPrivate`** counts here too, also if `nat.enabled` is off. The other values of `nat` in a cell are for shared NAT by the host. It also says which clients with a private address get an answer from a VM with a public one.
 - **`net.netfilter.nf_conntrack_tcp_loose=1`**, the default of Linux, so that open connections to [an address of a VM](how-it-works/limits.md#own-move) go on after a live move. With 0 they end. Nobody checks it.
 
@@ -325,7 +349,7 @@ node:
 
 - `name` is that of the `Forwarder`. Without `tunnelAddress` it is the IP of the node, and has to be `spec.address`.
 - **The Kubernetes may have nothing else of ectobase**: [install a release there](#forwarder-alone).
-- **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then.
+- **On the node of a host**, name the node and nothing else: the agent of the host does both. The `Forwarder` names the host then. If its VMs leave by the address of the host, a service of the machine on one of [`nat.ports`](#way-out) is not there for VMs with public addresses of their own: what comes from them for these ports is dropped, unless it answers.
 - `vrf` names the VRF with the way to the outside, if it is not in the main table.
 - `flags` has those of `node.flags` that differ on this machine.
 - Without cert-manager, fill the Secret `<release>-forwarder-<name>-tls` with `tls.crt` and `tls.key`.

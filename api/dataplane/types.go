@@ -388,8 +388,6 @@ const (
 	// WayOutNoPort: it has a block, and nearly all ports of that are in use for one destination. New connections to that may get no
 	// answer.
 	WayOutNoPort WayOutReason = "NoPort"
-	// WayOutHostAddress: the address of the interface is also one of the host.
-	WayOutHostAddress WayOutReason = "HostAddress"
 	// WayOutNotOffered: the host has no way out for that family. It is switched off there, or it lacks an address or does not forward.
 	WayOutNotOffered WayOutReason = "NotOffered"
 	// WayOutNoForwarder: its VPC has dedicated NAT, and there is no TunnelHost that is a forwarder.

@@ -138,7 +138,8 @@ waits until Open vSwitch has gone through these.
 flowchart LR
   subgraph host
     vm["VM"]:::host --> o["OVN<br/>security groups"]:::cell
-    o -- "one port for<br/>each VPC" --> l["nftables<br/>translates"]:::cell
+    o -- "one port for<br/>each VPC" --> b["Open vSwitch<br/>gives each VM<br/>an address of its own"]:::cell
+    b --> l["nftables<br/>translates"]:::cell
   end
   l -- "an address of the host,<br/>a port of this VM" --> out["outside"]:::neutral
   classDef cell fill:#CFF1EC,stroke:#0D8A88,color:#042D31
@@ -146,16 +147,18 @@ flowchart LR
   classDef neutral fill:#EEF3F3,stroke:#647F84,color:#042D31
 ```
 
-- **An isolated VPC has nothing of this on the host**: no port, no route, no rule and no block of ports. If its `NATGateway` goes, its port, rules and connections go too. A host that was told nothing, or a
+- **It is translated in two steps.** Two VPCs may have the same addresses, and Linux could not tell them apart. So Open vSwitch, which knows the port of the VPC, first gives each VM an address that only this host has. From there on
+  a packet says by itself whose it is, whatever the rules of others do with it. Then Linux translates that to an address of the host, as only Linux knows which ports the host itself has in use.
+- **An isolated VPC has nothing of this on the host**: no port, no flow, no rule and no block of ports. If its `NATGateway` goes, all of it goes, and its connections too. A host that was told nothing, or a
   word that it does not know, takes the VPC for isolated.
 - **Each interface has blocks of ports of its own**, and nobody else uses these. So the port of an answer says whose it is, though all VPCs may have the same addresses.
-- **It has few at first, and more as it needs them.** A rule in the kernel notes who opens many connections for the ports that it has. The agent asks for that list twice a second, which costs next to nothing, and counts
-  only the connections of those that are on it. All connections are counted every 10 seconds.
+- **It has few at first, and more as it needs them.** Open vSwitch counts what each VM begins. The agent asks for that twice a second, and counts
+  only the connections of those that began many. All connections are counted every 10 seconds.
 - **Who does not need a block gives it back while it runs:** it takes no new connections, it gets empty, its rule goes, and then it waits for ten minutes as one of a VM that went.
 - **The host gives them out**, without asking anybody. So a wait for one ends also while the provider is away. Who has which blocks is on the disk of the host before the first packet goes, and outlives restarts of the
   agent and of the host.
 - **When a VM goes, the order counts:** first its rule goes, then its connections are ended, and only then the block counts as free. After that, [nobody but the same interface gets it for ten minutes](limits.md#wait). If the agent finds a rule or a connection that its record does not know, it ends it, and the block waits too.
-- **It is closed where nothing is said.** Whatever has no translation does not leave. A policy rule stops it even without our table, so there is no gap while the agent starts, or when somebody removes all rules. What comes from a
+- **It is closed where nothing is said.** Whatever has no translation does not leave. An inner address never gets out of Open vSwitch, whose bridge lets nothing pass that no flow names. What comes from a
   VPC never reaches the host itself.
 
 **Out, by public addresses** (the type [`Dedicated`](../install.md#forwarders), and [shared NAT from a pool](../install.md#shared-pool)): the host of the VM still translates, and remembers the connections. Only the address belongs to no host, so a few machines, the **forwarders**, pass the packets on.
@@ -163,7 +166,7 @@ flowchart LR
 ```mermaid
 flowchart LR
   subgraph host
-    vm["VM"]:::host --> o["OVN"]:::cell --> l["nftables<br/>translates"]:::cell
+    vm["VM"]:::host --> o["OVN"]:::cell --> l["Open vSwitch<br/>translates"]:::cell
   end
   l -- "tunnel" --> f["any forwarder:<br/>is this port the host's?"]:::cell
   f --> out["outside"]:::neutral

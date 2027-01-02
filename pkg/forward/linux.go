@@ -39,7 +39,7 @@ import (
 // Protocol is that of our routes (ip route show proto 94). So they are found again, whatever happened to the agent.
 const Protocol = 94
 
-// toHosts is the preference of our rules of policy routing, beside those of the translator (nat/linux), and hostTable the routing table that they lead to. What goes to a public range goes
+// toHosts is the preference of our rules of policy routing, and hostTable the routing table that they lead to. What goes to a public range goes
 // to edge0 by them, whether this forwarder is ready or not: somebody may still send. The routes that we announce are apart from that, and so are only there while it is.
 const toHosts, hostTable = 94, 0x5f000000
 
@@ -61,6 +61,8 @@ type Linux struct {
 	RunDir string
 	// VRF is the one whose routing table has the way to the outside. edge0 becomes a part of it, and it gets our routes. Empty: the main table.
 	VRF string
+	// FirstNAT to LastNAT are the ports that VMs of this machine leave by with its own addresses (nat.Config), if it is a host too.
+	FirstNAT, LastNAT uint16
 	// Limits are for what the agent has to look at itself. Zero: DefaultLimits.
 	Limits Limits
 	Log    logr.Logger
@@ -389,26 +391,31 @@ func (l *Linux) filter(ctx context.Context) error {
 	if !l.answers {
 		looks = fmt.Sprintf("\t# It is not ready.\n\tchain %s { type filter hook input priority filter; policy accept;\n\t\tiifname %q icmpv6 type echo-request drop\n\t}\n", silent, ovnlocal.PublicForwarder)
 	}
+	in, out, after := l.answersToHost()
 	want := fmt.Sprintf(`table inet %[1]s
 delete table inet %[1]s
 table inet %[1]s {
 %[2]s	chain in { type filter hook prerouting priority raw; policy accept;
 		# The tunnels have another port for each connection in them, so each would take two places of the kernel's table.
 		udp dport 6081 fib daddr type local notrack
-		iifname %[3]q notrack
+%[6]s		iifname %[3]q notrack
 		# What a VM of this machine sends to a public address is for the NAT of the host.
-		iifname { %[4]q, %[5]q } accept
+		iifname %[4]q accept
 		ip daddr @public4 notrack
 		ip6 daddr @public6 notrack
 	}
 	# What this machine itself says about a packet, for example that it is too large.
 	chain out { type filter hook output priority raw; policy accept;
 		udp dport 6081 notrack
-		ip daddr @public4 notrack
+%[7]s		ip daddr @public4 notrack
 		ip6 daddr @public6 notrack
 	}
-%[6]s}
-`, tableName, sets, ovnlocal.PublicForwarder, ovnlocal.PublicHost, nat.PortPrefix+"*", looks)
+	# Answers to connections of this machine, and nothing else: so nobody can fill the table of the kernel by it.
+	chain known { type filter hook prerouting priority mangle; policy accept;
+		iifname %[3]q ct state new drop
+	}
+%[8]s%[5]s}
+`, tableName, sets, ovnlocal.PublicForwarder, ovnlocal.NATDevice, looks, in, out, after)
 	generation, err := nft.Generation()
 	if err != nil {
 		return err
@@ -432,6 +439,27 @@ table inet %[1]s {
 	}
 	l.filtered = want
 	return nil
+}
+
+// answersToHost are the rules for a machine that is a host too. What its VMs send to a public address with an address of the machine comes back by edge0, and only with the
+// connection Linux knows for which VM it is. The machine itself may have the same ports, so its own connections by them are kept too. If a VM has such a port for the same
+// destination already, Linux gives the machine another one, and that has to be one of these as well: to others the answers come without a connection. An ICMP error never makes an entry.
+func (l *Linux) answersToHost() (in, out, after string) {
+	if l.LastNAT == 0 {
+		return "", "", ""
+	}
+	ports := fmt.Sprintf("%d-%d", l.FirstNAT, l.LastNAT)
+	for _, what := range []string{
+		"meta l4proto { tcp, udp } th dport " + ports, "icmp type echo-reply icmp id " + ports, "icmpv6 type echo-reply icmpv6 id " + ports,
+		"icmp type { destination-unreachable, time-exceeded, parameter-problem }", "icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem }",
+	} {
+		in += fmt.Sprintf("\t\tiifname %q %s fib daddr type local accept\n", ovnlocal.PublicForwarder, what)
+	}
+	for _, what := range []string{"meta l4proto { tcp, udp } th sport " + ports, "icmp type echo-request icmp id " + ports, "icmpv6 type echo-request icmpv6 id " + ports} {
+		out += "\t\t" + what + " accept\n"
+		after += fmt.Sprintf("\t\toifname %q %s fib saddr type local snat to :%s\n", ovnlocal.PublicForwarder, what, ports)
+	}
+	return in, out, "\tchain after { type nat hook postrouting priority srcnat - 1; policy accept;\n" + after + "\t}\n"
 }
 
 func (l *Linux) set(name, value string) error {

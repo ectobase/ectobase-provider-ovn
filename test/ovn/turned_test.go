@@ -69,13 +69,13 @@ func TestTurned(t *testing.T) {
 			}
 			return nil
 		})
-		wire := sniff(t, "h1", "pub0", body) // each time, as the device goes with the last forwarder and comes again
+		wired := sniff(t, "h1", wire, body)
 		for _, to := range []netip.Addr{server4, server6} {
 			_, err := g.socket(":0").WriteToUDPAddrPort([]byte(body), netip.AddrPortFrom(to, 1003))
 			must(t, err)
 		}
 		time.Sleep(200 * time.Millisecond)
-		if _, went := wire(); (went == 2) != public || went%2 != 0 {
+		if _, went := wired(); (went == 2) != public || went%2 != 0 {
 			t.Errorf("%s: %d of 2 packets of %s leave by the forwarders", what, went, g.ns)
 		}
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 )
 
-// The switch public joins hosts and forwarders. A host has the port pub0 there, a device of its Linux. A forwarder has a bridge of its own there, and behind that its device edge0:
+// The switch public joins hosts and forwarders. A host has the bridge of its ways out there (NATBridge), and behind that its device pub0. A forwarder has a bridge of its own there, and behind that its device edge0:
 // pkg/forward writes the flows of that bridge, and without flows nothing passes. A machine that is both has both. A host knows only the forwarders, and a forwarder only the
 // hosts: nothing goes from one host to another here. OVN answers for all of them when Linux asks for a neighbour.
 
@@ -38,7 +38,7 @@ type Public struct{ Host, Forwarder PublicPort }
 // PublicPort is a port with its number there. 0: there is none.
 type PublicPort struct{ Number, MTU int32 }
 
-// publicID marks the switch as ours, and a port in Open vSwitch as one of it.
+// publicID marks the switch as ours.
 const publicID = "ovn.ectobase.dev/public"
 
 const publicSwitch = "public"
@@ -46,11 +46,10 @@ const publicSwitch = "public"
 func publicHostPort(host string) string    { return "pub-" + host }
 func publicForwarderPort(at string) string { return "edge-" + at }
 
-// publicRows are the switch, or nil, and its devices by name.
-func publicRows(self string, s State) (*switchRows, map[string]device) {
-	devices := map[string]device{}
+// publicRows are the switch, or nil.
+func publicRows(self string, s State) *switchRows {
 	if s.Public == (Public{}) {
-		return nil, devices
+		return nil
 	}
 	rows := &switchRows{
 		row: &logicalSwitch{Name: publicSwitch, ExternalIDs: map[string]string{publicID: publicSwitch}, OtherConfig: map[string]string{
@@ -77,26 +76,25 @@ func publicRows(self string, s State) (*switchRows, map[string]device) {
 			}
 		}
 	}
-	internal := func(name string, p PublicPort) ovsInterface {
-		mac, mtu := dataplane.PublicMAC(p.Number), int(p.MTU)
-		return ovsInterface{Name: name, Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{}}
-	}
 	if p := s.Public.Host; p.Number != 0 {
 		add(publicHostPort(self), self, p.Number)
-		own := internal(PublicHost, p)
-		own.ExternalIDs["iface-id"] = publicHostPort(self)
-		devices[PublicHost] = device{ovnBridge, own}
 	}
 	if p := s.Public.Forwarder; p.Number != 0 {
 		add(publicForwarderPort(self), self, p.Number)
-		toOVN, toLinux := int(ForwarderToOVN), int(ForwarderToLinux)
-		own := internal(PublicForwarder, p)
-		own.Number = &toLinux
-		devices[PublicForwarder] = device{ForwarderBridge, own}
-		devices[edgeToOVN] = device{ForwarderBridge, ovsInterface{Name: edgeToOVN, Type: "patch", Number: &toOVN, Options: map[string]string{"peer": ovnToEdge}}}
-		devices[ovnToEdge] = device{ovnBridge, ovsInterface{Name: ovnToEdge, Type: "patch", Options: map[string]string{"peer": edgeToOVN}, ExternalIDs: map[string]string{"iface-id": publicForwarderPort(self)}}}
 	}
-	return rows, devices
+	return rows
+}
+
+// devicesOf are all of ours but those of the VMs, by name.
+func devicesOf(self string, s State) map[string]device {
+	all := natDevices(self, s)
+	if p := s.Public.Forwarder; p.Number != 0 {
+		mac, mtu, toOVN, toLinux := dataplane.PublicMAC(p.Number), int(p.MTU), int(ForwarderToOVN), int(ForwarderToLinux)
+		all[PublicForwarder] = device{ForwarderBridge, ovsInterface{Name: PublicForwarder, Type: "internal", MAC: &mac, MTU: &mtu, Number: &toLinux}}
+		all[edgeToOVN] = device{ForwarderBridge, ovsInterface{Name: edgeToOVN, Type: "patch", Number: &toOVN, Options: map[string]string{"peer": ovnToEdge}}}
+		all[ovnToEdge] = device{ovnBridge, ovsInterface{Name: ovnToEdge, Type: "patch", Options: map[string]string{"peer": edgeToOVN}, ExternalIDs: map[string]string{"iface-id": publicForwarderPort(self)}}}
+	}
+	return all
 }
 
 // publicChanges is what is to do for the switch.
@@ -138,23 +136,17 @@ func (l *Local) publicChanges(ctx context.Context, want *switchRows) ([]ovsdb.Op
 	return t.ops, t.err
 }
 
-// applyPublic brings the switch and its devices to want.
+// applyPublic brings the switch to want.
 func (l *Local) applyPublic(ctx context.Context, want State) error {
-	rows, devices := publicRows(l.Host, want)
-	ops, err := l.publicChanges(ctx, rows)
+	ops, err := l.publicChanges(ctx, publicRows(l.Host, want))
 	if err == nil {
 		_, err = transact(ctx, l.nb, ops)
 	}
-	return errors.Join(err, l.applyDevices(ctx, publicID, devices))
+	return err
 }
 
-// publicWrong says whether something of it is not as want has it.
-func (l *Local) publicWrong(ctx context.Context, want State) (bool, error) {
-	rows, devices := publicRows(l.Host, want)
-	ops, err1 := l.publicChanges(ctx, rows)
-	d, err2 := l.wrongDevices(ctx, publicID, devices)
-	return len(ops) > 0 || d.any(), errors.Join(err1, err2)
-}
+// deviceID marks those, and our bridges, in Open vSwitch.
+const deviceID = "ovn.ectobase.dev/device"
 
 // deviceChanges are the devices that are missing, by their names in what is wanted, the ports that nobody wants, or not as they are, and the interfaces that only have another MTU.
 // A bridge of ours that has to go counts as wrong too.
@@ -165,8 +157,8 @@ type deviceChanges struct {
 
 func (d deviceChanges) any() bool { return len(d.missing)+len(d.wrong)+len(d.resized) > 0 }
 
-// wrongDevices compares the devices with this mark with want.
-func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]device) (d deviceChanges, err error) {
+// wrongDevices compares our devices with want.
+func (l *Local) wrongDevices(ctx context.Context, want map[string]device) (d deviceChanges, err error) {
 	ports, err1 := list[ovsPort](ctx, l.ovs)
 	interfaces, err2 := byUUID(ctx, l.ovs, func(i ovsInterface) string { return i.UUID })
 	bridges, err3 := list[ovsBridge](ctx, l.ovs)
@@ -178,13 +170,13 @@ func (l *Local) wrongDevices(ctx context.Context, mark string, want map[string]d
 		for _, p := range b.Ports {
 			in[p] = b.Name
 		}
-		if b.ExternalIDs[mark] != "" && !wants(want, b.Name) {
+		if b.ExternalIDs[deviceID] != "" && !wants(want, b.Name) {
 			d.wrong = append(d.wrong, b.UUID)
 		}
 	}
 	right := map[string]bool{}
 	for _, p := range ports {
-		id := p.ExternalIDs[mark]
+		id := p.ExternalIDs[deviceID]
 		if id == "" {
 			continue
 		}
@@ -215,10 +207,10 @@ func wants(want map[string]device, bridge string) bool {
 	return false
 }
 
-// applyDevices brings the devices with this mark to want, and the bridges that are only for them. Those that go are gone before new ones come, as another one may
+// applyDevices brings them to want, and the bridges that are only for them. Those that go are gone before new ones come, as another one may
 // have got the name.
-func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]device) error {
-	d, err := l.wrongDevices(ctx, mark, want)
+func (l *Local) applyDevices(ctx context.Context, want map[string]device) error {
+	d, err := l.wrongDevices(ctx, want)
 	if err != nil {
 		return err
 	}
@@ -256,7 +248,7 @@ func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]d
 			w := want[id]
 			i := w.ovsInterface
 			i.UUID = t.name()
-			row := &ovsPort{UUID: t.name(), Name: i.Name, Interfaces: []string{i.UUID}, ExternalIDs: map[string]string{mark: id}}
+			row := &ovsPort{UUID: t.name(), Name: i.Name, Interfaces: []string{i.UUID}, ExternalIDs: map[string]string{deviceID: id}}
 			t.create(&i)
 			t.create(row)
 			added[w.bridge] = append(added[w.bridge], row.UUID)
@@ -268,7 +260,7 @@ func (l *Local) applyDevices(ctx context.Context, mark string, want map[string]d
 			}
 			// Nothing passes before it has flows, and it is none of those that OVN looks after.
 			secure := "secure"
-			br := &ovsBridge{UUID: t.name(), Name: name, Ports: ports, FailMode: &secure, Protocols: []string{"OpenFlow15"}, ExternalIDs: map[string]string{mark: name}}
+			br := &ovsBridge{UUID: t.name(), Name: name, Ports: ports, FailMode: &secure, Protocols: []string{"OpenFlow15"}, ExternalIDs: map[string]string{deviceID: name}}
 			t.create(br)
 			t.refer(root, &root.Bridges, ovsdb.MutateOperationInsert, []string{br.UUID})
 		}

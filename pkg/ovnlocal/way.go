@@ -7,21 +7,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
 	"github.com/ovn-kubernetes/libovsdb/ovsdb"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/nat"
 )
 
-// The way out of a VPC: what its router has no other route for goes over a switch of its own to a port of the host,
+// The way out of a VPC: what its router has no other route for goes over a switch of its own to a port of another bridge,
 // where a nat.Translator takes it. The switch is only on this host, so OVN chooses its number itself: it takes one
 // below those that the provider gives out.
-
-// wayID marks a port in Open vSwitch as the way out of a VPC, and says of which.
-const wayID = "ovn.ectobase.dev/way-out"
 
 func waySwitch(vpc types.UID) string   { return "out-" + string(vpc) }
 func wayHostPort(vpc types.UID) string { return "host-out-" + string(vpc) }
@@ -46,10 +45,63 @@ func (r *staticRoute) key() string {
 	return fmt.Sprintf("%s %s %s", r.Prefix, r.Nexthop, text(r.OutputPort))
 }
 
-// wayRow is that of the port in Open vSwitch, a device of the host.
-func wayRow(vpc types.UID, v VPC) device {
-	mac, mtu := nat.HostMAC, int(v.MTU)
-	return device{ovnBridge, ovsInterface{Name: nat.Port(v.WayOut), Type: "internal", MAC: &mac, MTU: &mtu, ExternalIDs: map[string]string{"iface-id": wayHostPort(vpc)}}}
+// The bridge of the ways out is between the VPCs of a host and the outside. A nat.Translator writes its flows, and without flows nothing passes. Each VPC has the port there that is its number,
+// joined with its own in the bridge of OVN. The others are these:
+const (
+	NATBridge = "br-nat"
+
+	NATDevice  = "nat0"    // to Linux, for what leaves with an address of the host
+	NATRefuser = "refuse0" // to Linux too, which answers there what is refused
+	// PublicHost is the third device there, by which this host looks at the forwarders.
+
+	NATToLinux      uint32 = nat.MaxVPCs + 1
+	NATRefuses      uint32 = nat.MaxVPCs + 2
+	NATLooks        uint32 = nat.MaxVPCs + 3
+	NATToForwarders uint32 = nat.MaxVPCs + 4 // the switch public
+)
+
+// The two ends of what joins that bridge and the switch public.
+const natToPublic, publicToNAT = "nat-to-public", "public-to-nat"
+
+// largest is the largest packet that may come to a VPC from outside, or 0 if no VPC has a way out.
+func largest(s State) int32 {
+	most := s.Public.Host.MTU
+	for _, v := range s.VPCs {
+		if v.WayOut != 0 {
+			most = max(most, v.MTU)
+		}
+	}
+	return most
+}
+
+// natDevices are those of the bridge, by name.
+func natDevices(self string, s State) map[string]device {
+	all := map[string]device{}
+	most := int(largest(s))
+	if most == 0 {
+		return all
+	}
+	internal := func(name string, number uint32, mac string) {
+		n, mtu := int(number), most
+		all[name] = device{NATBridge, ovsInterface{Name: name, Type: "internal", MAC: &mac, MTU: &mtu, Number: &n}}
+	}
+	join := func(there, here string, number uint32, port string) {
+		n := int(number)
+		all[there] = device{NATBridge, ovsInterface{Name: there, Type: "patch", Number: &n, Options: map[string]string{"peer": here}}}
+		all[here] = device{ovnBridge, ovsInterface{Name: here, Type: "patch", Options: map[string]string{"peer": there}, ExternalIDs: map[string]string{"iface-id": port}}}
+	}
+	internal(NATDevice, NATToLinux, nat.LinuxMAC)
+	internal(NATRefuser, NATRefuses, nat.RefuserMAC)
+	if p := s.Public.Host; p.Number != 0 {
+		internal(PublicHost, NATLooks, dataplane.PublicMAC(p.Number))
+		join(natToPublic, publicToNAT, NATToForwarders, publicHostPort(self))
+	}
+	for vpc, v := range s.VPCs {
+		if v.WayOut != 0 {
+			join(fmt.Sprintf("nat%d-out", v.WayOut), nat.Port(v.WayOut), uint32(v.WayOut), wayHostPort(vpc)) //nolint:gosec // up to nat.MaxVPCs
+		}
+	}
+	return all
 }
 
 // device is an interface that we want, and its bridge.
@@ -74,29 +126,21 @@ func (i ovsInterface) mtu() int {
 	return *i.MTU
 }
 
-// waysOf are the devices of the ways out, by VPC.
-func waysOf(vpcs map[types.UID]VPC) map[string]device {
-	ways := map[string]device{}
-	for vpc, v := range vpcs {
-		if v.WayOut != 0 {
-			ways[string(vpc)] = wayRow(vpc, v)
-		}
-	}
-	return ways
-}
-
+// applyWays has OVN ready for the zones of the ways out.
 func (l *Local) applyWays(ctx context.Context, want map[types.UID]VPC) error {
-	if goesOut(want) {
-		if err := l.keepZones(ctx); err != nil {
-			return err
-		}
+	if !goesOut(want) {
+		return nil
 	}
-	return l.applyDevices(ctx, wayID, waysOf(want))
+	return l.keepZones(ctx)
 }
 
 // OVN gives each port a zone in the kernel's table of connections, from 1 on. In one zone, a connection of a VPC may be
-// taken for that of another one. So OVN keeps below FirstZone, and a Translator has those from there on.
-const FirstZone = 64512
+// taken for that of another one. So OVN keeps below FirstDNSZone, and a Translator has those from there on: for each VPC one from FirstZone on, and one from FirstDNSZone on for what
+// its VMs ask DNS servers by blocks of public addresses.
+const (
+	FirstDNSZone = 63488
+	FirstZone    = 64512
+)
 
 func goesOut(vpcs map[types.UID]VPC) bool {
 	for _, v := range vpcs {
@@ -110,7 +154,7 @@ func goesOut(vpcs map[types.UID]VPC) bool {
 // keepZones tells OVN which zones it may take. zonesKept waits until it has no other.
 func (l *Local) keepZones(ctx context.Context) error {
 	const name = "ct-zone-range"
-	want := fmt.Sprintf("1-%d", FirstZone-1)
+	want := fmt.Sprintf("1-%d", FirstDNSZone-1)
 	root, err := one[ovsRoot](ctx, l.ovs)
 	if err != nil {
 		return err
@@ -139,10 +183,22 @@ func (l *Local) zonesKept(ctx context.Context) error {
 			return false, err
 		}
 		for id, zone := range br.ExternalIDs {
-			if n, err := strconv.Atoi(zone); strings.HasPrefix(id, "ct-zone-") && err == nil && n >= FirstZone {
+			if n, err := strconv.Atoi(zone); strings.HasPrefix(id, "ct-zone-") && err == nil && n >= FirstDNSZone {
 				return false, nil
 			}
 		}
 		return true, nil
 	})
+}
+
+// narrow notes in each VPC with a way out whether packets may come that are too large for it. Only then its router looks: that costs each packet a little, and a network card may not do it.
+func narrow(s State) map[types.UID]VPC {
+	all, most := maps.Clone(s.VPCs), largest(s)
+	for id, v := range all {
+		if v.arrives = 0; v.WayOut != 0 && v.MTU < most {
+			v.arrives = most
+		}
+		all[id] = v
+	}
+	return all
 }

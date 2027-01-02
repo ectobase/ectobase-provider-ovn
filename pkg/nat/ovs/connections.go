@@ -1,12 +1,13 @@
 // Copyright ectobase contributors
 // SPDX-License-Identifier: Apache-2.0
 
-package linux
+package ovs
 
 import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"syscall"
@@ -25,7 +26,7 @@ import (
 const (
 	ctaOriginal, ctaReply, ctaID = 1, 2, 12
 	ctaState, ctaFilter          = 4, 25
-	ctaBothZones                 = 18
+	ctaMark, ctaBothZones        = 8, 18
 	ctaTCP, ctaTCPState          = 1, 1
 	ctaFilterOriginal            = 1
 	ctaFilterReply               = 2
@@ -40,25 +41,23 @@ const (
 	msgGet, msgDelete            = 1, 2
 )
 
-// connection is one of a VPC, in the kernel's table.
+// connection is one of a VPC, in the kernel's table. One that leaves with an address of the host is there twice: in the zone of its VPC, where Open vSwitch translates it to the address that
+// the VM has on the host (nat.Local), and without a zone but for what the VM sends (sentByVMs), where Linux translates that to its block.
 type connection struct {
-	vpc      int // the number, by the zone
+	linux    bool // it is the half of Linux
+	vpc      int  // the number, by the zone. 0 with linux
 	protocol uint8
-	inner    netip.Addr // of the VM
+	inner    netip.Addr // of the VM, or with linux what it has on the host
 	to       netip.Addr
 	toPort   uint16
 	public   netip.Addr // where the answers go
 	port     uint16
-	over     bool // with TCP: it has ended, and the kernel gives its port to a new one if there is no other
-	own      bool // by a whole address, or from outside to one
-	either   bool // with own: nothing is translated, as the VM has the same address inside. So to may be the VM as well, and inner the other side
+	mark     uint32 // who began it, and by which block (flows.go). 0 with linux
+	over     bool   // with TCP: it has ended, and the kernel gives its port to a new one if there is no other
 
 	family             uint8
 	original, id, zone []byte // as the kernel said it
 }
-
-// translated: answers do not go to the VM's own address.
-func (c *connection) translated() bool { return c.public != c.inner }
 
 type tuple struct {
 	source, to         netip.Addr
@@ -107,13 +106,13 @@ func tupleOf(b []byte) (t tuple) {
 }
 
 // read returns the connection of a message, or nil if it is not of a VPC.
-func read(m []byte) *connection {
+func (t *Translator) read(m []byte) *connection {
 	if len(m) < nl.SizeofNfgenmsg {
 		return nil
 	}
 	c := &connection{family: m[0]}
 	var reply []byte
-	var both uint16
+	both := 0
 	nft.Attributes(m[nl.SizeofNfgenmsg:], func(kind uint16, v, whole []byte) {
 		switch kind {
 		case ctaOriginal:
@@ -132,22 +131,28 @@ func read(m []byte) *connection {
 			})
 		case ctaID:
 			c.id = whole
+		case ctaMark:
+			c.mark = binary.BigEndian.Uint32(v)
 		case ctaBothZones:
-			c.zone, c.own = whole, true
-			both = binary.BigEndian.Uint16(v)
+			c.zone = whole
+			both = int(binary.BigEndian.Uint16(v))
 		}
 	})
 	if len(c.original) < 4 {
 		return nil
 	}
 	sent := tupleOf(c.original[4:])
-	c.vpc = int(max(sent.zone, both)) - ovnlocal.FirstZone + 1
-	if c.vpc < 1 || c.vpc > nat.MaxVPCs {
+	for _, first := range []int{ovnlocal.FirstZone, ovnlocal.FirstDNSZone} {
+		if v := both - first + 1; 1 <= v && v <= nat.MaxVPCs {
+			c.vpc = v
+		}
+	}
+	c.linux = both == 0 && t.Locals.Number(sent.source) != 0
+	if c.vpc == 0 && !c.linux {
 		return nil
 	}
 	back := tupleOf(reply)
-	c.either = c.own && sent.source == back.to && sent.to == back.source
-	if c.own && sent.source == back.to && !c.either { // the VM did not begin it
+	if c.mark&byOutside != 0 && !c.linux {
 		c.protocol, c.inner, c.to, c.toPort, c.public, c.port = sent.protocol, back.source, sent.source, sent.sourcePort, sent.to, sent.toPort
 		if c.protocol == unix.IPPROTO_ICMP || c.protocol == unix.IPPROTO_ICMPV6 {
 			c.port = sent.ping
@@ -167,46 +172,54 @@ func request(kind, flags int, family uint8) *nl.NetlinkRequest {
 	return r
 }
 
-// few is for how many addresses it costs less to look for each than to read all.
-const few = 8
-
-// connectionsOf calls f for each connection of these, or with nil for each of a VPC. Of these it finds those that they began themselves, and with arrived those
-// from outside too. What f gets is only good until it returns.
-func connectionsOf(ctx context.Context, of []nat.From, arrived bool, f func(*connection) error) error {
-	some := f
-	if of != nil {
-		some = func(c *connection) error {
-			if slices.ContainsFunc(c.ends(), func(x nat.From) bool { return slices.Contains(of, x) }) {
+// connectionsOf calls f for each connection of these, or with nil for each of a VPC and of Linux for one. numbers are those that they have on the host. What f gets is only good until it returns.
+func (t *Translator) connectionsOf(ctx context.Context, of []nat.From, numbers map[nat.From]int, f func(*connection) error) error {
+	// Each read walks through all buckets. For one address these are up to four, and all takes two. With 100,000 connections two addresses by themselves would
+	// take longer than all, and with 800,000 about as long.
+	if len(of) == 1 {
+		x, family := of[0], netlink.FAMILY_V4
+		if x.Inner.Is6() {
+			family = netlink.FAMILY_V6
+		}
+		asked := []netip.Addr{x.Inner}
+		if n := numbers[x]; n != 0 {
+			asked = append(asked, t.Locals.Address(n, x.Inner.Is4()))
+		}
+		for _, a := range asked {
+			some := func(c *connection) error {
+				if c.inner != a || !c.linux && c.from() != x {
+					return nil
+				}
 				return f(c)
 			}
-			return nil
-		}
-	}
-	if of != nil && len(of) <= few {
-		seen := map[netip.Addr]bool{} // two VPCs may have the same
-		for _, x := range of {
-			family := netlink.FAMILY_V4
-			if x.Inner.Is6() {
-				family = netlink.FAMILY_V6
-			}
-			if seen[x.Inner] {
-				continue
-			}
-			seen[x.Inner] = true
-			if err := dump(ctx, family, x.Inner, ctaOriginal, some); err != nil {
+			if err := t.dump(ctx, family, a, ctaOriginal, some); err != nil {
 				return err
 			}
-			if !arrived {
-				continue
-			}
-			if err := dump(ctx, family, x.Inner, ctaReply, some); err != nil {
+			// What somebody outside began.
+			if err := t.dump(ctx, family, a, ctaReply, some); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	for _, family := range families {
-		if err := dump(ctx, family, netip.Addr{}, 0, some); err != nil {
+	some := f
+	if of != nil {
+		mine := map[nat.From]bool{}
+		for _, x := range of {
+			mine[x] = true
+			if n := numbers[x]; n != 0 {
+				mine[nat.From{Inner: t.Locals.Address(n, x.Inner.Is4())}] = true
+			}
+		}
+		some = func(c *connection) error {
+			if mine[c.from()] {
+				return f(c)
+			}
+			return nil
+		}
+	}
+	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
+		if err := t.dump(ctx, family, netip.Addr{}, 0, some); err != nil {
 			return err
 		}
 	}
@@ -215,11 +228,8 @@ func connectionsOf(ctx context.Context, of []nat.From, arrived bool, f func(*con
 
 // dump reads a family of the table. With from, it reads what comes from this address, in whatever VPC, by the first packet or by the answer (side). The
 // kernel walks through all for that too, but it writes only these.
-func dump(ctx context.Context, family int, from netip.Addr, side int, f func(*connection) error) error {
-	// A change of the table while it is read: from the beginning. After some of those, what was there all the time was
-	// seen all the same.
-	var err error
-	for range 5 {
+func (t *Translator) dump(ctx context.Context, family int, from netip.Addr, side int, f func(*connection) error) error {
+	return uninterrupted(func() error {
 		var wrong error
 		r := request(msgGet, unix.NLM_F_DUMP, uint8(family)) //nolint:gosec // a family
 		if from.IsValid() {
@@ -237,8 +247,8 @@ func dump(ctx context.Context, family int, from netip.Addr, side int, f func(*co
 			r.AddData(tuple)
 			r.AddData(filter)
 		}
-		err = r.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool {
-			if c := read(m); c != nil {
+		err := r.ExecuteIter(unix.NETLINK_NETFILTER, 0, func(m []byte) bool {
+			if c := t.read(m); c != nil {
 				wrong = f(c)
 			}
 			return wrong == nil && ctx.Err() == nil
@@ -246,14 +256,19 @@ func dump(ctx context.Context, family int, from netip.Addr, side int, f func(*co
 		if wrong != nil || ctx.Err() != nil {
 			return errors.Join(wrong, ctx.Err())
 		}
-		if !errors.Is(err, nl.ErrDumpInterrupted) {
-			break
+		return err
+	})
+}
+
+// uninterrupted reads the table from the beginning if it changed meanwhile, a few times. If it still does, that is an error: a connection that nobody saw would go on after its
+// address is somebody else's. The next pass tries again.
+func uninterrupted(read func() error) (err error) {
+	for range 5 {
+		if err = read(); !errors.Is(err, nl.ErrDumpInterrupted) {
+			return err
 		}
 	}
-	if err != nil && !errors.Is(err, nl.ErrDumpInterrupted) {
-		return err
-	}
-	return nil
+	return fmt.Errorf("the kernel's table of connections changed each time that it was read: %w", err)
 }
 
 func (c *connection) end() error {
@@ -266,61 +281,69 @@ func (c *connection) end() error {
 	return err
 }
 
+// copied is good for longer than the read that it is from.
+func (c *connection) copied() *connection {
+	c.original, c.id, c.zone = padded(c.original), padded(c.id), padded(c.zone)
+	return c
+}
+
 func padded(b []byte) []byte { return append(append([]byte{}, b...), make([]byte, (4-len(b)%4)%4)...) }
 
-// from is whose it is.
+// from is whose it is. With linux it has no VPC.
 func (c *connection) from() nat.From { return nat.From{VPC: c.vpc, Inner: c.inner} }
 
-// ends are all whose it may be.
-func (c *connection) ends() []nat.From {
-	if c.either {
-		return []nat.From{c.from(), {VPC: c.vpc, Inner: c.to}}
-	}
-	return []nat.From{c.from()}
+// blocks are those of each address of a VPC, and who has which on the host.
+type blocks struct {
+	locals   nat.Locals
+	mappings map[nat.From][]nat.Mapping
+	numbers  map[nat.From]int
+	whose    map[netip.Addr]nat.From
 }
 
-// blocks are those of each address of a VPC.
-type blocks map[nat.From][]nat.Block
-
-func blocksOf(all []nat.Mapping) blocks {
-	of := blocks{}
+func (t *Translator) blocksOf(all []nat.Mapping) blocks {
+	b := blocks{t.Locals, map[nat.From][]nat.Mapping{}, map[nat.From]int{}, map[netip.Addr]nat.From{}}
 	for _, m := range all {
-		of[m.From()] = append(of[m.From()], m.Block)
-	}
-	return of
-}
-
-// of is the block that a connection goes by.
-func (b blocks) of(c *connection) (nat.Block, bool) {
-	for _, b := range b[c.from()] {
-		if b.Address == c.public && b.First <= c.port && c.port <= b.Last {
-			return b, true
+		b.mappings[m.From()] = append(b.mappings[m.From()], m)
+		if m.Local != 0 && !m.Public {
+			b.numbers[m.From()], b.whose[t.Locals.Address(m.Local, m.Inner.Is4())] = m.Local, m.From()
 		}
 	}
-	if c.either { // Two VMs of a VPC reach each other by its router. So if the other side has its address in this VPC, it is the VM.
-		for _, b := range b[nat.From{VPC: c.vpc, Inner: c.to}] {
-			if b.Address == c.to && b.Whole() {
-				return b, true
+	return b
+}
+
+// of is whose a connection is, and the block that it goes by. For the half in Open vSwitch of one that leaves by Linux, that is none: Linux says it.
+func (b blocks) of(c *connection) (nat.From, nat.Block, bool) {
+	from, there := c.from(), true
+	if c.linux {
+		from, there = b.whose[c.inner]
+	} else if c.mark&(byVM|byOutside) == 0 { // none of our flows began it
+		return from, nat.Block{}, false
+	} else if b.locals.Number(c.public) != 0 {
+		return from, nat.Block{}, b.whose[c.public] == from
+	}
+	if there {
+		for _, m := range b.mappings[from] {
+			if m.Public != c.linux && (c.linux || blockOf(m.Block) == c.mark&blockMask) && m.Address == c.public && m.First <= c.port && c.port <= m.Last {
+				return from, m.Block, true
 			}
 		}
 	}
-	return nat.Block{}, false
+	return from, nat.Block{}, false
 }
 
 // endOthers ends each connection that is not of one of these. If only some have others, of says whose to look at. The rules have to be as they should be by then. A packet that
 // met the old ones may be on its way still, and gets into the table a moment later: so it looks again until there is nothing
 // to end.
-func endOthers(ctx context.Context, stay []nat.Mapping, of []nat.From) error {
-	has := blocksOf(stay)
+func (t *Translator) endOthers(ctx context.Context, stay []nat.Mapping, of []nat.From, numbers map[nat.From]int) error {
+	has := t.blocksOf(stay)
 	quiet := 0
 	for range 50 {
 		var others []*connection
-		if err := connectionsOf(ctx, of, true, func(c *connection) error {
-			if _, stays := has.of(c); stays {
+		if err := t.connectionsOf(ctx, of, numbers, func(c *connection) error {
+			if _, _, stays := has.of(c); stays {
 				return nil
 			}
-			c.original, c.id, c.zone = padded(c.original), padded(c.id), padded(c.zone) // a copy
-			others = append(others, c)
+			others = append(others, c.copied())
 			return nil
 		}); err != nil {
 			return err

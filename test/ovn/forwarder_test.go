@@ -660,11 +660,12 @@ func TestForwarderOnHost(t *testing.T) {
 	w.says(true)
 	w.edge.says("that it is ready", ready)
 	eventually(t, "the machine has both ports", func() error {
-		if got := on(t, "h2", "ovs-vsctl", "list-ports", "br-int") + on(t, "h2", "ovs-vsctl", "list-ports", "br-edge"); !strings.Contains(got, "pub0") || !strings.Contains(got, "edge0") {
+		if got := on(t, "h2", "ovs-vsctl", "list-ports", "br-nat") + on(t, "h2", "ovs-vsctl", "list-ports", "br-edge"); !strings.Contains(got, "pub0") || !strings.Contains(got, "edge0") {
 			return errors.New(got)
 		}
 		return nil
 	})
+	on(t, "h2", "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-nat", "priority=500,in_port=1003,actions=output:1004") // its own flows do not let it
 	w.strangers(t, "a machine that sends as a host", "h2", "pub0")
 	four := w.stream(w.e, server4)
 	eventually(t, "it gets out", func() error {
@@ -704,7 +705,7 @@ func TestForwarderOnHost(t *testing.T) {
 		s.Forwarder, s.ForwarderNumber, s.ForwarderMTU = "", 0, 0
 	})
 	eventually(t, "the host has no port for forwarders, as there is none", func() error {
-		if got := on(t, "h2", "ovs-vsctl", "list-ports", "br-int"); strings.Contains(got, "pub0") {
+		if got := on(t, "h2", "ovs-vsctl", "show"); strings.Contains(got, "pub0") {
 			return errors.New(got)
 		}
 		return nil

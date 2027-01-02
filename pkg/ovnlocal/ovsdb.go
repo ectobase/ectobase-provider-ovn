@@ -39,6 +39,7 @@ type (
 		MAC           string            `ovsdb:"mac"`
 		Networks      []string          `ovsdb:"networks"`
 		Ipv6RaConfigs map[string]string `ovsdb:"ipv6_ra_configs"`
+		Options       map[string]string `ovsdb:"options"`
 	}
 	staticRoute struct {
 		UUID       string  `ovsdb:"_uuid"`
@@ -170,6 +171,19 @@ type (
 		CurCfg      int               `ovsdb:"cur_cfg"`
 		Bridges     []string          `ovsdb:"bridges"`
 		ExternalIDs map[string]string `ovsdb:"external_ids"`
+		Datapaths   map[string]string `ovsdb:"datapaths"`
+	}
+	ovsDatapath struct {
+		UUID  string         `ovsdb:"_uuid"`
+		Zones map[int]string `ovsdb:"ct_zones"`
+	}
+	ovsZone struct {
+		UUID     string  `ovsdb:"_uuid"`
+		Timeouts *string `ovsdb:"timeout_policy"`
+	}
+	ovsTimeouts struct {
+		UUID     string         `ovsdb:"_uuid"`
+		Timeouts map[string]int `ovsdb:"timeouts"`
 	}
 	ovsBridge struct {
 		UUID        string            `ovsdb:"_uuid"`
@@ -210,7 +224,7 @@ var (
 	}
 	southbound  = map[string]model.Model{"Chassis": &chassis{}, "Encap": &encap{}, "Service_Monitor": &serviceMonitor{}}
 	openVSwitch = map[string]model.Model{
-		"Open_vSwitch": &ovsRoot{}, "Bridge": &ovsBridge{}, "Port": &ovsPort{}, "Interface": &ovsInterface{},
+		"Open_vSwitch": &ovsRoot{}, "Datapath": &ovsDatapath{}, "CT_Zone": &ovsZone{}, "CT_Timeout_Policy": &ovsTimeouts{}, "Bridge": &ovsBridge{}, "Port": &ovsPort{}, "Interface": &ovsInterface{},
 	}
 )
 

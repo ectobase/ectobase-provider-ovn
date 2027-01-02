@@ -45,8 +45,9 @@ in
     dhcpcd
     etcd
     ethtool
+    ipset
     iproute2
-    iptables # for the rules of kube-proxy
+    iptables # for the rules of kube-proxy and Calico
     iputils
     jq
     nftables
