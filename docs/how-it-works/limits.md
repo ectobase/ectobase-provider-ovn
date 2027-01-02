@@ -6,7 +6,8 @@ description: "What the first release will not have, how large it can get, and wh
 # Limits
 
 These are the limits of the design. They come from decisions, and from experiments with OVN 26.09 and Open vSwitch 4.0 in VMs on one
-laptop. **Nothing was measured with real hosts yet.**
+laptop. **Nothing was measured with real hosts yet.** Our image has OVN 26.09 with
+[one patch](https://github.com/ectobase/ectobase-provider-ovn/blob/main/nix/ovn-zone-limit.patch), for the [limit of connections](#connections).
 
 ## What the first release will not have
 
@@ -164,6 +165,9 @@ fill the table, and no VM of the host gets a new connection. The agent changes t
   short connections a second. A shorter time stays.
 
 If that fails, or a limit does not come into effect in the kernel, the VMs go on without it, and the message in the host's `HostState` says so.
+
+The limits need the OVN of our image. An OVN 24.09 or later without our patch can set and remove the limit of a VM some thousand times a second, without an end, once a VM
+comes at the moment another one goes. That takes almost two cores of the host.
 
 **Why not more for each VM?** With a limit, the kernel walks through the VM's connections for each new one. In our measurement a new one took 0.15 ms with 16,000
 open ones, 0.4 ms with 32,000 and 1.3 ms with 55,000. Without a limit it took 0.02 ms, whatever the number.

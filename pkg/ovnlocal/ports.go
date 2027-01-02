@@ -339,7 +339,7 @@ func (l *Local) Unlimited(ctx context.Context) (string, error) {
 		}
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", fmt.Errorf("%s: %w", now, ctx.Err())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}

@@ -30,7 +30,13 @@
   outputs = { self, nixpkgs, flake-utils, ectobase, provider-ch, provider-local-ephemeral, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" ] (system:
       let
-        pkgs = import nixpkgs { inherit system; };
+        pkgs = import nixpkgs {
+          inherit system;
+          # The OVN of the image and of the lab. The patch says what it is for, and when it can go.
+          # OVN's own tests would add some ten minutes to a build, so they do not run here. nixpkgs runs them, without our
+          # patch. If the patch changes, run them once with doCheck = true.
+          overlays = [ (_: old: { ovn = old.ovn.overrideAttrs (o: { patches = o.patches or [ ] ++ [ ./nix/ovn-zone-limit.patch ]; doCheck = false; }); }) ];
+        };
         inherit (pkgs) lib;
         # The machines of make test-install, test-hosts and test-forwarders.
         machines = import ./nix/chart {

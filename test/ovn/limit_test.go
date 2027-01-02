@@ -4,6 +4,7 @@
 package ovn
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"maps"
@@ -129,6 +130,11 @@ func TestLimit(t *testing.T) {
 
 	// ovs-vswitchd only logs it when Linux takes no limit.
 	run(t, "tc", "-n", "h1", "qdisc", "del", "dev", x.tap, "ingress")
+	soon, cancel := context.WithTimeout(w.ctx(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := w.locals["h1"].Unlimited(soon); err == nil || !strings.Contains(err.Error(), "a1") {
+		t.Errorf("it does not say what it waited for: %v", err)
+	}
 	if free, err := w.locals["h1"].Unlimited(w.ctx()); err != nil || !strings.Contains(free, "a1") {
 		t.Errorf("nobody notices that Linux has no limit: %q, %v", free, err)
 	}
