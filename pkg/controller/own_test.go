@@ -481,7 +481,9 @@ func TestOwnAddressGoesOn(t *testing.T) {
 	n.ready(reasonAvailable, v, s)
 	n.reserve("web-v4")
 	a, h1, h2 := n.address("web-v4"), n.cells["a"].hosts["h1"], n.cells["a"].hosts["h2"]
-	one, two, far := n.interfaceWith("one", "web", "web-v4"), n.interfaceWith("two", "web", "web-v4"), n.interfaceWith("far", "far")
+	one := n.interfaceWith("one", "web", "web-v4")
+	n.says(one, reasonNotOpen) // it has the address: of two that name one, it is for the one that the controller looks at first
+	two, far := n.interfaceWith("two", "web", "web-v4"), n.interfaceWith("far", "far")
 	m, oneID := n.runs("one", "h1")
 	n.reached(a, oneID)
 	_, twoID := n.runs("two", "h2")

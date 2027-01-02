@@ -98,8 +98,14 @@ func (w *ownWorld) joins(g *vm, groups ...string) {
 // callsOwn has the outside open a connection to a port at a public address, and returns it with the answer to the first question.
 func callsOwn(t *testing.T, network string, from netip.Addr, to netip.AddrPort) (c net.Conn, answer string, err error) {
 	t.Helper()
+	return callsOwnFor(t, time.Second, network, from, to)
+}
+
+// callsOwnFor is callsOwn that waits so long for the connection.
+func callsOwnFor(t *testing.T, patience time.Duration, network string, from netip.Addr, to netip.AddrPort) (c net.Conn, answer string, err error) {
+	t.Helper()
 	_ = in(outNS, func() error {
-		d := net.Dialer{Timeout: time.Second}
+		d := net.Dialer{Timeout: patience}
 		if d.LocalAddr = net.Addr(net.TCPAddrFromAddrPort(netip.AddrPortFrom(from, 0))); network == "udp" {
 			d.LocalAddr = net.UDPAddrFromAddrPort(netip.AddrPortFrom(from, 0))
 		}
@@ -767,18 +773,22 @@ func TestAttackOnOwnAddress(t *testing.T) {
 	sink := from(t, w.x.ns, netip.AddrPortFrom(w.x.v4, attacked.Port()), netip.AddrPort{}) // it takes all, and says nothing
 	defer func() { _ = sink.Close() }()
 
-	// calls opens some new connections to a VM, and returns how many of them work.
-	calls := func(o own, n int) (works int, longest time.Duration) {
+	// calls opens some new connections to a VM, and returns how many of them work, and how many of those only after their first packet was sent again. Linux does
+	// that after one second.
+	calls := func(o own, n int, patience time.Duration) (works, again int, longest time.Duration) {
 		for range n {
 			began := time.Now()
-			c, _, err := callsOwn(t, "tcp", server4, netip.AddrPortFrom(o.v4, callPort))
+			c, _, err := callsOwnFor(t, patience, "tcp", server4, netip.AddrPortFrom(o.v4, callPort))
 			if err == nil {
-				works++
-				longest = max(longest, time.Since(began))
+				took := time.Since(began)
+				if works++; took > 900*time.Millisecond {
+					again++
+				}
+				longest = max(longest, took)
 				_ = c.Close()
 			}
 		}
-		return works, longest
+		return works, again, longest
 	}
 	for _, c := range []struct {
 		name string
@@ -798,27 +808,36 @@ func TestAttackOnOwnAddress(t *testing.T) {
 			}
 			w.settled(w.host)
 			others, mine := w.pairs(w.e, ownOfE, true), w.pairs(w.x, ownOfX, true)
-			missed, _ := upcalls(t, "h1")
 			began, end := time.Now(), w.attack(attacked)
-			time.Sleep(3 * time.Second)
-			works, longest := calls(ownOfE, 40)
-			worksHere, longestHere := calls(ownOfX, 20)
+			time.Sleep(time.Second) // until the kernel has its flows, each packet goes to Open vSwitch: up to 16,000, by how soon that gets a CPU
+			missed, _ := upcalls(t, "h1")
+			known := time.Now()
+			time.Sleep(2 * time.Second)
+			works, again, longest := calls(ownOfE, 40, 3*time.Second)
+			worksHere, _, longestHere := calls(ownOfX, 20, time.Second)
 			others.goOn("during the attack")
 			mine.goOn("during the attack, those of the VM that is attacked")
 			places := strings.TrimSpace(output("ip", "netns", "exec", "h1", "sysctl", "-n", "net.netfilter.nf_conntrack_count"))
 			n := end()
 			took := time.Since(began)
 			after, _ := upcalls(t, "h1")
-			t.Logf("%.0f packets a second. Of the other VM %d of 40 new connections work, the longest after %s. Of the attacked one %d of 20, the longest after %s. The host had %s connections, and Open vSwitch %d new flows",
-				float64(n)/took.Seconds(), works, longest.Round(time.Millisecond), worksHere, longestHere.Round(time.Millisecond), places, after-missed)
+			unknown := float64(after-missed) / time.Since(known).Seconds()
+			t.Logf("%.0f packets a second. Of the other VM %d of 40 new connections work, %d of them at the second try, the longest after %s. Of the attacked one %d of 20, the longest after %s. The host had %s connections, and after the first second Open vSwitch got %.1f packets a second",
+				float64(n)/took.Seconds(), works, again, longest.Round(time.Millisecond), worksHere, longestHere.Round(time.Millisecond), places, unknown)
 			if works < 40 {
 				t.Errorf("of the other VM only %d of 40 new connections work", works)
+			}
+			// If the table is full, the kernel makes room by throwing out connections that are not established yet. Now and then that is a new one of the other VM.
+			if again > 2 {
+				t.Errorf("of the other VM %d of 40 new connections work only at the second try", again)
 			}
 			if !c.open && worksHere < 20 {
 				t.Errorf("the group refuses the attack, and only %d of 20 new connections to another port work", worksHere)
 			}
-			if after-missed > 5000 {
-				t.Errorf("Open vSwitch got %d new flows", after-missed)
+			// These are the packets for which the kernel had no flow, by the attack and by all that is wanted: 3 a second at most. If the kernel loses the flows of
+			// the attack each second, there were 14 or more.
+			if unknown > 5 {
+				t.Errorf("after the first second of the attack, the kernel had no flow for %.1f packets a second", unknown)
 			}
 		})
 	}
