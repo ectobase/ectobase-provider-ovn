@@ -445,24 +445,27 @@ func (b *Backend) history(ctx context.Context) (*recordv1alpha1.History, error) 
 	return h, err
 }
 
-// Waiting are the hosts that have not yet applied v, of those that have contact and are ready.
-// An address or a number gets a new owner once there is none. The others get v as
-// HostState.spec.catchUp before (AddressReuse in the models).
-func (b *Backend) Waiting(ctx context.Context, v dataplanev1alpha1.Version) (waiting, notAsked []string, err error) {
-	all := &dataplanev1alpha1.HostStateList{}
-	if err := b.cfg.Client.List(ctx, all); err != nil {
+// Applied is the newest version up to v that all hosts have applied that have contact and are ready, or nil if one of them
+// applied none of this history. An address or a number that was given back at that one or before gets a new owner then. The
+// hosts that are not asked get v as HostState.spec.catchUp before, if they did not apply it (AddressReuse in the models).
+func (b *Backend) Applied(ctx context.Context, v dataplanev1alpha1.Version) (all *dataplanev1alpha1.Version, notAsked []string, err error) {
+	hosts := &dataplanev1alpha1.HostStateList{}
+	if err := b.cfg.Client.List(ctx, hosts); err != nil {
 		return nil, nil, err
 	}
-	for i := range all.Items {
-		switch hs := &all.Items[i]; {
+	all = &v
+	for i := range hosts.Items {
+		switch hs := &hosts.Items[i]; {
 		case reached(v.History, v.ResourceVersion, hs.Status.Applied):
-		case b.contact(hs) && hs.Status.Ready:
-			waiting = append(waiting, hs.Name)
-		default:
+		case !b.contact(hs) || !hs.Status.Ready:
 			notAsked = append(notAsked, hs.Name)
+		case hs.Status.Applied == nil || hs.Status.Applied.History != v.History:
+			all = nil
+		case all != nil && !reached(all.History, all.ResourceVersion, hs.Status.Applied):
+			all = hs.Status.Applied.DeepCopy()
 		}
 	}
-	return waiting, notAsked, nil
+	return all, notAsked, nil
 }
 
 // ForgetHost deletes what the provider has of a host whose Host is gone (Leave in the model):
