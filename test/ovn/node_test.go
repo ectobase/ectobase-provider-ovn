@@ -109,10 +109,11 @@ func within(t *testing.T, limit time.Duration, what string, f func() error) {
 type network struct {
 	vpc, subnet types.UID
 	number      int32
+	four        string // what its IPv4 addresses begin with
 }
 
 // theNetwork is that of all attachments that provider.of does not name.
-var theNetwork, otherNetwork = network{theVPC, "s", vpcNumber}, network{"w", "s-w", vpcNumber + 10}
+var theNetwork, otherNetwork = network{theVPC, "s", vpcNumber, "10.0.1."}, network{"w", "s-w", vpcNumber + 10, "10.0.1."}
 
 func newProvider(t *testing.T, flags ...string) *provider {
 	names := hosts(t)
@@ -187,9 +188,12 @@ func newProvider(t *testing.T, flags ...string) *provider {
 	return p
 }
 
+// v4 is an address of it.
+func (n network) v4(number int32) string { return n.four + fmt.Sprint(number) }
+
 func (n network) state() *v1alpha1.VPCState {
 	return &v1alpha1.VPCState{ObjectMeta: metav1.ObjectMeta{Name: string(n.vpc)}, Spec: v1alpha1.VPCStateSpec{Number: n.number, MTU: 1400, NAT: v1alpha1.NATShared,
-		Subnets: []v1alpha1.SubnetState{{UID: n.subnet, Number: n.number + 1, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"}}}}
+		Subnets: []v1alpha1.SubnetState{{UID: n.subnet, Number: n.number + 1, IPv4: n.v4(0) + "/24", IPv6: "fd00:0:0:1::/64"}}}}
 }
 
 func (p *provider) write(name string, b []byte) string {
@@ -361,9 +365,9 @@ func (a *agent) tryAttachAs(id, of string, number int32, mode corev1alpha1.Grant
 	n := a.p.networkOf(id)
 	b, err := ovncontext.Context{
 		Namespace: "n", VPC: ovncontext.Numbered{UID: n.vpc, Number: n.number, Name: "v"},
-		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: n.subnet, Number: n.number + 1, Name: "s"}, IPv4: "10.0.1.0/24", IPv6: "fd00:0:0:1::/64"},
+		Subnet:    ovncontext.Subnet{Numbered: ovncontext.Numbered{UID: n.subnet, Number: n.number + 1, Name: "s"}, IPv4: n.v4(0) + "/24", IPv6: "fd00:0:0:1::/64"},
 		Interface: ovncontext.Numbered{UID: types.UID(of), Number: number, Name: of},
-		Addresses: []ovncontext.Address{{Name: "v4", Address: fmt.Sprintf("10.0.1.%d", number)}, {Name: "v6", Address: fmt.Sprintf("fd00:0:0:1::%x", number)}},
+		Addresses: []ovncontext.Address{{Name: "v4", Address: n.v4(number)}, {Name: "v6", Address: fmt.Sprintf("fd00:0:0:1::%x", number)}},
 	}.Encode()
 	must(a.p.t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -388,7 +392,7 @@ func (a *agent) detach(id string) {
 
 func (p *provider) endpoint(name string, number int32, a *agent, id string) *v1alpha1.Endpoint {
 	return &v1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.EndpointSpec{VPC: p.networkOf(id).vpc, Subnet: p.networkOf(id).subnet, Number: number, Holder: "m-" + id + ".eth0",
-		Addresses: []string{fmt.Sprintf("10.0.1.%d", number), fmt.Sprintf("fd00:0:0:1::%x", number)}, Place: &v1alpha1.Place{Host: a.name, Attachment: id}}}
+		Addresses: []string{p.networkOf(id).v4(number), fmt.Sprintf("fd00:0:0:1::%x", number)}, Place: &v1alpha1.Place{Host: a.name, Attachment: id}}}
 }
 
 // openTap opens a tap in a network namespace as Cloud Hypervisor does, and sets it up. It makes one that
@@ -437,7 +441,7 @@ func (a *agent) run(name string, number int32, dev *networkpluginv1alpha1.Attach
 	t.Helper()
 	tap := dev.GetDevice().GetTap().GetName()
 	g := &vm{w: &world{t: t}, name: name, ns: "vm-" + name, host: a.host, tap: tap,
-		v4: netip.MustParseAddr(fmt.Sprintf("10.0.1.%d", number)), v6: netip.MustParseAddr(fmt.Sprintf("fd00:0:0:1::%x", number))}
+		v4: netip.MustParseAddr(a.p.networkOf(name).v4(number)), v6: netip.MustParseAddr(fmt.Sprintf("fd00:0:0:1::%x", number))}
 	output("ip", "netns", "del", g.ns)
 	run(t, "ip", "netns", "add", g.ns)
 	t.Cleanup(func() { output("ip", "netns", "del", g.ns) })
@@ -449,7 +453,7 @@ func (a *agent) run(name string, number int32, dev *networkpluginv1alpha1.Attach
 	run(t, "ip", "-n", g.ns, "link", "set", "eth0", "address", dev.GetMac(), "mtu", fmt.Sprint(dev.GetMtu()), "up")
 	run(t, "ip", "-n", g.ns, "addr", "add", g.v4.String()+"/24", "dev", "eth0")
 	run(t, "ip", "-n", g.ns, "addr", "add", g.v6.String()+"/64", "dev", "eth0")
-	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", "10.0.1.1")
+	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", a.p.networkOf(name).v4(1))
 	run(t, "ip", "-n", g.ns, "route", "add", "default", "via", "fd00:0:0:1::1")
 	g.inner = inside
 	g.outer.Store(outside)

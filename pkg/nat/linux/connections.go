@@ -51,6 +51,7 @@ type connection struct {
 	port     uint16
 	over     bool // with TCP: it has ended, and the kernel gives its port to a new one if there is no other
 	own      bool // by a whole address, or from outside to one
+	either   bool // with own: nothing is translated, as the VM has the same address inside. So to may be the VM as well, and inner the other side
 
 	family             uint8
 	original, id, zone []byte // as the kernel said it
@@ -145,7 +146,8 @@ func read(m []byte) *connection {
 		return nil
 	}
 	back := tupleOf(reply)
-	if c.own && sent.source == back.to { // the VM did not begin it
+	c.either = c.own && sent.source == back.to && sent.to == back.source
+	if c.own && sent.source == back.to && !c.either { // the VM did not begin it
 		c.protocol, c.inner, c.to, c.toPort, c.public, c.port = sent.protocol, back.source, sent.source, sent.sourcePort, sent.to, sent.toPort
 		if c.protocol == unix.IPPROTO_ICMP || c.protocol == unix.IPPROTO_ICMPV6 {
 			c.port = sent.ping
@@ -174,7 +176,7 @@ func connectionsOf(ctx context.Context, of []nat.From, arrived bool, f func(*con
 	some := f
 	if of != nil {
 		some = func(c *connection) error {
-			if slices.Contains(of, c.from()) {
+			if slices.ContainsFunc(c.ends(), func(x nat.From) bool { return slices.Contains(of, x) }) {
 				return f(c)
 			}
 			return nil
@@ -269,6 +271,14 @@ func padded(b []byte) []byte { return append(append([]byte{}, b...), make([]byte
 // from is whose it is.
 func (c *connection) from() nat.From { return nat.From{VPC: c.vpc, Inner: c.inner} }
 
+// ends are all whose it may be.
+func (c *connection) ends() []nat.From {
+	if c.either {
+		return []nat.From{c.from(), {VPC: c.vpc, Inner: c.to}}
+	}
+	return []nat.From{c.from()}
+}
+
 // blocks are those of each address of a VPC.
 type blocks map[nat.From][]nat.Block
 
@@ -285,6 +295,13 @@ func (b blocks) of(c *connection) (nat.Block, bool) {
 	for _, b := range b[c.from()] {
 		if b.Address == c.public && b.First <= c.port && c.port <= b.Last {
 			return b, true
+		}
+	}
+	if c.either { // Two VMs of a VPC reach each other by its router. So if the other side has its address in this VPC, it is the VM.
+		for _, b := range b[nat.From{VPC: c.vpc, Inner: c.to}] {
+			if b.Address == c.to && b.Whole() {
+				return b, true
+			}
 		}
 	}
 	return nat.Block{}, false
