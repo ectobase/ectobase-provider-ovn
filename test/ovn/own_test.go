@@ -797,9 +797,11 @@ func TestAttackOnOwnAddress(t *testing.T) {
 	}{{"the group refuses it", false, ""}, {"the group allows it", true, ""}, {"the table of connections is full", true, "200000"}} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.max != "" {
-				before := strings.TrimSpace(output("sysctl", "-n", "net.netfilter.nf_conntrack_max"))
-				run(t, "sysctl", "-qw", "net.netfilter.nf_conntrack_max="+c.max)
-				defer run(t, "sysctl", "-qw", "net.netfilter.nf_conntrack_max="+before)
+				for _, name := range []string{"net.netfilter.nf_conntrack_max", "net.netfilter.nf_conntrack_buckets"} { // as many buckets as places, as a host has
+					before := strings.TrimSpace(output("sysctl", "-n", name))
+					run(t, "sysctl", "-qw", name+"="+c.max)
+					defer run(t, "sysctl", "-qw", name+"="+before)
+				}
 			}
 			if c.open {
 				w.allows(otherNetwork, v1alpha1.GroupRule{Prefix: "0.0.0.0/0"}, v1alpha1.GroupRule{Prefix: "::/0"})
@@ -808,21 +810,25 @@ func TestAttackOnOwnAddress(t *testing.T) {
 			}
 			w.settled(w.host)
 			others, mine := w.pairs(w.e, ownOfE, true), w.pairs(w.x, ownOfX, true)
+			// What is left of an attack uses up the limit of its VM and the kernel's table, also for the test that comes next.
+			defer run(t, "ip", "netns", "exec", "h1", "conntrack", "-F")
 			began, end := time.Now(), w.attack(attacked)
-			time.Sleep(time.Second) // until the kernel has its flows, each packet goes to Open vSwitch: up to 16,000, by how soon that gets a CPU
-			missed, _ := upcalls(t, "h1")
-			known := time.Now()
-			time.Sleep(2 * time.Second)
+			time.Sleep(3 * time.Second)
 			works, again, longest := calls(ownOfE, 40, 3*time.Second)
 			worksHere, _, longestHere := calls(ownOfX, 20, time.Second)
 			others.goOn("during the attack")
 			mine.goOn("during the attack, those of the VM that is attacked")
 			places := strings.TrimSpace(output("ip", "netns", "exec", "h1", "sysctl", "-n", "net.netfilter.nf_conntrack_count"))
-			n := end()
-			took := time.Since(began)
+			// Only now: the kernel has no flows yet for the first packets of an attack, up to 16,000, nor for some of the connections above. What leaves goes to
+			// the forwarders by the hash of its connection, and each bucket of that needs a flow of its own.
+			missed, _ := upcalls(t, "h1")
+			known := time.Now()
+			time.Sleep(5 * time.Second)
 			after, _ := upcalls(t, "h1")
 			unknown := float64(after-missed) / time.Since(known).Seconds()
-			t.Logf("%.0f packets a second. Of the other VM %d of 40 new connections work, %d of them at the second try, the longest after %s. Of the attacked one %d of 20, the longest after %s. The host had %s connections, and after the first second Open vSwitch got %.1f packets a second",
+			n := end()
+			took := time.Since(began)
+			t.Logf("%.0f packets a second. Of the other VM %d of 40 new connections work, %d of them at the second try, the longest after %s. Of the attacked one %d of 20, the longest after %s. The host had %s connections, and then Open vSwitch got %.1f packets a second",
 				float64(n)/took.Seconds(), works, again, longest.Round(time.Millisecond), worksHere, longestHere.Round(time.Millisecond), places, unknown)
 			if works < 40 {
 				t.Errorf("of the other VM only %d of 40 new connections work", works)
@@ -834,10 +840,9 @@ func TestAttackOnOwnAddress(t *testing.T) {
 			if !c.open && worksHere < 20 {
 				t.Errorf("the group refuses the attack, and only %d of 20 new connections to another port work", worksHere)
 			}
-			// These are the packets for which the kernel had no flow, by the attack and by all that is wanted: 3 a second at most. If the kernel loses the flows of
-			// the attack each second, there were 14 or more.
+			// If the kernel loses the flows of the attack each second, there are more.
 			if unknown > 5 {
-				t.Errorf("after the first second of the attack, the kernel had no flow for %.1f packets a second", unknown)
+				t.Errorf("while the attack went on, the kernel had no flow for %.1f packets a second", unknown)
 			}
 		})
 	}
