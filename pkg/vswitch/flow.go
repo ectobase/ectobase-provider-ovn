@@ -342,11 +342,11 @@ func after(b []byte) ([]byte, bool) {
 		return nil, false
 	}
 	size := int(binary.BigEndian.Uint16(b[2:]))
-	size = (size + 7) / 8 * 8
-	if size < 4 || size > len(b) {
+	all := (size + 7) / 8 * 8
+	if size < 4 || all > len(b) {
 		return nil, false
 	}
-	return b[size:], true
+	return b[all:], true
 }
 
 var errNoFlow = errors.New("a flow of Open vSwitch that is none")
