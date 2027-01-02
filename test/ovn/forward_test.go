@@ -153,6 +153,7 @@ func (w *forwarderWorld) write(table *forward.Table) {
 func wrongTable(t *testing.T, h string) (right func()) {
 	t.Helper()
 	on(t, h, "ovs-ofctl", "-O", "OpenFlow15", "add-flow", "br-edge", "priority=65535,in_port=2,actions=output:1")
+	on(t, h, "ovs-appctl", "revalidator/wait") // until then the kernel may still drop some by the flow of before
 	right = func() {
 		output("lab", "on", h, "ovs-ofctl", "-O", "OpenFlow15", "--strict", "del-flows", "br-edge", "priority=65535,in_port=2")
 	}
