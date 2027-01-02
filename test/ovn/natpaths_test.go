@@ -199,6 +199,27 @@ func TestConnectionsStay(t *testing.T) {
 	w.noLeak()
 }
 
+// What a VM had may be that of another one as soon as the translator is done. Until then it waits for what the datapath remembers, which would still go to the old one.
+func TestWaitsForTheDatapath(t *testing.T) {
+	w := newNATWorld(t)
+	a := w.boot("a", "one", "a1", 11, "h1")
+	a.place()
+	b := w.give(a, 0)
+	w.translate("h1")
+	a.goesOut(w, b)
+	w.take(a)
+	delete(w.ways["h1"], a.vpc) // its number is free then
+	on(t, "h1", "ovs-appctl", "revalidator/pause")
+	soon, cancel := timeout(t, 2*time.Second)
+	defer cancel()
+	err := in("h1", func() error { return w.translators["h1"].Apply(soon, w.stateOf("h1")) })
+	on(t, "h1", "ovs-appctl", "revalidator/resume") // once: without a pause before it, Open vSwitch hangs
+	if !errors.Is(err, os.ErrDeadlineExceeded) {    // it waited for Open vSwitch
+		t.Errorf("the datapath forgets nothing, and the translator says: %v", err)
+	}
+	w.translate("h1")
+}
+
 // A VM that comes from another host has connections that this one does not know. If it sends, it hears at once that
 // they are over.
 //

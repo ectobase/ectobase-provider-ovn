@@ -153,13 +153,13 @@ func TestWayOutIsClosed(t *testing.T) {
 
 	// The operator opens a range. The host has addresses in it, which stay closed, and those of the other hosts too.
 	w.translators["h1"].AllowPrivate = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fc00::/7")}
-	w.never = addresses("10.9.0.1", "10.9.0.2", "fd09::1", "fd09::2")
+	w.never = addresses("10.9.0.1", "10.9.0.2", "fd09::1", "fd09::2", "10.200.0.8", "fd00:9::8") // the last two: a host with one interface for all
 	w.translate("h1")
 	run(t, "ip", "netns", "exec", outNS, "ip", "-6", "route", "add", "local", "fd00:9::/64", "dev", "lo")
 	for _, to := range []netip.Addr{netip.MustParseAddr("10.200.0.9"), netip.MustParseAddr("fd00:9::9")} {
 		w.fromPort(a.asks(to), b)
 	}
-	check(append(host, addresses("10.9.0.2", "fd09::2", "192.168.0.5", "100.64.0.5", "fe80::2")...))
+	check(append(host, addresses("10.9.0.2", "fd09::2", "10.200.0.8", "fd00:9::8", "192.168.0.5", "100.64.0.5", "fe80::2")...))
 	w.noLeak()
 }
 
