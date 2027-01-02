@@ -4,6 +4,7 @@
 package ovn
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,9 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/ectobase/ectobase-provider-ovn/api/dataplane"
 	"github.com/ectobase/ectobase-provider-ovn/api/dataplane/v1alpha1"
 	"github.com/ectobase/ectobase-provider-ovn/pkg/ovnlocal"
 )
@@ -69,6 +72,20 @@ func entries(t *testing.T, a netip.Addr) map[string]entry {
 		all[m[7]] = entry{m[1] + " by " + who, left, strings.TrimSpace(l)}
 	}
 	return all
+}
+
+// zoneIn is that of the connections that go by a public address.
+func zoneIn(t *testing.T, h string, a netip.Addr) int {
+	t.Helper()
+	for l := range strings.Lines(on(t, h, "sh", "-c", "conntrack -L -p udp 2>/dev/null")) {
+		if m := regexp.MustCompile(`=` + regexp.QuoteMeta(a.String()) + ` .*zone=(\d+)`).FindStringSubmatch(l); m != nil {
+			if zone, _ := strconv.Atoi(m[1]); zone >= ovnlocal.FirstZone {
+				return zone
+			}
+		}
+	}
+	t.Fatalf("%s has no connection", a)
+	return 0
 }
 
 func kinds(all map[string]entry) []string {
@@ -262,6 +279,41 @@ func TestSharedAddressIsThatOfTheVM(t *testing.T) {
 		}
 	}
 	asks("the other block", 4096)
+
+	// Even a connection that the agent missed leaves by no port that is closed, and neither does an error about it. By one that is open both do.
+	for i, c := range []struct {
+		first uint16
+		whose string
+		want  bool
+	}{{4096, "its own", true}, {3072, "nobody's", false}, {3072, "another VPC's", false}} {
+		if c.whose == "another VPC's" {
+			given := block(3072, v1alpha1.PieceOpen)
+			given.Endpoint, given.Giving = "e", 5000
+			has(given, block(4096, v1alpha1.PieceOpen))
+			w.settled(w.host)
+		}
+		from, to := netip.AddrPortFrom(g.v4, c.first+5+uint16(i)), netip.AddrPortFrom(server4, 1000+c.first) //nolint:gosec // up to 2
+		on(t, "h1", "conntrack", "-I", "-w", fmt.Sprint(zoneIn(t, "h1", g.v4)), "-p", "udp", "-s", from.Addr().String(), "-d", to.Addr().String(), "--sport", fmt.Sprint(from.Port()), "--dport", fmt.Sprint(to.Port()),
+			"-r", to.Addr().String(), "-q", from.Addr().String(), "--reply-port-src", fmt.Sprint(to.Port()), "--reply-port-dst", fmt.Sprint(from.Port()), "-t", "60", "-u", "SEEN_REPLY", "-m", fmt.Sprint(1<<20|uint32(c.first/64)|uint32(c.first/64)<<10))
+		w.out.forget()
+		nobody := append([]byte{3, 3, 0, 0, 0, 0, 0, 0}, datagram(to, from, nil)...)
+		binary.BigEndian.PutUint16(nobody[2:], checksum(nobody))
+		for range 5 {
+			for _, p := range [][]byte{datagram(from, to, []byte("missed")), packetOf(from.Addr(), to.Addr(), unix.IPPROTO_ICMP, nobody, 0, 0)} {
+				sendFrame(t, g.ns, "eth0", dataplane.MAC(sameRange.number+1, dataplane.RouterPort), p)
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+		packets := w.out.seen(func(p packet) bool { return p.from == from && p.to == to })
+		errs := w.out.seen(func(p packet) bool {
+			return p.protocol == unix.IPPROTO_ICMP && p.answer && p.from.Addr() == from.Addr() && p.to.Addr() == to.Addr()
+		})
+		if len(packets) > 0 != c.want || len(errs) > 0 != c.want {
+			t.Errorf("the agent missed a connection of the block %d, which is %s now: %d packets of it leave, and %d errors about it", c.first, c.whose, len(packets), len(errs))
+		}
+	}
+	has(block(4096, v1alpha1.PieceOpen))
+	w.settled(w.host)
 	w.e.leavesBy(1024)
 	w.f.leavesBy(2048)
 }
