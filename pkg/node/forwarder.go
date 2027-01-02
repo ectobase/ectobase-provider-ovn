@@ -242,7 +242,8 @@ func NewForwarder(ctx context.Context, cfg ForwarderConfig) (*ForwarderAgent, er
 		cfg.Probes = DefaultProbes
 	}
 	f := &ForwarderAgent{cfg: cfg, work: make(bell, 1), ovn: make(bell, 1), news: make(bell, 1), began: time.Now(), contact: time.Now(),
-		noOVN: errors.New("the agent is not connected to OVN yet"), reason: "Starting", trouble: "the agent starts"}
+		noOVN: errors.New("the agent is not connected to OVN yet"), reason: "Starting", trouble: "the agent starts",
+		late: true} // the last agent may have ended before it knew
 	f.feeds = &forwarderFeeds{follower: follower{api: cfg.API, changed: f.work.ring, orders: none, quick: true}}
 	found, err := cfg.Edge.Found(ctx)
 	if err != nil {

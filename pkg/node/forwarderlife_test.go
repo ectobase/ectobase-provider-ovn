@@ -89,6 +89,7 @@ type fakeEdge struct {
 	Edge
 	did     []string
 	late    error // of Settled
+	same    bool  // Write finds all as it should be
 	settled int
 	flows   bool // of There
 	silent  bool // the next router
@@ -101,7 +102,7 @@ func (e *fakeEdge) Write(_ context.Context, t *forward.Table) (bool, error) {
 	for g := range t.Grains {
 		s += fmt.Sprintf(" %s:%d", g.Address, g.First)
 	}
-	if len(e.did) > 0 && e.did[len(e.did)-1] == s {
+	if e.same || len(e.did) > 0 && e.did[len(e.did)-1] == s {
 		return false, nil
 	}
 	e.did = append(e.did, s)
@@ -259,6 +260,27 @@ func TestForwarderSaysTheTableOnceSettled(t *testing.T) {
 	asked := e.settled
 	if err := f.bring(t.Context(), true); err != nil || e.settled != asked {
 		t.Errorf("nothing changed, and it waits again: %v", err)
+	}
+}
+
+// The agent before may have ended between its write and the check. So the flows being right is not enough.
+func TestForwarderChecksWhatTheLastAgentWrote(t *testing.T) {
+	s, e := &edgeStore{life: "one", object: true, first: 1024, version: 900}, &fakeEdge{same: true, late: errors.New("a round is missing")}
+	f, err := NewForwarder(t.Context(), ForwarderConfig{Name: "edge", API: s, Ask: s, Edge: e, Log: logr.Discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ask(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); e.settled == 0; time.Sleep(5 * time.Millisecond) {
+		if err = f.bring(t.Context(), false); f.applied != nil || time.Now().After(end) {
+			t.Fatalf("it did not check, and it says %+v, %v", f.applied, err)
+		}
+	}
+	e.late = nil
+	if err := f.bring(t.Context(), false); err != nil || f.applied == nil {
+		t.Errorf("all is in effect, and it says %+v, %v", f.applied, err)
 	}
 }
 
