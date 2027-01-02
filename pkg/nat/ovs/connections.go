@@ -172,39 +172,32 @@ func request(kind, flags int, family uint8) *nl.NetlinkRequest {
 	return r
 }
 
-// few is for how many addresses it costs less to look for each than to read all.
-const few = 8
-
 // connectionsOf calls f for each connection of these, or with nil for each of a VPC and of Linux for one. numbers are those that they have on the host. What f gets is only good until it returns.
 func (t *Translator) connectionsOf(ctx context.Context, of []nat.From, numbers map[nat.From]int, f func(*connection) error) error {
-	if of != nil && len(of) <= few {
-		seen := map[netip.Addr]bool{} // two VPCs may have the same
-		for _, x := range of {
-			family, asked := netlink.FAMILY_V4, []netip.Addr{x.Inner}
-			if x.Inner.Is6() {
-				family = netlink.FAMILY_V6
+	// Each read walks through all buckets. For one address these are up to four, and all takes two. With 100,000 connections two addresses by themselves would
+	// take longer than all, and with 800,000 about as long.
+	if len(of) == 1 {
+		x, family := of[0], netlink.FAMILY_V4
+		if x.Inner.Is6() {
+			family = netlink.FAMILY_V6
+		}
+		asked := []netip.Addr{x.Inner}
+		if n := numbers[x]; n != 0 {
+			asked = append(asked, t.Locals.Address(n, x.Inner.Is4()))
+		}
+		for _, a := range asked {
+			some := func(c *connection) error {
+				if c.inner != a || !c.linux && c.from() != x {
+					return nil
+				}
+				return f(c)
 			}
-			if n := numbers[x]; n != 0 {
-				asked = append(asked, t.Locals.Address(n, x.Inner.Is4()))
+			if err := t.dump(ctx, family, a, ctaOriginal, some); err != nil {
+				return err
 			}
-			for _, a := range asked {
-				if seen[a] {
-					continue
-				}
-				seen[a] = true
-				some := func(c *connection) error {
-					if c.inner != a || !c.linux && !slices.Contains(of, c.from()) {
-						return nil
-					}
-					return f(c)
-				}
-				if err := t.dump(ctx, family, a, ctaOriginal, some); err != nil {
-					return err
-				}
-				// What somebody outside began.
-				if err := t.dump(ctx, family, a, ctaReply, some); err != nil {
-					return err
-				}
+			// What somebody outside began.
+			if err := t.dump(ctx, family, a, ctaReply, some); err != nil {
+				return err
 			}
 		}
 		return nil

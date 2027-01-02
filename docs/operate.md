@@ -30,6 +30,9 @@ on all hosts of a cell at once, and Open vSwitch on one host after the other, an
 
 An update to another version of OVN or Open vSwitch was not tried yet.
 
+**From a build without [#57](https://github.com/ectobase/ectobase-provider-ovn/pull/57), on hosts and on forwarders:** empty the machine, update, then `rm -r /var/lib/openvswitch` there, and restart it. Else the new agent cannot make its devices, as the old ones
+have their names, and nothing gets out. This way was not tried as a whole.
+
 ## When something is down { #away }
 
 [When something is away](how-it-works/index.md#away) says what goes on and what waits. Nothing needs a step of yours: each part goes on where it was once it
@@ -140,6 +143,9 @@ All of this mends itself:
 | [a restore](#restore) of the provider's etcd | nothing that is open, if the network of the VM and the `NATGateway` [are in the backup](#restore). What goes by forwarders [stands still](#restore-forwarders) for about a minute. New VMs wait, and a block whose wait is over is not given out yet | until each host has read everything anew |
 
 A block never goes to somebody else too early in any of these cases: a wait may only take longer.
+
+**Many VMs lose their ports at once while the host's table of connections is nearly full:** the host can take 10 to 20 seconds to end their connections and give the ports back. It may say
+`context deadline exceeded` for the way out meanwhile, and goes on by itself. We saw that with 800,000 connections.
 
 **Something on the host removes all rules**, such as `nft flush ruleset` or a restart of `nftables.service`: the agent puts its own back within 10 seconds. Until then no VM gets answers by
 an address of the host, and **a VM may reach services of its host in this time**. What goes by public addresses goes on. So reload your firewall in a way that touches only your own tables.
