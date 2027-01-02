@@ -91,6 +91,7 @@
           vm-ovn = ectobase.lib.vmtest.mkTest {
             inherit pkgs;
             name = "ovn";
+            globalTimeout = 2 * 60 * 60; # an hour, as it is without this, is just enough on a quiet machine
             machines.lab = ./nix/lab;
             needsVMs = "Open vSwitch must not get into the kernel of the machine under them";
             testScript = builtins.readFile ./test/ovn/test-ovn.py;
@@ -119,6 +120,7 @@
           vm-forwarders = ectobase.lib.vmtest.mkTest {
             inherit pkgs;
             name = "forwarders";
+            globalTimeout = 2 * 60 * 60; # as above
             machines = {
               # Less than in make test-hosts, as there are more of them.
               kube = { lib, ... }: { imports = with machines; [ kube movingGuests hosts ]; virtualisation.memorySize = lib.mkForce 4608; };
