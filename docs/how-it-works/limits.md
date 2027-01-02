@@ -158,13 +158,14 @@ The kernel remembers each open connection of a VM, TCP, UDP and others, in one t
 
 **Each interface of a VM may have 8,000 connections at once for each vCPU, and at most 32,000,** those to the VM among them, and those from outside to its [public address](#own) too. At the limit,
 new ones fail, and open ones go on. `--vm-connections-per-vcpu` and `--vm-connections-max` of `ectobase-ovn-node` change it, and 0 for each vCPU turns it off: then one VM can
-fill the table, and no VM of the host gets a new connection. The agent changes two settings of the host, and puts them back if somebody changes them:
+fill the table, and no VM of the host gets a new connection. The agent changes three settings of the host. The first two it puts back if somebody changes them:
 
 - **The table has at least 1,000,000 places** (`nf_conntrack_max`), which take about 300 MB if they are all in use. A larger one stays. Many VMs together can still fill it. [A metric](../operate.md#own-metrics) says how full it is.
 - **A closed TCP connection keeps its place for 30 seconds** (`nf_conntrack_tcp_timeout_time_wait`), and not for 2 minutes. So 32,000 places are about 1,000
   short connections a second. A shorter time stays.
+- **The table has at least 1,000,000 buckets** (`nf_conntrack_buckets`), 8 MB that are always taken. With fewer, each packet takes longer the fuller the table is. With 800,000 connections, one CPU did 360,000 packets a second, 250,000 with the 262,144 buckets that Linux takes above 4 GB of memory, and 95,000 with the 65,536 of a smaller machine. With 20,000 connections there was no difference. A larger number stays. The agent looks at this one only when it starts, as all packets wait while the kernel moves the connections. With 765,000 of them that was 0.2 seconds, and about a quarter of the packets in that time got lost. With `net.netfilter.nf_conntrack_buckets` set before, it does not happen. If the agent may not change it, it says so in its log, and all goes on.
 
-If that fails, or a limit does not come into effect in the kernel, the VMs go on without it, and the message in the host's `HostState` says so.
+If another of them fails, or a limit does not come into effect in the kernel, the VMs go on without it, and the message in the host's `HostState` says so.
 
 The limits need the OVN of our image. An OVN 24.09 or later without our patch can set and remove the limit of a VM some thousand times a second, without an end, once a VM
 comes at the moment another one goes. That takes almost two cores of the host.
