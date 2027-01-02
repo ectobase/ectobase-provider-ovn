@@ -753,7 +753,11 @@ func (l *Linux) answer(ctx context.Context, yes bool) error {
 		return nil
 	}
 	l.answers = yes
-	return l.filter(ctx)
+	err := l.filter(ctx)
+	if err != nil {
+		l.answers = !yes // so the next one tries it again
+	}
+	return err
 }
 
 // Remove takes all away but edge0 and its bridge, which have to be gone before: without our rules Linux would do anything with what comes from there.

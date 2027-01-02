@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -351,6 +352,14 @@ func TestForwarder(t *testing.T) {
 		}
 		if _, err := asksFrom(t, w.host, netip.AddrPortFrom(public4, 1030), server4, 1); err != nil {
 			t.Errorf("it is not ready, and does not pass on what still comes: %v", err)
+		}
+		// nft fails once. The next call has to do it.
+		path := os.Getenv("PATH")
+		t.Setenv("PATH", t.TempDir())
+		err := in(w.edge, func() error { return w.linux[w.edge].Announce(w.ctx(), true, []netip.Prefix{pool4, pool6}) })
+		t.Setenv("PATH", path)
+		if err == nil {
+			t.Error("there is no nft, and it says that the hosts get answers")
 		}
 		w.announce(true)
 		if !answers() {
